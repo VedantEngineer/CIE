@@ -1,0 +1,12 @@
+{
+  "repo": "tests/benchmark/repo",
+  "language": "rust",
+  "entities": [
+    {"kind": "Module", "qualified_name": "greeter", "file": "src/lib.rs", "symbol": null},
+    {"kind": "Module", "qualified_name": "greeter::greeting", "file": "src/greeting.rs", "symbol": null},
+    {"kind": "Module", "qualified_name": "greeter::util", "file": "src/util.rs", "symbol": null},
+    {"kind": "Function", "qualified_name": "greeter::greeting::greet", "file": "src/greeting.rs", "symbol": "rust-analyzer cargo greeter 0.1.0 greeting/greet()."},
+    {"kind": "Function", "qualified_name": "greeter::util::normalize_name", "file": "src/util.rs", "symbol": "rust-analyzer cargo greeter 0.1.0 util/normalize_name()."},
+    {"kind": "Test", "qualified_name": "greeter::greeting::tests::greets", "file": "src/greeting.rs", "symbol": null}
+  ]
+}

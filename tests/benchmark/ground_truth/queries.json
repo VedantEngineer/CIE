@@ -1,0 +1,34 @@
+{
+  "repo": "tests/benchmark/repo",
+  "queries": [
+    {
+      "id": "q1",
+      "type": "ContextForTask",
+      "query": "How does greet normalize the input name?",
+      "relevant_entities": [
+        "greeter::greeting::greet",
+        "greeter::util::normalize_name"
+      ],
+      "notes": "Should return greet and the function it calls."
+    },
+    {
+      "id": "q2",
+      "type": "SymbolLookup",
+      "query": "greeter::util::normalize_name",
+      "relevant_entities": [
+        "greeter::util::normalize_name"
+      ]
+    },
+    {
+      "id": "q3",
+      "type": "ImpactOf",
+      "query": "What breaks if normalize_name changes signature?",
+      "anchor": "greeter::util::normalize_name",
+      "relevant_entities": [
+        "greeter::greeting::greet",
+        "greeter::greeting::tests::greets"
+      ],
+      "notes": "Reverse callers and tests."
+    }
+  ]
+}
