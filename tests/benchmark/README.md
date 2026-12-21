@@ -1,10 +1,11 @@
 ﻿# Benchmark fixtures
 
-Ground truth is hand-labeled for benchmark evaluation; it is not an exhaustive
-index of either repository. All queries are evaluated with **Recall@5** and
-**Recall@10**.
+Ground truth is hand-labeled for benchmark evaluation. All queries are evaluated
+with **Recall@5** and **Recall@10**. Only the files listed under
+[Exhaustive labeling](#exhaustive-labeling-and-precision-scope) are fully
+labeled; everywhere else the labels are a sample, not a complete index.
 
-## `greeter/` (smoke fixture)
+## `repo/greeter/` (smoke fixture)
 
 - Small local Rust crate used for Phase 0 smoke tests.
 - Ground truth:
@@ -31,20 +32,42 @@ the real benchmark.
 
 ### Rename/move cases from upstream history
 
-These are real rename/move commits in the repository history (not part of the
-pinned 2.5.0 tree); ground truth records the `SUPERSEDES` lineage for them:
+`2.5.0` is dated **2024-03-01**. For each rename, "parent" is the commit before
+the rename (the "before" tree) and "child" is the rename commit itself (the
+"after" tree).
 
-1. `011973f170f581e897ce6753693240c32fd4b43a` — "tests: restructure them"
-   (2019-05-05): `src/tests.rs` -> `src/tests/old.rs` (similarity 99).
-2. `220ce532fcd0d92e2e1031e6130c3ae494605998` — "chore: rejigger module
-   definition" (2026-12-08): `src/os/unix/metadata.rs` ->
-   `src/os/unix/metadata/common.rs` (99), and
-   `src/os/unix/metadata/linux.rs` -> `src/os/unix/metadata/statx.rs` (100).
+| Case | Parent SHA (before) | Child SHA (after) | Predates `2.5.0`? | Move |
+|---|---|---|---|---|
+| 1 — tests restructure | `5d16163ce67245d07df0f913847b5f7a4c4c02b6` | `011973f170f581e897ce6753693240c32fd4b43a` | **Yes** (child authored 2019-05-05, committed 2019-07-20) | `src/tests.rs` → `src/tests/old.rs` (R099); module split into `src/tests/mod.rs` |
+| 2 — unix metadata | `b6f7a7d11267fa9825d0994e4ab0ffb70edb3e68` | `220ce532fcd0d92e2e1031e6130c3ae494605998` | **No** (2026-12-08; child is not an ancestor of the pinned commit) | `src/os/unix/metadata.rs` → `src/os/unix/metadata/common.rs` (R099), `src/os/unix/metadata/linux.rs` → `src/os/unix/metadata/statx.rs` (R100) |
+
+Minimal before/after snapshots are vendored under
+`walkdir/renames/rename-1-tests/{before,after}/` and
+`walkdir/renames/rename-2-unix-metadata/{before,after}/`. They contain only the
+renamed files plus the immediately relevant `mod.rs` files, copied verbatim from
+the parent and child commits listed above. **Tests run entirely from these
+local snapshots and never touch the network.**
+
+### Exhaustive labeling and precision scope
+
+The following pinned-tree files are **exhaustively labeled** — every entity and
+every in-scope relationship in them has a ground-truth entry:
+
+- `Cargo.toml` (package and all declared external dependencies)
+- `src/dent.rs` (module, `DirEntry`, `DirEntryExt`, and all seven `DirEntry` methods)
+- `src/util.rs` (module and all three cfg-gated `device_num` definitions)
+- `src/tests/mod.rs` (module and both module declarations)
+
+**Precision is scored only on results whose source file is in that set.**
+Entities and relationships from all other files (`src/lib.rs`, `src/error.rs`,
+`src/tests/recursive.rs`, historical rename snapshots, and anything else) are
+labeled as a sample: they count toward **recall only** and are never penalised
+as false positives.
 
 ### Ground truth
 
 - `walkdir/ground_truth/entities.json` — hand-labeled entities, including the
-  historical paths for the two rename cases.
+  historical paths for the two rename cases and the exhaustive-file set.
 - `walkdir/ground_truth/relationships.json` — expected **static** grades;
   runtime relationships are marked `"class": "runtime"` and are selected by
   `query.runtime`, not by `min_grade`.

@@ -1,15 +1,17 @@
 # Phase 0 Report — Canonical Knowledge Model & Architecture RFC
 
-- Status: **Complete** (RFC 0001 approved with one applied change; ADRs 0001–0004 confirmed and frozen)
+- Status: **Complete, including post-approval cleanup** (RFC 0001 approved with one applied change; ADRs 0001–0004 confirmed and frozen)
 - Date: 2026-12-21
 - Scope: Phase 0 only (no indexing, parsing, or storage logic)
-- Stop condition: **Phase 1 not started.** Awaiting the explicit trigger `Execute Phase 1`.
+- Trigger: the user issued `Execute Phase 1` after confirming the grade change and the `phase-0` tag.
 
 ## Approval state
 
 - `docs/rfc/0001-canonical-model.md`: approved with the evidence-grade change below; the change is applied and the document is frozen.
 - `docs/decisions/0001-0004`: confirmed and frozen. ADR-0002 was amended to match the grade change.
-- The `phase-0` tag is held until the user confirms the applied grade change tables shown below.
+- Grade change explicitly confirmed by the user.
+- `AGENTS.md` rule 11, default 2 and the reference summary were amended to the four-static-grades model; `docs/architecture.md` carries a header note that RFC 0001 is authoritative where the documents differ.
+- The `phase-0` tag was created at the Phase 0 HEAD and then moved to include the cleanup commits.
 
 ## What was built
 
@@ -99,11 +101,12 @@ Runtime selection is orthogonal to `min_grade`:
   from https://github.com/BurntSushi/walkdir.
   - Licenses vendored unchanged: `LICENSE-MIT`, `UNLICENSE`, `COPYING`;
     attribution (Copyright (c) 2015 Andrew Gallant) recorded in `tests/benchmark/README.md`.
-  - Two real rename/move cases recorded with `SUPERSEDES` lineage:
-    `011973f170f581e897ce6753693240c32fd4b43a` (`src/tests.rs` → `src/tests/old.rs`) and
-    `220ce532fcd0d92e2e1031e6130c3ae494605998` (`metadata.rs` → `metadata/common.rs`,
-    `linux.rs` → `metadata/statx.rs`).
-  - 51 entities, 35 relationships (including expected static grades, two ambiguous-symbol cases,
+  - Two real rename/move cases recorded with `SUPERSEDES` lineage and full parent/child SHAs:
+    - Case 1: parent `5d16163ce67245d07df0f913847b5f7a4c4c02b6` → child `011973f170f581e897ce6753693240c32fd4b43a` (2019), **predates `2.5.0`**; `src/tests.rs` → `src/tests/old.rs`.
+    - Case 2: parent `b6f7a7d11267fa9825d0994e4ab0ffb70edb3e68` → child `220ce532fcd0d92e2e1031e6130c3ae494605998` (2026), **does not predate `2.5.0`**; `src/os/unix/metadata.rs` → `metadata/common.rs` and `metadata/linux.rs` → `metadata/statx.rs`.
+    - Minimal before/after snapshots vendored under `walkdir/renames/{rename-1-tests,rename-2-unix-metadata}/{before,after}/` so tests never touch the network.
+  - **Exhaustively labeled files:** `Cargo.toml`, `src/dent.rs`, `src/util.rs`, `src/tests/mod.rs`. Precision is scored only on these; all other files count toward recall only.
+  - 57 entities, 42 relationships (including expected static grades, two ambiguous-symbol cases,
     doc-section-to-code `DOCUMENTS` edges, and opt-in runtime edges), and **12 queries evaluated at K=5 and K=10**.
 - `tests/benchmark/ground_truth/` — greeter ground truth (6 entities, 6 relationships, 3 queries).
 
@@ -143,13 +146,14 @@ measured in Phases 2–4.
 
 ## Deviations from plan
 
-1. **Rename case is from history, not the pinned tree.** The two walkdir rename commits are later/other points in
-   upstream history than the pinned `2.5.0` commit; ground truth marks those entities as historical. This is
-   intentional: the rename case requires history, which a single pinned checkout cannot provide.
+1. **Rename case is from history, not the pinned tree.** Case 1 predates `2.5.0`; case 2 is later and is not an
+   ancestor of the pinned commit. Ground truth marks those entities as historical and vendors minimal before/after
+   snapshots for both. This is intentional: the rename case requires history, which a single pinned checkout cannot provide.
 2. **Stub crates have no workspace deps yet.** To satisfy `-D warnings`/unused-dep lint at Phase 0, stub
    crates/apps have no dependencies; real dependencies are added as each phase implements them (respecting depcheck).
 
 ## Exit criterion (Phase 0)
 
-All Phase 0 deliverables are complete and every check above passes locally. The RFC change is applied and
-documents are frozen. **Stopping here — Phase 1 has not started.**
+All Phase 0 deliverables, including the post-approval cleanup, are complete and every check above passes locally.
+The RFC change is applied and documents are frozen; the `phase-0` tag includes the cleanup. Phase 1 was then started
+on the user's explicit `Execute Phase 1` trigger.
