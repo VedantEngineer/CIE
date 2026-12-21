@@ -1,0 +1,43 @@
+{
+  "repo": "tests/benchmark/repo",
+  "relationships": [
+    {
+      "kind": "CONTAINS",
+      "source": "greeter",
+      "target": "greeter::greeting",
+      "expected_grade": "Structural"
+    },
+    {
+      "kind": "CONTAINS",
+      "source": "greeter",
+      "target": "greeter::util",
+      "expected_grade": "Structural"
+    },
+    {
+      "kind": "CONTAINS",
+      "source": "greeter::greeting",
+      "target": "greeter::greeting::greet",
+      "expected_grade": "Structural"
+    },
+    {
+      "kind": "CONTAINS",
+      "source": "greeter::util",
+      "target": "greeter::util::normalize_name",
+      "expected_grade": "Structural"
+    },
+    {
+      "kind": "CALLS",
+      "source": "greeter::greeting::greet",
+      "target": "greeter::util::normalize_name",
+      "expected_grade": "Verified",
+      "notes": "Semantic reference + call-position check"
+    },
+    {
+      "kind": "TESTS",
+      "source": "greeter::greeting::tests::greets",
+      "target": "greeter::greeting::greet",
+      "expected_grade": "Inferred",
+      "notes": "Name/call-based heuristic unless semantic test mapping is available"
+    }
+  ]
+}
