@@ -47,8 +47,13 @@
       "query": "device_num",
       "min_grade": "Declared",
       "runtime": "Exclude",
-      "relevant_entities": ["walkdir::util::device_num", "walkdir::util"],
-      "notes": "AMBIGUOUS symbol: three cfg-gated definitions (unix/windows/other) at util.rs lines 5, 12, 20."
+      "relevant_entities": [
+        "walkdir::util::device_num::unix",
+        "walkdir::util::device_num::windows",
+        "walkdir::util::device_num::other",
+        "walkdir::util"
+      ],
+      "notes": "AMBIGUOUS symbol: three cfg-gated definitions (unix/windows/other) at util.rs lines 5, 12, 20. All three are exhaustively labeled."
     },
     {
       "id": "q05",
