@@ -1,0 +1,140 @@
+use serde::{Deserialize, Serialize};
+use std::fmt;
+
+/// Macro to define a typed ID newtype backed by a blake3 hex string.
+/// The inner value is private to preserve type safety; construct via `from_hash`/`from_raw`.
+macro_rules! typed_id {
+    ($(#[$meta:meta])* $name:ident) => {
+        $(#[$meta])*
+        #[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+        #[serde(transparent)]
+        pub struct $name(String);
+
+        impl $name {
+            /// Construct from a 32-byte blake3 hash.
+            pub fn from_hash(hash: blake3::Hash) -> Self {
+                Self(hash.to_hex().to_string())
+            }
+
+            /// Construct from a pre-validated raw string. Intended for deserialization/tests.
+            pub fn from_raw(raw: impl Into<String>) -> Self {
+                Self(raw.into())
+            }
+
+            pub fn as_str(&self) -> &str {
+                &self.0
+            }
+        }
+
+        impl fmt::Debug for $name {
+            fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                write!(f, "{}({})", stringify!($name), self.0)
+            }
+        }
+
+        impl fmt::Display for $name {
+            fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str(&self.0)
+            }
+        }
+    };
+}
+
+typed_id!(
+    /// Tenant isolation boundary. Required in every storage call.
+    TenantId
+);
+typed_id!(
+    /// Project within a tenant.
+    ProjectId
+);
+typed_id!(
+    /// A concrete revision (workspace, git, or deployment snapshot record).
+    RevisionId
+);
+typed_id!(
+    /// Content-addressed artifact identity.
+    ArtifactId
+);
+typed_id!(
+    /// Stable identity for an entity across revisions.
+    EntityKey
+);
+typed_id!(
+    /// Identity for a relationship edge.
+    RelationshipId
+);
+typed_id!(
+    /// Identity for an evidence record.
+    EvidenceId
+);
+
+/// Deterministic ID derivation helpers. Encoding is fixed by RFC-0001:
+/// `blake3(domain || "\0" || field1 || "\0" || field2 || ...)` where fields are
+/// UTF-8 strings and integer fields are decimal. The domain prefix prevents
+/// cross-type collisions.
+pub fn derive_id(domain: &str, fields: &[&str]) -> blake3::Hash {
+    let mut hasher = blake3::Hasher::new();
+    hasher.update(domain.as_bytes());
+    for field in fields {
+        hasher.update(b"\0");
+        hasher.update(field.as_bytes());
+    }
+    hasher.finalize()
+}
+
+pub fn derive_tenant_id(name: &str) -> TenantId {
+    TenantId::from_hash(derive_id("cie:tenant", &[name]))
+}
+
+pub fn derive_project_id(tenant: &TenantId, name: &str) -> ProjectId {
+    ProjectId::from_hash(derive_id("cie:project", &[tenant.as_str(), name]))
+}
+
+pub fn derive_artifact_id(project: &ProjectId, path: &str, content_hash: &str) -> ArtifactId {
+    ArtifactId::from_hash(derive_id(
+        "cie:artifact",
+        &[project.as_str(), path, content_hash],
+    ))
+}
+
+pub fn derive_entity_key(
+    project: &ProjectId,
+    kind: &str,
+    qualified_name_or_symbol: &str,
+) -> EntityKey {
+    EntityKey::from_hash(derive_id(
+        "cie:entity",
+        &[project.as_str(), kind, qualified_name_or_symbol],
+    ))
+}
+
+pub fn derive_relationship_id(
+    kind: &str,
+    source: &EntityKey,
+    target: &EntityKey,
+    qualifier: Option<&str>,
+) -> RelationshipId {
+    let q = qualifier.unwrap_or("");
+    RelationshipId::from_hash(derive_id(
+        "cie:relationship",
+        &[kind, source.as_str(), target.as_str(), q],
+    ))
+}
+
+pub fn derive_evidence_id(
+    producer_name: &str,
+    producer_version: &str,
+    revision: &RevisionId,
+    reference: &str,
+) -> EvidenceId {
+    EvidenceId::from_hash(derive_id(
+        "cie:evidence",
+        &[
+            producer_name,
+            producer_version,
+            revision.as_str(),
+            reference,
+        ],
+    ))
+}
