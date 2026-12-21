@@ -23,7 +23,8 @@ enum Layer {
     Persistence = 4,
     SyncQuery = 5,
     Entry = 6,
-    Tooling = 7, // tools like depcheck; not allowed as dep target by crates
+    Adapter = 7, // adapters implement crate-owned traits; nothing may depend on them
+    Tooling = 8, // tools like depcheck; not allowed as dep target by crates
 }
 
 impl Layer {
@@ -36,6 +37,7 @@ impl Layer {
             Layer::Persistence => "Persistence",
             Layer::SyncQuery => "Sync+Query",
             Layer::Entry => "Entry",
+            Layer::Adapter => "Adapter",
             Layer::Tooling => "Tooling",
         }
     }
@@ -50,6 +52,7 @@ fn layer_for(crate_name: &str) -> Option<Layer> {
         "cie-graph" | "cie-indexing" => Layer::Persistence,
         "cie-retrieval" | "cie-sync" => Layer::SyncQuery,
         "cie-sdk" | "cie-api" | "cie-worker" => Layer::Entry,
+        "cie-local-blob-store" => Layer::Adapter,
         "depcheck" => Layer::Tooling,
         _ => return None,
     })
@@ -97,6 +100,17 @@ fn allowed_downward_deps(from: Layer) -> BTreeSet<Layer> {
             allowed.insert(SyncQuery);
             // No same-layer dependencies. Shared types/trait live below Entry (in cie-core),
             // so cie-api/cie-worker depend downward on cie-sdk/cie-core as needed without exception.
+        }
+        Adapter => {
+            // Adapters are composition-only leaves: they may use any crate-owned
+            // trait, but no other layer is allowed to depend on them.
+            allowed.insert(Foundation);
+            allowed.insert(Provenance);
+            allowed.insert(Producers);
+            allowed.insert(Derivation);
+            allowed.insert(Persistence);
+            allowed.insert(SyncQuery);
+            allowed.insert(Entry);
         }
         Tooling => {
             // tooling must not be depended on; it may depend on nothing in-workspace.
@@ -264,6 +278,29 @@ mod tests {
         assert_eq!(layer("cie-sdk"), Layer::Entry);
         assert_eq!(layer("cie-api"), Layer::Entry);
         assert_eq!(layer("cie-worker"), Layer::Entry);
+        assert_eq!(layer("cie-local-blob-store"), Layer::Adapter);
+    }
+
+    #[test]
+    fn adapters_are_leaves() {
+        assert_eq!(layer("cie-local-blob-store"), Layer::Adapter);
+        // Every non-adapter layer must forbid depending on adapters; the
+        // allowed set below is therefore empty for Tooling and excludes
+        // Adapter for all other layers.
+        for from in [
+            Layer::Foundation,
+            Layer::Provenance,
+            Layer::Producers,
+            Layer::Derivation,
+            Layer::Persistence,
+            Layer::SyncQuery,
+            Layer::Entry,
+            Layer::Tooling,
+        ] {
+            assert!(!allowed_downward_deps(from).contains(&Layer::Adapter));
+        }
+        // Adapters may depend downward on the crate that owns the trait.
+        assert!(allowed_downward_deps(Layer::Adapter).contains(&Layer::Producers));
     }
 
     #[test]
