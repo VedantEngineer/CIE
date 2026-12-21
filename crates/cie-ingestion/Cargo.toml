@@ -7,4 +7,11 @@ publish.workspace = true
 rust-version.workspace = true
 
 [dependencies]
-
+cie-core.workspace = true
+async-trait.workspace = true
+blake3.workspace = true
+gix.workspace = true
+sqlx.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+walkdir.workspace = true
