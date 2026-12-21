@@ -1,0 +1,156 @@
+{
+  "repo": "tests/benchmark/walkdir",
+  "pinned_commit": "4f26be4d450910916ea11533b2efc52b9a6483bc",
+  "evaluation": {
+    "metric": "Recall@K",
+    "K": [5, 10],
+    "default_runtime": "Exclude",
+    "default_min_grade": "Structural",
+    "note": "min_grade filters static grades only; runtime relationships are selected by the runtime field. Report Recall@5 and Recall@10 separately."
+  },
+  "queries": [
+    {
+      "id": "q01",
+      "type": "SymbolLookup",
+      "query": "walkdir::WalkDir::new",
+      "min_grade": "Structural",
+      "runtime": "Exclude",
+      "relevant_entities": ["walkdir::WalkDir::new", "walkdir::WalkDir"],
+      "notes": "Exact qualified lookup; constructor should rank first."
+    },
+    {
+      "id": "q02",
+      "type": "SymbolLookup",
+      "query": "DirEntry::file_name",
+      "min_grade": "Structural",
+      "runtime": "Exclude",
+      "relevant_entities": ["walkdir::dent::DirEntry::file_name", "walkdir::dent::DirEntry"],
+      "notes": "Unqualified lookup requiring disambiguation from other file_name methods."
+    },
+    {
+      "id": "q03",
+      "type": "SymbolLookup",
+      "query": "new",
+      "min_grade": "Structural",
+      "runtime": "Exclude",
+      "relevant_entities": [
+        "walkdir::WalkDir::new",
+        "walkdir::WalkDir::into_iter",
+        "walkdir::error::Error",
+        "walkdir::IntoIter"
+      ],
+      "notes": "AMBIGUOUS CALL: `new` has several definitions (WalkDir::new, Ancestor::new x2, Error::new); expect ranked candidates with qualified names."
+    },
+    {
+      "id": "q04",
+      "type": "SymbolLookup",
+      "query": "device_num",
+      "min_grade": "Declared",
+      "runtime": "Exclude",
+      "relevant_entities": ["walkdir::util::device_num", "walkdir::util"],
+      "notes": "AMBIGUOUS symbol: three cfg-gated definitions (unix/windows/other) at util.rs lines 5, 12, 20."
+    },
+    {
+      "id": "q05",
+      "type": "ContextForTask",
+      "query": "How do I limit the number of open file descriptors during traversal?",
+      "min_grade": "Structural",
+      "runtime": "Exclude",
+      "relevant_entities": [
+        "walkdir::WalkDir::max_open",
+        "walkdir::WalkDir",
+        "walkdir::IntoIter",
+        "walkdir::tests::recursive::nested_small_max_open"
+      ],
+      "notes": "Should surface builder API and the test that exercises it."
+    },
+    {
+      "id": "q06",
+      "type": "ContextForTask",
+      "query": "Which documentation sections reference the WalkDir builder and into_iter?",
+      "min_grade": "Declared",
+      "runtime": "Exclude",
+      "relevant_entities": [
+        "walkdir::docs::into_iter_section",
+        "walkdir::docs::crate_overview",
+        "walkdir::WalkDir",
+        "walkdir::WalkDir::into_iter"
+      ],
+      "notes": "DOC SECTION REFERENCING CODE: explicit intra-doc links must produce DOCUMENTS edges at Declared grade."
+    },
+    {
+      "id": "q07",
+      "type": "ImpactOf",
+      "query": "What is affected if WalkDir sorting changes?",
+      "anchor": "walkdir::WalkDir::sort_by",
+      "min_grade": "Structural",
+      "runtime": "Exclude",
+      "relevant_entities": [
+        "walkdir::WalkDir::sort_by",
+        "walkdir::WalkDir::sort_by_key",
+        "walkdir::WalkDir::sort_by_file_name",
+        "walkdir::WalkDirOptions",
+        "walkdir::WalkDir"
+      ],
+      "notes": "Impact via CALLS and shared WalkDirOptions.sorter field."
+    },
+    {
+      "id": "q08",
+      "type": "ImpactOf",
+      "query": "Who calls DirEntry::path?",
+      "anchor": "walkdir::dent::DirEntry::path",
+      "min_grade": "Structural",
+      "runtime": "Exclude",
+      "relevant_entities": [
+        "walkdir::dent::DirEntry::path",
+        "walkdir::IntoIter",
+        "walkdir::tests::recursive::nested"
+      ],
+      "notes": "Reverse callers; Verified edges should outrank Inferred ones."
+    },
+    {
+      "id": "q09",
+      "type": "DependencyLookup",
+      "query": "What external crates does walkdir depend on?",
+      "min_grade": "Declared",
+      "runtime": "Exclude",
+      "relevant_entities": ["same-file", "winapi-util", "doc-comment", "walkdir"],
+      "notes": "Manifest-declared dependencies; must pass min_grade=Declared and fail min_grade=Verified."
+    },
+    {
+      "id": "q10",
+      "type": "RenameLookup",
+      "query": "Where did src/tests.rs move to?",
+      "min_grade": "Structural",
+      "runtime": "Exclude",
+      "relevant_entities": ["walkdir::tests::old", "walkdir::tests_legacy"],
+      "notes": "RENAME CASE 1: commit 011973f170f581e897ce6753693240c32fd4b43a. SUPERSEDES lineage must connect old and new paths."
+    },
+    {
+      "id": "q11",
+      "type": "RenameLookup",
+      "query": "Show the move of unix metadata.rs and linux.rs and any runtime observations",
+      "min_grade": "Structural",
+      "runtime": "Include",
+      "relevant_entities": [
+        "walkdir::os::unix::metadata::common",
+        "walkdir::os::unix::metadata::statx",
+        "walkdir::os::unix::metadata_legacy"
+      ],
+      "notes": "RENAME CASE 2: commit 220ce532fcd0d92e2e1031e6130c3ae494605998. runtime=Include exercises opt-in selection; runtime edges must not affect static grades."
+    },
+    {
+      "id": "q12",
+      "type": "TestLookup",
+      "query": "Tests covering nested directory traversal",
+      "min_grade": "Inferred",
+      "runtime": "Exclude",
+      "relevant_entities": [
+        "walkdir::tests::recursive::nested",
+        "walkdir::tests::recursive::nested_small_max_open",
+        "walkdir::tests::recursive"
+      ],
+      "notes": "At min_grade=Inferred, heuristic TESTS edges are included; at Structural they are excluded by design."
+    }
+  ]
+}
