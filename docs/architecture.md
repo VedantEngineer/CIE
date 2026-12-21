@@ -1,5 +1,14 @@
 # CIE Architecture Plan
 
+> **Phase 0 amendment (approved).** Evidence grades are four **static** grades —
+> `Inferred < Structural < Declared < Verified` — plus separate runtime/Operational
+> evidence. Operational is not in the ordering: runtime relationships
+> (`OBSERVED_IN`, `EXECUTED_AS`, `DEPLOYED_IN`) are selected by an explicit query
+> option `runtime = Exclude (default) | Include | Only`, and never raise effective
+> static grade. `min_grade` filters static grades only. **RFC 0001
+> (`docs/rfc/0001-canonical-model.md`) is authoritative where this plan or
+> `AGENTS.md` differs.**
+
 ## Purpose, scope and non-goals
 
 CIE turns source code, technical documents and engineering evidence into a versioned, queryable model of a software system. Every relationship in that model carries the evidence that supports it.
