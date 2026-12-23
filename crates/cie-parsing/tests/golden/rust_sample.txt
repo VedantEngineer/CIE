@@ -1,0 +1,32 @@
+ENTITIES
+function golden::Widget::open
+function golden::Widget::helper
+module golden
+function golden::device_num::unix
+function golden::device_num::windows
+type golden::other::Thing
+type golden::Widget
+module golden::other
+test golden::opens_widget
+RELATIONSHIPS
+CONTAINS golden -> golden::Widget
+CONTAINS golden -> golden::opens_widget
+IMPORTS golden -> golden::other
+CONTAINS golden::Widget -> golden::Widget::helper
+CONTAINS golden -> golden::device_num::windows
+CONTAINS golden -> golden::other
+CONTAINS golden::other -> golden::other::Thing
+CONTAINS golden -> golden::device_num::unix
+CONTAINS golden::Widget -> golden::Widget::open
+EVIDENCE 11
+SyntaxTree structural
+SyntaxTree structural
+SyntaxTree structural
+SyntaxTree structural
+SyntaxTree structural
+SyntaxTree structural
+SyntaxTree structural
+SyntaxTree structural
+SyntaxTree structural
+SyntaxTree structural
+SyntaxTree structural
