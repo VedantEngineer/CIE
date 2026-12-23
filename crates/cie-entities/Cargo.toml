@@ -7,4 +7,6 @@ publish.workspace = true
 rust-version.workspace = true
 
 [dependencies]
-
+cie-core.workspace = true
+cie-evidence.workspace = true
+thiserror.workspace = true

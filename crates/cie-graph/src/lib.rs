@@ -1,6 +1,12 @@
 #![forbid(unsafe_code)]
 
-//! Persistence layer. Phase 1: PostgreSQL ingestion store + explicit migrations.
+//! Persistence layer. Phase 1: PostgreSQL ingestion store; Phase 2: graph store.
+
+pub mod graph;
+
+pub use graph::{
+    GraphCommitStats, GraphError, GraphStore, PostgresGraphStore, filter_relationships,
+};
 
 use async_trait::async_trait;
 use cie_core::revision::ResolvedRevision;
