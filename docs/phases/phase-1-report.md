@@ -14,9 +14,9 @@
 - `SourceFile` (path, bytes, kind, language, generated, vendored) and `SkippedFile` (path, reason).
 - **Git connector** (`GitConnector`) using `gix` (ADR-0005): resolves `rev` to a full SHA, peels to a commit, traverses the tree breadth-first, ingests regular blobs only. No network. Resolved SHA becomes `RevisionRef::Git { sha }`.
 - **Local-filesystem connector** (`LocalFilesystemConnector`): walks a mutable tree without following links, produces a `RevisionRef::Workspace { id }` overlay.
-- `BlobStore` trait (owned here) and `verify_hash` validation, so `put` always stores bytes under their BLAKE3 hash.
-- `Ingestor`: applies migrations, ensures tenant/project rows, hashes and prepares files, writes blobs, then atomically upserts repository, artifacts, artifact blobs, revision and revision-manifest delta.
-- `IngestOutcome` with `is_noop()` and per-row created counters; `IngestRules`, `SkipReason`, `PathDecision`.
+- `BlobStore` trait and `verify_hash` validation, so `put` always stores bytes under their BLAKE3 hash.
+- `IngestionStore` trait (owned here): `load_context` + `commit` (idempotent). `Ingestor` orchestrates hashing/rules/blob writes and commits through the trait. No `sqlx`, no migrations.
+- `IngestOutcome` with `is_noop()` and per-row created counters (including `new_skip_rows`); `IngestRules`, `SkipReason`, `PathDecision`.
 - Ingestion-local `RepositoryId` newtype (ADR-0006): the frozen core ID list is unchanged.
 
 ### Determinism and identity (ADR-0006)
@@ -32,10 +32,15 @@
 - Paths normalised to `/` separators; absolute paths and `..` escapes rejected before hashing.
 - Both connectors and the ingestor apply the same rules, so a manually built `ChangeSet` cannot bypass them.
 
-### Migrations (`migrations/0001_ingestion.sql`)
-- `tenant`, `project`, `repository`, `revision`, `artifact_blob`, `artifact`, `revision_manifest`.
-- `tenant_id` leads every primary key (row-level security can be layered later); foreign keys scope project/repository/revision together.
-- Runtime `sqlx::query`/`query_as` plus `sqlx::migrate!` — no compile-time DB macros, so the build needs no live database.
+### Migrations / persistence
+- migrations/0001_ingestion.sql: 	enant, project, 
+epository, 
+evision, rtifact_blob, rtifact, 
+evision_manifest.
+- migrations/0002_revision_skip.sql: 
+evision_skip persists per-revision skipped paths and reasons.
+- 	enant_id leads every primary key (row-level security can be layered later); foreign keys scope project/repository/revision together.
+- cie-graph provides PostgresIngestionStore (implements IngestionStore) and explicit cie_graph::migrate(&PgPool). Runtime sqlx queries; no compile-time DB macros.
 
 ### Local blob adapter (`adapters/local-blob-store`, ADR-0006)
 - New workspace member in a new `Adapter` layer. Implements `cie-ingestion`'s `BlobStore` trait with a content-addressed filesystem layout `root/<tenant_id>/<project_id>/<hash>`.
@@ -82,10 +87,19 @@ A changed tree additionally produces a delta of exactly one `modified`, one `add
 4. **`sqlx` uses `tls-none`** — the default `tls-rustls` feature pulled `ring`/`webpki` licenses (ISC, BSD-3-Clause, CDLA-Permissive-2.0) outside the approved license allow-list. Ephemeral PostgreSQL is local and needs no TLS. See open questions.
 5. **License allow-list extended** for `Zlib` (foldhash/zlib-rs) and `MPL-2.0` (uluru via gix-pack). Both are permissive/well-known and enter unmodified via `gix`; no advisories were ignored.
 
+## Follow-up (post-approval, before Phase 2)
+
+- Moved PostgreSQL ingestion persistence out of `cie-ingestion` into `cie-graph` (`PostgresIngestionStore` implementing the `IngestionStore` trait owned by `cie-ingestion`). `cie-ingestion` has no `sqlx` dependency. Migrations run via explicit `cie_graph::migrate(&PgPool)`, not inside the ingestor. (ADR-0008 supersedes the storage-boundary portion of ADR-0006.)
+- Persisted per-revision skipped files/reasons in `revision_skip` (migration `0002_revision_skip.sql`); re-ingest of an existing revision writes no skip rows.
+- License allow-list additions (`Zlib`, `MPL-2.0`) recorded in ADR-0009.
+- Vendored walkdir benchmark ingest (`tests/benchmark/walkdir`, `LocalFilesystemConnector` default rules): **30 files ingested, 0 skipped, 30 artifact rows, 28 blob rows, 30 manifest rows, 0 skip rows**. Re-ingest was a no-op with the same revision ID (`noop=true`, `same_revision=true`, revision count remained 1).
+
 ## Open questions (for later phases, not blockers)
 
-- **Production DB TLS.** Phase 1 uses `tls-none` for local test PostgreSQL. Before any hosted deployment, choose an approved TLS backend for `sqlx` and extend the license policy if needed (Phase 6).
+- **Production DB TLS.** Phase 1 uses `tls-none` for local test PostgreSQL. Before any hosted deployment, choose an approved TLS backend for `sqlx` and extend the license policy if needed (Phase 6). Phase 6 exit requires no deployment without TLS to PostgreSQL.
 - **Symlinks/submodules.** Phase 1 ingests regular blobs only; whether benchmark queries need symlink/submodule contents should be decided in Phase 2+.
+- **(Phase 5) Unique resolution rule for `git:<sha>` when ingestion rules change.** `RevisionId` currently includes the source reference and full manifest hash. If ignore/size/secret rules change, the same Git SHA can produce a different manifest and thus a different revision ID; conversely, callers may expect `git:<sha>` to resolve uniquely. Phase 5 must define the resolution rule (e.g. resolve by `(repository, revision_ref, rules_version/config_hash)` or treat rule changes as a new ingestion epoch) and how `RevisionRef::Git` lookups behave.
+- **(Phase 5) Manifest-delta chain depth / checkpoint snapshots.** `revision_manifest` stores deltas against a base revision and full manifests are reconstructed by walking the base chain. Long linear histories will deepen the chain. Phase 5 should add periodic checkpoint snapshots (e.g. every N revisions or when chain depth exceeds a threshold) so manifest reconstruction is bounded; record the chosen threshold in an ADR.
 
 ## State at phase end
 

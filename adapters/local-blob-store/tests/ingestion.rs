@@ -1,7 +1,8 @@
 use cie_core::{ProjectId, TenantId, TenantScope};
+use cie_graph::{PostgresIngestionStore, migrate};
 use cie_ingestion::{
     BlobStore, GitConnector, IngestRules, Ingestor, LocalFilesystemConnector, SkipReason,
-    SourceConnector, SourceRef, content_hash, migrate,
+    SourceConnector, SourceRef, content_hash,
 };
 use cie_local_blob_store::LocalBlobStore;
 use sqlx::{PgPool, Row};
@@ -103,6 +104,9 @@ async fn count(
             "SELECT COUNT(*) FROM revision_manifest WHERE tenant_id = $1 AND project_id = $2"
         }
         "revision" => "SELECT COUNT(*) FROM revision WHERE tenant_id = $1 AND project_id = $2",
+        "revision_skip" => {
+            "SELECT COUNT(*) FROM revision_skip WHERE tenant_id = $1 AND project_id = $2"
+        }
         other => return Err(format!("unsupported table: {other}").into()),
     };
     Ok(sqlx::query_scalar(query)
@@ -173,12 +177,17 @@ async fn local_filesystem_ingest_is_idempotent_and_shares_blobs()
     );
 
     let blobs = Arc::new(LocalBlobStore::new(blob_root.path()));
-    let ingestor = Ingestor::with_rules(db.pool.clone(), blobs.clone(), rules.clone());
+    let store = Arc::new(PostgresIngestionStore::new(db.pool.clone()));
+    let ingestor = Ingestor::with_rules(store.clone(), blobs.clone(), rules.clone());
     let first = ingestor.ingest(&s, &change_set).await?;
     assert!(first.created_revision);
     assert_eq!(first.new_blob_rows, 1, "identical bytes share one blob row");
     assert_eq!(first.new_artifact_rows, 2, "two paths are two artifacts");
     assert_eq!(first.new_manifest_rows, 2);
+    assert_eq!(
+        first.new_skip_rows, 3,
+        "skipped files are persisted per revision"
+    );
 
     let second = ingestor.ingest(&s, &change_set).await?;
     assert!(second.is_noop(), "re-ingest must write no rows: {second:?}");
@@ -188,6 +197,7 @@ async fn local_filesystem_ingest_is_idempotent_and_shares_blobs()
     assert_eq!(count(&db.pool, "artifact_blob", &s).await?, 1);
     assert_eq!(count(&db.pool, "revision_manifest", &s).await?, 2);
     assert_eq!(count(&db.pool, "revision", &s).await?, 1);
+    assert_eq!(count(&db.pool, "revision_skip", &s).await?, 3);
 
     let hash = content_hash(shared);
     assert!(blobs.get(&s, &hash).await?.is_some());
@@ -218,8 +228,7 @@ async fn local_filesystem_ingest_is_idempotent_and_shares_blobs()
     assert_ne!(changed.revision.revision_id, first.revision.revision_id);
 
     let base: Option<String> = sqlx::query_scalar(
-        "SELECT base_revision_id FROM revision \
-         WHERE tenant_id = $1 AND project_id = $2 AND revision_id = $3",
+        "SELECT base_revision_id FROM revision WHERE tenant_id = $1 AND project_id = $2 AND revision_id = $3",
     )
     .bind(s.tenant_id.as_str())
     .bind(s.project_id.as_str())
@@ -229,8 +238,7 @@ async fn local_filesystem_ingest_is_idempotent_and_shares_blobs()
     assert_eq!(base.as_deref(), Some(first.revision.revision_id.as_str()));
 
     let kinds: Vec<String> = sqlx::query(
-        "SELECT change_kind FROM revision_manifest \
-         WHERE tenant_id = $1 AND project_id = $2 AND revision_id = $3 ORDER BY path",
+        "SELECT change_kind FROM revision_manifest WHERE tenant_id = $1 AND project_id = $2 AND revision_id = $3 ORDER BY path",
     )
     .bind(s.tenant_id.as_str())
     .bind(s.project_id.as_str())
@@ -297,10 +305,8 @@ async fn git_connector_ingests_vendored_benchmark_files_without_network()
     );
 
     let blob_root = tempfile::tempdir()?;
-    let ingestor = Ingestor::new(
-        db.pool.clone(),
-        Arc::new(LocalBlobStore::new(blob_root.path())),
-    );
+    let store = Arc::new(PostgresIngestionStore::new(db.pool.clone()));
+    let ingestor = Ingestor::new(store, Arc::new(LocalBlobStore::new(blob_root.path())));
     let first = ingestor.ingest(&s, &change_set).await?;
     let second = ingestor.ingest(&s, &change_set).await?;
     assert!(first.created_revision);
@@ -311,6 +317,60 @@ async fn git_connector_ingests_vendored_benchmark_files_without_network()
         count(&db.pool, "artifact", &s).await?,
         change_set.files.len() as i64
     );
+    assert_eq!(
+        count(&db.pool, "revision_skip", &s).await?,
+        change_set.skipped.len() as i64
+    );
 
+    Ok(())
+}
+
+#[tokio::test]
+async fn walkdir_benchmark_ingest_reports_counts_and_is_noop()
+-> Result<(), Box<dyn std::error::Error>> {
+    let db = EphemeralPg::start().await?;
+    let s = scope("walkdir-bench");
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../tests/benchmark/walkdir");
+    let connector = LocalFilesystemConnector::default();
+    let source = SourceRef::LocalFilesystem {
+        name: "walkdir-2.5.0".into(),
+        root,
+        workspace_id: "walkdir-snapshot".into(),
+    };
+    let change_set = connector.collect(&s, &source).await?;
+    eprintln!(
+        "walkdir benchmark: files={} skipped={}",
+        change_set.files.len(),
+        change_set.skipped.len()
+    );
+    for sfile in &change_set.skipped {
+        eprintln!("  skip: {} ({})", sfile.path, sfile.reason.as_str());
+    }
+
+    let blob_root = tempfile::tempdir()?;
+    let store = Arc::new(PostgresIngestionStore::new(db.pool.clone()));
+    let ingestor = Ingestor::new(store, Arc::new(LocalBlobStore::new(blob_root.path())));
+    let first = ingestor.ingest(&s, &change_set).await?;
+    let second = ingestor.ingest(&s, &change_set).await?;
+
+    eprintln!(
+        "walkdir ingest: revision={} created={} artifacts={} blobs={} manifest={} skips={}",
+        first.revision.revision_id,
+        first.created_revision,
+        first.new_artifact_rows,
+        first.new_blob_rows,
+        first.new_manifest_rows,
+        first.new_skip_rows
+    );
+    eprintln!(
+        "walkdir re-ingest: noop={} same_revision={}",
+        second.is_noop(),
+        second.revision.revision_id == first.revision.revision_id
+    );
+
+    assert!(first.created_revision);
+    assert!(second.is_noop());
+    assert_eq!(second.revision.revision_id, first.revision.revision_id);
+    assert_eq!(count(&db.pool, "revision", &s).await?, 1);
     Ok(())
 }

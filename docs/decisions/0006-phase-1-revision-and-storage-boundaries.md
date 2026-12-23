@@ -1,6 +1,6 @@
 # ADR 0006: Phase 1 revision identity, delta base and storage boundary
 
-- Status: Accepted (Phase 1)
+- Status: Accepted (Phase 1) — storage-boundary portion superseded by ADR-0008; identity/delta/blob decisions remain in force
 - Date: 2026-12-21
 
 ## Context

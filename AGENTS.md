@@ -144,7 +144,7 @@ Build: cie-api (axum) and cie-worker (PostgreSQL queue, stage jobs keyed by proj
 
 Verify: adversarial cross-tenant tests in CI; deletion test; contract tests that run identically against RemoteClient and LocalEngine.
 
-Exit: /v1 frozen and tenant-isolation tests pass. After approval, ask me which language comes next.
+Exit: /v1 frozen, tenant-isolation tests pass, and no deployment without TLS to PostgreSQL. After approval, ask me which language comes next.
 
 Phase 7: Monitoring integration
 
