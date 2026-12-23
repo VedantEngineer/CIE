@@ -6,6 +6,8 @@
 use cie_core::{CieError, Evidence, EvidenceGrade, ProducerRef, Result};
 use serde::{Deserialize, Serialize};
 
+pub use cie_core::ids::canonical_evidence_ref;
+
 /// A registered producer with an explicit static grade ceiling.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ProducerRegistration {
@@ -133,6 +135,37 @@ mod tests {
                 record_id: "span-1".into(),
             },
         }
+    }
+
+    #[test]
+    fn canonical_evidence_ref_is_stable() {
+        use cie_core::{ArtifactId, SourceSpan};
+        let artifact = ArtifactId::from_raw("art1");
+        let span = EvidenceRef::SourceSpan {
+            span: SourceSpan {
+                artifact_id: artifact,
+                start_byte: 10,
+                end_byte: 42,
+                start_line: 2,
+                start_col: 1,
+                end_line: 3,
+                end_col: 5,
+            },
+        };
+        assert_eq!(canonical_evidence_ref(&span), "span:art1:10:42");
+        assert_eq!(
+            canonical_evidence_ref(&EvidenceRef::Manifest {
+                artifact_id: ArtifactId::from_raw("art1"),
+                locator: "deps:serde".into(),
+            }),
+            "manifest:art1:deps:serde"
+        );
+        assert_eq!(
+            canonical_evidence_ref(&EvidenceRef::IndexRecord {
+                locator: "scip:sym".into()
+            }),
+            "index:scip:sym"
+        );
     }
 
     #[test]

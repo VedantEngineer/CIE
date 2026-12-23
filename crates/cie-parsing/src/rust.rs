@@ -1,0 +1,888 @@
+//! Rust language adapter built on tree-sitter.
+//!
+//! Produces `Module`, `Type`, `Function` and `Test` entities plus `CONTAINS`
+//! and `IMPORTS` relationships, all with `Structural` `SyntaxTree` evidence.
+//! Public API items and inherent `pub` methods are emitted; private helpers,
+//! trait-impl method bodies and `function_signature_item` declarations are
+//! deliberately skipped so syntax extraction stays close to the public shape.
+
+use crate::{
+    AdapterError, AdapterOutput, AdapterStats, ExtractionContext, LanguageAdapter, ParseLimits,
+    SourceArtifact,
+};
+use cie_core::ids::{derive_entity_key, derive_evidence_id, derive_relationship_id};
+use cie_core::{
+    Attributes, Entity, EntityKey, EntityKind, Evidence, EvidenceGrade, EvidenceId, EvidenceMethod,
+    EvidenceRef, ExtractionBatch, Language, ProducerRef, Relationship, RelationshipId,
+    RelationshipKind, RevisionRange, SourceSpan,
+};
+use cie_evidence::canonical_evidence_ref;
+use std::collections::{BTreeMap, BTreeSet};
+use std::time::Instant;
+use tree_sitter::{Node, Parser};
+
+pub const RUST_ADAPTER_NAME: &str = "cie-rust-tree-sitter";
+
+#[derive(Debug, Clone)]
+pub struct RustAdapter {
+    limits: ParseLimits,
+}
+
+impl Default for RustAdapter {
+    fn default() -> Self {
+        Self::new(ParseLimits::default())
+    }
+}
+
+impl RustAdapter {
+    pub fn new(limits: ParseLimits) -> Self {
+        Self { limits }
+    }
+}
+
+impl LanguageAdapter for RustAdapter {
+    fn id(&self) -> ProducerRef {
+        ProducerRef::new(RUST_ADAPTER_NAME, env!("CARGO_PKG_VERSION"))
+    }
+
+    fn supported_languages(&self) -> Vec<Language> {
+        vec![Language::rust()]
+    }
+
+    fn max_grade(&self) -> EvidenceGrade {
+        EvidenceGrade::Structural
+    }
+
+    fn extract(
+        &self,
+        source: &SourceArtifact,
+        ctx: &ExtractionContext,
+    ) -> Result<AdapterOutput, AdapterError> {
+        extract_rust(source, ctx, &self.limits)
+    }
+}
+
+/// Qualified module path for a project-relative Rust source file.
+/// `src/lib.rs` is the crate root; `src/a/mod.rs` and `src/a.rs` both map to
+/// `<crate>::a`; `src/a/b.rs` maps to `<crate>::a::b`.
+pub fn module_path_from_file(path: &str, crate_name: &str) -> Vec<String> {
+    let mut parts = vec![crate_name.to_owned()];
+    let owned: Vec<String> = path
+        .trim_start_matches("./")
+        .split('/')
+        .filter(|s| !s.is_empty())
+        .map(|s| s.to_owned())
+        .collect();
+    let segments: Vec<&str> = owned.iter().map(|s| s.as_str()).collect();
+    match segments.as_slice() {
+        ["src", "lib.rs"] | ["src", "main.rs"] => {}
+        ["src", file] => {
+            if let Some(stem) = stem(file) {
+                parts.push(stem);
+            }
+        }
+        ["src", dir, file] => {
+            parts.push((*dir).to_owned());
+            if *file != "mod.rs" {
+                if let Some(stem) = stem(file) {
+                    parts.push(stem);
+                }
+            }
+        }
+        ["tests", file] => {
+            parts.push("tests".to_owned());
+            if let Some(stem) = stem(file) {
+                parts.push(stem);
+            }
+        }
+        _ => {
+            for (index, seg) in segments.iter().enumerate() {
+                let is_last = index + 1 == segments.len();
+                if is_last && *seg == "mod.rs" {
+                    continue;
+                }
+                if is_last {
+                    if let Some(stem) = stem(seg) {
+                        parts.push(stem);
+                    }
+                } else {
+                    parts.push((*seg).to_owned());
+                }
+            }
+        }
+    }
+    parts
+}
+
+fn stem(file: &str) -> Option<String> {
+    file.strip_suffix(".rs").map(|s| s.to_owned())
+}
+
+struct Extractor<'a> {
+    source: &'a SourceArtifact,
+    text: &'a str,
+    ctx: &'a ExtractionContext,
+    producer: ProducerRef,
+    limits: &'a ParseLimits,
+    started: Instant,
+    nodes: usize,
+    out: AdapterOutput,
+    entities: BTreeMap<EntityKey, Entity>,
+    relationships: BTreeMap<RelationshipId, Relationship>,
+    evidence: BTreeMap<EvidenceId, Evidence>,
+    module_names: BTreeSet<String>,
+    pending_imports: Vec<(String, EvidenceId)>,
+}
+
+impl<'a> Extractor<'a> {
+    fn new(
+        source: &'a SourceArtifact,
+        ctx: &'a ExtractionContext,
+        limits: &'a ParseLimits,
+        text: &'a str,
+    ) -> Self {
+        let producer = ProducerRef::new(RUST_ADAPTER_NAME, env!("CARGO_PKG_VERSION"));
+        Self {
+            source,
+            text,
+            ctx,
+            producer,
+            limits,
+            started: Instant::now(),
+            nodes: 0,
+            out: AdapterOutput::default(),
+            entities: BTreeMap::new(),
+            relationships: BTreeMap::new(),
+            evidence: BTreeMap::new(),
+            module_names: BTreeSet::new(),
+            pending_imports: Vec::new(),
+        }
+    }
+
+    fn tick(&mut self, depth: usize) -> Result<(), AdapterError> {
+        self.nodes += 1;
+        if self.nodes > self.limits.max_nodes || depth > self.limits.max_depth {
+            return Err(AdapterError::MemoryBudget);
+        }
+        if self.started.elapsed().as_millis() > self.limits.max_time_ms as u128 {
+            return Err(AdapterError::TimeLimit {
+                limit_ms: self.limits.max_time_ms,
+            });
+        }
+        Ok(())
+    }
+
+    fn span(&self, node: Node) -> SourceSpan {
+        let start = node.start_position();
+        let end = node.end_position();
+        SourceSpan {
+            artifact_id: self.source.id.clone(),
+            start_byte: node.start_byte() as u32,
+            end_byte: node.end_byte() as u32,
+            start_line: (start.row + 1) as u32,
+            start_col: (start.column + 1) as u32,
+            end_line: (end.row + 1) as u32,
+            end_col: (end.column + 1) as u32,
+        }
+    }
+
+    fn emit_evidence(&mut self, span: SourceSpan) -> EvidenceId {
+        let reference = EvidenceRef::SourceSpan { span };
+        let locator = canonical_evidence_ref(&reference);
+        let id = derive_evidence_id(
+            &self.producer.name,
+            &self.producer.version,
+            &self.ctx.revision_id,
+            &locator,
+        );
+        self.evidence.insert(
+            id.clone(),
+            Evidence {
+                id: id.clone(),
+                method: EvidenceMethod::SyntaxTree,
+                static_grade: Some(EvidenceGrade::Structural),
+                confidence: None,
+                producer: self.producer.clone(),
+                revision: self.ctx.revision_id.clone(),
+                reference,
+            },
+        );
+        id
+    }
+
+    fn entity_key(&self, kind: EntityKind, qualified_name: &str) -> EntityKey {
+        derive_entity_key(&self.ctx.scope.project_id, kind.as_str(), qualified_name)
+    }
+
+    fn emit_entity(
+        &mut self,
+        kind: EntityKind,
+        qualified_name: &str,
+        node: Node,
+        signature: Option<String>,
+    ) -> EntityKey {
+        let is_module = kind == EntityKind::Module;
+        let key = self.entity_key(kind.clone(), qualified_name);
+        self.emit_evidence(self.span(node));
+        let entity = Entity {
+            key: key.clone(),
+            kind,
+            name: qualified_name
+                .rsplit("::")
+                .next()
+                .unwrap_or(qualified_name)
+                .to_owned(),
+            qualified_name: qualified_name.to_owned(),
+            symbol: None,
+            location: Some(self.span(node)),
+            signature,
+            valid: RevisionRange::open_from(self.ctx.valid_from),
+        };
+        // Evidence is retained even if the entity key already exists (e.g. two
+        // syntax spans for the same name); batch normalisation merges duplicates.
+        self.entities.entry(key.clone()).or_insert(entity);
+        if is_module {
+            self.module_names.insert(qualified_name.to_owned());
+        }
+        key
+    }
+
+    fn emit_relationship(
+        &mut self,
+        kind: RelationshipKind,
+        source: &EntityKey,
+        target: &EntityKey,
+        evidence_id: EvidenceId,
+    ) {
+        let id = derive_relationship_id(kind.as_str(), source, target, None);
+        let rel = self
+            .relationships
+            .entry(id.clone())
+            .or_insert_with(|| Relationship {
+                id: id.clone(),
+                kind: kind.clone(),
+                source: source.clone(),
+                target: target.clone(),
+                attrs: Attributes::new(),
+                valid: RevisionRange::open_from(self.ctx.valid_from),
+                evidence: Vec::new(),
+            });
+        if !rel.evidence.contains(&evidence_id) {
+            rel.evidence.push(evidence_id);
+            rel.evidence.sort();
+        }
+    }
+
+    fn visit_module(
+        &mut self,
+        root: Node,
+        module_path: &[String],
+        depth: usize,
+    ) -> Result<(), AdapterError> {
+        let module_qual = module_path.join("::");
+        let module_key = self.emit_entity(EntityKind::Module, &module_qual, root, None);
+
+        // Group same-named items in this module so cfg-gated duplicates get a
+        // stable disambiguating suffix (e.g. device_num::unix / ::windows / ::other).
+        let mut name_counts: BTreeMap<String, usize> = BTreeMap::new();
+        let mut items: Vec<(String, Option<String>, Node, bool)> = Vec::new(); // (name, cfg, node, is_test)
+        let mut cursor = root.walk();
+        for child in root.named_children(&mut cursor) {
+            self.tick(depth)?;
+            let kind = child.kind();
+            let (name, is_test) = match kind {
+                "struct_item" | "enum_item" | "trait_item" | "union_item" | "type_item"
+                | "function_item" | "mod_item" => {
+                    let Some(name_node) = child.child_by_field_name("name") else {
+                        continue;
+                    };
+                    let name = name_node.utf8_text(self.text.as_bytes())?.to_owned();
+                    let is_test = kind == "function_item"
+                        && has_attribute_attrs(&preceding_attributes(child), self.text, "test");
+                    (name, is_test)
+                }
+                _ => continue,
+            };
+            let cfg = cfg_label(child, self.text);
+            *name_counts.entry(name.clone()).or_default() += 1;
+            items.push((name, cfg, child, is_test));
+        }
+        let mut seen_counts: BTreeMap<String, usize> = BTreeMap::new();
+        for (name, cfg, child, is_test) in items {
+            let occurrence = seen_counts.entry(name.clone()).or_default();
+            *occurrence += 1;
+            let disambiguator = if name_counts[&name] > 1 {
+                cfg.or_else(|| Some(occurrence.to_string()))
+            } else {
+                None
+            };
+            let qual = match disambiguator {
+                Some(tag) => format!("{module_qual}::{name}::{tag}"),
+                None => format!("{module_qual}::{name}"),
+            };
+            match child.kind() {
+                "struct_item" | "enum_item" | "trait_item" | "union_item" | "type_item" => {
+                    let evidence_id = self.emit_evidence(self.span(child));
+                    let key = self.emit_entity(
+                        EntityKind::Type,
+                        &qual,
+                        child,
+                        Some(short_signature(child, self.text)),
+                    );
+                    self.emit_relationship(
+                        RelationshipKind::Contains,
+                        &module_key,
+                        &key,
+                        evidence_id,
+                    );
+                }
+                "function_item" => {
+                    let is_pub = is_public(child, self.text);
+                    if !(is_pub || is_test) {
+                        continue;
+                    }
+                    let evidence_id = self.emit_evidence(self.span(child));
+                    let entity_kind = if is_test {
+                        EntityKind::Test
+                    } else {
+                        EntityKind::Function
+                    };
+                    let key = self.emit_entity(
+                        entity_kind,
+                        &qual,
+                        child,
+                        Some(short_signature(child, self.text)),
+                    );
+                    self.emit_relationship(
+                        RelationshipKind::Contains,
+                        &module_key,
+                        &key,
+                        evidence_id,
+                    );
+                }
+                "mod_item" => {
+                    if let Some(body) = child.child_by_field_name("body") {
+                        let evidence_id = self.emit_evidence(self.span(child));
+                        let mut nested = module_path.to_vec();
+                        nested.push(name.clone());
+                        let nested_qual = nested.join("::");
+                        let nested_key =
+                            self.emit_entity(EntityKind::Module, &nested_qual, child, None);
+                        self.emit_relationship(
+                            RelationshipKind::Contains,
+                            &module_key,
+                            &nested_key,
+                            evidence_id,
+                        );
+                        self.visit_module(body, &nested, depth + 1)?;
+                    }
+                    // Out-of-line `mod foo;` declarations are resolved to their
+                    // owning file's module in a cross-artifact pass; emitting a
+                    // CONTAINS edge here would dangle when the file is absent.
+                }
+                _ => {}
+            }
+        }
+
+        // Inherent impls: emit public methods as `<module>::<Type>::<method>`.
+        let mut cursor = root.walk();
+        for child in root.named_children(&mut cursor) {
+            self.tick(depth)?;
+            if child.kind() != "impl_item" || child.child_by_field_name("trait").is_some() {
+                continue;
+            }
+            let Some(type_node) = child.child_by_field_name("type") else {
+                continue;
+            };
+            let type_text = type_node.utf8_text(self.text.as_bytes())?;
+            let type_name = base_type_name(type_text);
+            let Some(body) = child.child_by_field_name("body") else {
+                continue;
+            };
+            let mut methods: Vec<(String, Option<String>, Node)> = Vec::new();
+            let mut body_cursor = body.walk();
+            for member in body.named_children(&mut body_cursor) {
+                self.tick(depth + 1)?;
+                if member.kind() != "function_item" {
+                    continue;
+                }
+                // Public inherent methods and non-cfg private helpers are part of
+                // the syntax surface; restricted visibility and cfg-gated private
+                // platform helpers are implementation details.
+                if !is_public(member, self.text)
+                    && (visibility_modifier(member).is_some()
+                        || cfg_expression(&preceding_attributes(member), self.text).is_some())
+                {
+                    continue;
+                }
+                let Some(name_node) = member.child_by_field_name("name") else {
+                    continue;
+                };
+                let name = name_node.utf8_text(self.text.as_bytes())?.to_owned();
+                methods.push((name, cfg_label(member, self.text), member));
+            }
+            let mut counts: BTreeMap<String, usize> = BTreeMap::new();
+            for (name, _, _) in &methods {
+                *counts.entry(name.clone()).or_default() += 1;
+            }
+            for (name, cfg, member) in methods {
+                let method_qual = if counts[name.as_str()] > 1 {
+                    match cfg {
+                        Some(tag) => format!("{module_qual}::{type_name}::{name}::{tag}"),
+                        None => format!("{module_qual}::{type_name}::{name}"),
+                    }
+                } else {
+                    format!("{module_qual}::{type_name}::{name}")
+                };
+                let evidence_id = self.emit_evidence(self.span(member));
+                let entity_kind =
+                    if has_attribute_attrs(&preceding_attributes(member), self.text, "test") {
+                        EntityKind::Test
+                    } else {
+                        EntityKind::Function
+                    };
+                let method_key = self.emit_entity(
+                    entity_kind,
+                    &method_qual,
+                    member,
+                    Some(short_signature(member, self.text)),
+                );
+                let owner =
+                    self.entity_key(EntityKind::Type, &format!("{module_qual}::{type_name}"));
+                self.emit_relationship(
+                    RelationshipKind::Contains,
+                    &owner,
+                    &method_key,
+                    evidence_id,
+                );
+            }
+        }
+
+        // IMPORTS are resolved after all modules in the project are known.
+        let mut cursor = root.walk();
+        for child in root.named_children(&mut cursor) {
+            self.tick(depth)?;
+            if child.kind() != "use_declaration" {
+                continue;
+            }
+            let Some(arg) = child.child_by_field_name("argument") else {
+                continue;
+            };
+            let evidence_id = self.emit_evidence(self.span(child));
+            for path in use_paths(arg, self.text) {
+                self.pending_imports.push((path, evidence_id.clone()));
+            }
+        }
+        Ok(())
+    }
+
+    fn resolve_imports(&mut self, module_path: &[String]) {
+        let module_qual = module_path.join("::");
+        let module_key = self.entity_key(EntityKind::Module, &module_qual);
+        let pending = std::mem::take(&mut self.pending_imports);
+        for (path, evidence_id) in &pending {
+            let segments: Vec<&str> = path.split("::").filter(|s| !s.is_empty()).collect();
+            let candidates: Vec<Vec<String>> = match segments.first().copied() {
+                Some("crate") => {
+                    let mut base = vec![self.ctx.crate_name.clone()];
+                    base.extend(segments[1..].iter().map(|s| (*s).to_owned()));
+                    let mut without_last = base.clone();
+                    without_last.pop();
+                    vec![base, without_last]
+                }
+                Some("self") | Some("super") => {
+                    let mut base = module_path.to_vec();
+                    for seg in &segments[1..] {
+                        match *seg {
+                            "super" => {
+                                base.pop();
+                            }
+                            "self" => {}
+                            other => base.push(other.to_owned()),
+                        }
+                    }
+                    let mut without_last = base.clone();
+                    without_last.pop();
+                    vec![base, without_last]
+                }
+                _ => continue, // external crates become ExternalDependency in Phase 3
+            };
+            for candidate in candidates {
+                if candidate.len() < 2 {
+                    continue;
+                }
+                let qual = candidate.join("::");
+                if self.module_names.contains(&qual) {
+                    let target = self.entity_key(EntityKind::Module, &qual);
+                    self.emit_relationship(
+                        RelationshipKind::Imports,
+                        &module_key,
+                        &target,
+                        evidence_id.clone(),
+                    );
+                    break;
+                }
+            }
+        }
+    }
+
+    fn finish(mut self) -> AdapterOutput {
+        self.out.stats = AdapterStats {
+            nodes_visited: self.nodes,
+            elapsed_ms: self.started.elapsed().as_millis() as u64,
+        };
+        self.out.batch = ExtractionBatch {
+            entities: self.entities.into_values().collect(),
+            relationships: self.relationships.into_values().collect(),
+            evidence: self.evidence.into_values().collect(),
+        };
+        self.out
+    }
+}
+
+fn extract_rust(
+    source: &SourceArtifact,
+    ctx: &ExtractionContext,
+    limits: &ParseLimits,
+) -> Result<AdapterOutput, AdapterError> {
+    let started = Instant::now();
+    if source.bytes.len() > limits.max_bytes {
+        return Err(AdapterError::SizeLimit {
+            actual: source.bytes.len(),
+            limit: limits.max_bytes,
+        });
+    }
+    let text = std::str::from_utf8(&source.bytes)?;
+
+    let mut parser = Parser::new();
+    let language = tree_sitter_rust::LANGUAGE;
+    parser
+        .set_language(&language.into())
+        .map_err(|e| AdapterError::Parser(e.to_string()))?;
+    let Some(tree) = parser.parse(text, None) else {
+        return Err(AdapterError::Parser("tree-sitter returned no tree".into()));
+    };
+    let root = tree.root_node();
+    let mut extractor = Extractor::new(source, ctx, limits, text);
+    let module_path = module_path_from_file(&source.project_relative_path, &ctx.crate_name);
+    let mut out = match extractor.visit_module(root, &module_path, 0) {
+        Ok(()) => {
+            extractor.resolve_imports(&module_path);
+            extractor.finish()
+        }
+        Err(err) => extractor.finish().with_error(err.to_string()),
+    };
+    if root.has_error() || root.is_missing() {
+        out.degraded = true;
+        out.errors
+            .push("source contained syntax errors; partial batch emitted".into());
+    }
+    out.stats.elapsed_ms = started.elapsed().as_millis() as u64;
+    Ok(out)
+}
+
+fn child_text<'a>(node: Node, text: &'a str) -> &'a str {
+    node.utf8_text(text.as_bytes()).unwrap_or("")
+}
+
+fn short_signature(node: Node, text: &str) -> String {
+    let full = child_text(node, text);
+    let line = full.lines().next().unwrap_or("").trim();
+    line.chars().take(240).collect()
+}
+
+/// Plain `pub` visibility (excludes `pub(crate)`, `pub(super)`, `pub(in ...)`).
+fn is_public(node: Node, text: &str) -> bool {
+    visibility_modifier(node).is_some_and(|v| child_text(v, text).trim() == "pub")
+}
+
+fn visibility_modifier(node: Node) -> Option<Node> {
+    let mut cursor = node.walk();
+    node.named_children(&mut cursor)
+        .find(|c| c.kind() == "visibility_modifier")
+}
+
+/// Outer attributes in tree-sitter-rust are sibling `attribute_item` nodes
+/// immediately preceding the annotated item, not children of that item.
+fn preceding_attributes(node: Node) -> Vec<Node> {
+    let mut attrs = Vec::new();
+    let mut current = node.prev_sibling();
+    while let Some(prev) = current {
+        if prev.kind() == "attribute_item" {
+            attrs.push(prev);
+            current = prev.prev_sibling();
+        } else {
+            break;
+        }
+    }
+    attrs
+}
+
+fn has_attribute_attrs(attrs: &[Node], text: &str, name: &str) -> bool {
+    let needle = format!("#[{name}");
+    attrs
+        .iter()
+        .any(|c| child_text(*c, text).trim_start().starts_with(&needle))
+}
+
+/// Extracts the inner expression of `#[cfg(...)]`.
+fn cfg_expression(attrs: &[Node], text: &str) -> Option<String> {
+    for attr in attrs {
+        let raw = child_text(*attr, text).trim();
+        if let Some(inner) = raw
+            .strip_prefix("#[cfg(")
+            .and_then(|s| s.strip_suffix(")]"))
+        {
+            return Some(inner.trim().to_owned());
+        }
+    }
+    None
+}
+
+fn cfg_label(node: Node, text: &str) -> Option<String> {
+    let expr = cfg_expression(&preceding_attributes(node), text)?;
+    let normalized: String = expr.split_whitespace().collect::<Vec<_>>().join(" ");
+    Some(match normalized.as_str() {
+        "unix" => "unix".into(),
+        "windows" => "windows".into(),
+        "not(any(unix, windows))" => "other".into(),
+        "test" => "test".into(),
+        _ => {
+            let slug: String = normalized
+                .chars()
+                .filter(|c| c.is_ascii_alphanumeric())
+                .map(|c| c.to_ascii_lowercase())
+                .take(24)
+                .collect();
+            if slug.len() >= 2 {
+                slug
+            } else {
+                blake3::hash(normalized.as_bytes())
+                    .to_hex()
+                    .chars()
+                    .take(8)
+                    .collect()
+            }
+        }
+    })
+}
+
+fn base_type_name(type_text: &str) -> String {
+    let without_generics = type_text.split('<').next().unwrap_or(type_text).trim();
+    without_generics
+        .rsplit("::")
+        .next()
+        .unwrap_or(without_generics)
+        .trim()
+        .to_owned()
+}
+
+/// Flattens a `use` argument tree into absolute/relative path strings.
+fn use_paths(node: Node, text: &str) -> Vec<String> {
+    fn walk(node: Node, prefix: &str, text: &str, out: &mut Vec<String>) {
+        match node.kind() {
+            "identifier" => {
+                let name = child_text(node, text);
+                let joined = if prefix.is_empty() {
+                    name.to_owned()
+                } else {
+                    format!("{prefix}::{name}")
+                };
+                out.push(joined);
+            }
+            "scoped_identifier" => {
+                let path = node
+                    .child_by_field_name("path")
+                    .map(|p| child_text(p, text).trim().to_owned())
+                    .unwrap_or_default();
+                let name = node
+                    .child_by_field_name("name")
+                    .map(|n| child_text(n, text).trim().to_owned())
+                    .unwrap_or_default();
+                let joined = if path.is_empty() {
+                    name
+                } else {
+                    format!("{path}::{name}")
+                };
+                let full = if prefix.is_empty() {
+                    joined
+                } else {
+                    format!("{prefix}::{joined}")
+                };
+                out.push(full);
+            }
+            "use_as_clause" => {
+                if let Some(path) = node.child_by_field_name("path") {
+                    walk(path, prefix, text, out);
+                }
+            }
+            "use_wildcard" => {}
+            "scoped_use_list" | "use_list" => {
+                let base = node
+                    .child_by_field_name("path")
+                    .map(|p| child_text(p, text).trim().to_owned())
+                    .unwrap_or_default();
+                let new_prefix = if base.is_empty() {
+                    prefix.to_owned()
+                } else if prefix.is_empty() {
+                    base
+                } else {
+                    format!("{prefix}::{base}")
+                };
+                let mut cursor = node.walk();
+                for child in node.named_children(&mut cursor) {
+                    if child.kind() != "scoped_use_list" || child.kind() != "use_list" {
+                        walk(child, &new_prefix, text, out);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    let mut out = Vec::new();
+    walk(node, "", text, &mut out);
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use cie_core::ids::{derive_project_id, derive_tenant_id};
+    use cie_core::{RevisionId, TenantScope};
+
+    fn ctx() -> ExtractionContext {
+        let tenant = derive_tenant_id("tenant-rust");
+        let project = derive_project_id(&tenant, "proj-rust");
+        ExtractionContext::new(
+            TenantScope::new(tenant, project),
+            RevisionId::from_raw("rev-rust"),
+            "walkdir",
+        )
+    }
+
+    fn artifact(path: &str, src: &str) -> SourceArtifact {
+        SourceArtifact {
+            id: cie_core::ArtifactId::from_raw(format!("artifact:{path}")),
+            project_relative_path: path.into(),
+            content_hash: blake3::hash(src.as_bytes()).to_hex().to_string(),
+            bytes: src.as_bytes().to_vec(),
+            language: Language::rust(),
+        }
+    }
+
+    #[test]
+    fn module_path_mapping() {
+        assert_eq!(
+            module_path_from_file("src/lib.rs", "walkdir"),
+            vec!["walkdir"]
+        );
+        assert_eq!(
+            module_path_from_file("src/dent.rs", "walkdir"),
+            vec!["walkdir", "dent"]
+        );
+        assert_eq!(
+            module_path_from_file("src/tests/mod.rs", "walkdir"),
+            vec!["walkdir", "tests"]
+        );
+        assert_eq!(
+            module_path_from_file("src/tests/recursive.rs", "walkdir"),
+            vec!["walkdir", "tests", "recursive"]
+        );
+    }
+
+    #[test]
+    fn extracts_public_items_with_structural_evidence() {
+        let src = r#"
+use crate::error::Error;
+pub struct Widget;
+impl Widget {
+    pub fn open(&self) -> Result<(), Error> { Ok(()) }
+    fn helper(&self) {}
+    pub(crate) fn internal(&self) {}
+}
+#[test]
+fn works() { assert!(true); }
+"#;
+        let out = RustAdapter::default()
+            .extract(&artifact("src/lib.rs", src), &ctx())
+            .expect("extract");
+        assert!(!out.degraded, "{:?}", out.errors);
+        let names: BTreeSet<&str> = out
+            .batch
+            .entities
+            .iter()
+            .map(|e| e.qualified_name.as_str())
+            .collect();
+        assert!(names.contains("walkdir"));
+        assert!(names.contains("walkdir::Widget"));
+        assert!(names.contains("walkdir::Widget::open"));
+        assert!(names.contains("walkdir::Widget::helper"));
+        assert!(names.contains("walkdir::works"));
+        assert!(!names.contains("walkdir::Widget::internal"));
+        assert!(out.batch.evidence.iter().all(|e| {
+            e.static_grade == Some(EvidenceGrade::Structural)
+                && e.method == EvidenceMethod::SyntaxTree
+        }));
+        assert!(out.batch.relationships.iter().all(|r| {
+            matches!(
+                r.kind,
+                RelationshipKind::Contains | RelationshipKind::Imports
+            ) && !r.evidence.is_empty()
+        }));
+    }
+
+    #[test]
+    fn cfg_duplicates_get_stable_disambiguators() {
+        let src = r#"
+#[cfg(unix)]
+pub fn device_num() -> u64 { 1 }
+#[cfg(windows)]
+pub fn device_num() -> u64 { 2 }
+#[cfg(not(any(unix, windows)))]
+pub fn device_num() -> u64 { 3 }
+"#;
+        let out = RustAdapter::default()
+            .extract(&artifact("src/util.rs", src), &ctx())
+            .expect("extract");
+        let names: BTreeSet<&str> = out
+            .batch
+            .entities
+            .iter()
+            .map(|e| e.qualified_name.as_str())
+            .collect();
+        for expected in [
+            "walkdir::util::device_num::unix",
+            "walkdir::util::device_num::windows",
+            "walkdir::util::device_num::other",
+        ] {
+            assert!(names.contains(expected), "missing {expected}: {names:?}");
+        }
+    }
+
+    #[test]
+    fn syntax_errors_are_degraded_without_panicking() {
+        let src = "pub struct Broken { fn ??? } pub fn ok() {}";
+        let out = RustAdapter::default()
+            .extract(&artifact("src/lib.rs", src), &ctx())
+            .expect("error-tolerant extraction");
+        assert!(out.degraded);
+        assert!(
+            out.batch
+                .entities
+                .iter()
+                .any(|e| e.qualified_name == "walkdir::ok")
+        );
+    }
+
+    #[test]
+    fn size_limit_is_enforced() {
+        let limits = ParseLimits {
+            max_bytes: 8,
+            ..ParseLimits::default()
+        };
+        let err = RustAdapter::new(limits)
+            .extract(&artifact("src/lib.rs", "pub fn too_big() {}"), &ctx())
+            .unwrap_err();
+        assert!(matches!(err, AdapterError::SizeLimit { .. }));
+    }
+}

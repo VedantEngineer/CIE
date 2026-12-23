@@ -1,3 +1,4 @@
+use crate::model::EvidenceRef;
 use serde::{Deserialize, Serialize};
 use std::fmt;
 
@@ -137,4 +138,28 @@ pub fn derive_evidence_id(
             reference,
         ],
     ))
+}
+
+/// Canonical string form of `EvidenceRef`, used as the `reference_locator` field
+/// of `derive_evidence_id` (RFC 0001 §5). Stable and test-locked.
+pub fn canonical_evidence_ref(reference: &EvidenceRef) -> String {
+    match reference {
+        EvidenceRef::SourceSpan { span } => format!(
+            "span:{}:{}:{}",
+            span.artifact_id, span.start_byte, span.end_byte
+        ),
+        EvidenceRef::IndexRecord { locator } => format!("index:{locator}"),
+        EvidenceRef::ModelRun {
+            model,
+            prompt_version,
+            input_hash,
+        } => format!("model:{model}:{prompt_version}:{input_hash}"),
+        EvidenceRef::ExternalRecord { system, record_id } => {
+            format!("external:{system}:{record_id}")
+        }
+        EvidenceRef::Manifest {
+            artifact_id,
+            locator,
+        } => format!("manifest:{artifact_id}:{locator}"),
+    }
 }
