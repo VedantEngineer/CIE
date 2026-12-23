@@ -337,6 +337,13 @@ dependencies = [
 [[package]]
 name = "cie-graph"
 version = "0.1.0"
+dependencies = [
+ "async-trait",
+ "cie-core",
+ "cie-ingestion",
+ "sqlx",
+ "thiserror",
+]
 
 [[package]]
 name = "cie-indexing"
@@ -350,7 +357,6 @@ dependencies = [
  "blake3",
  "cie-core",
  "gix",
- "sqlx",
  "thiserror",
  "tokio",
  "walkdir 3.1.1",
@@ -363,6 +369,7 @@ dependencies = [
  "async-trait",
  "blake3",
  "cie-core",
+ "cie-graph",
  "cie-ingestion",
  "sqlx",
  "tempfile",

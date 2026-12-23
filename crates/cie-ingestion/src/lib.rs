@@ -2,8 +2,8 @@
 
 //! Phase 1: repository ingestion, revision snapshots and artifact blobs.
 //!
-//! `SourceConnector` and the `BlobStore` trait are owned here. Concrete blob
-//! stores live under `adapters/`; no crate in the workspace imports an adapter.
+//! `SourceConnector`, `BlobStore` and `IngestionStore` are owned here.
+//! Concrete storage lives in persistence crates/adapters; no crate imports an adapter.
 
 pub mod blob;
 pub mod connector;
@@ -21,4 +21,7 @@ pub use git::GitConnector;
 pub use ids::{RepositoryId, content_hash, manifest_hash, normalize_relative_path};
 pub use local_fs::LocalFilesystemConnector;
 pub use rules::{IngestRules, PathDecision, SkipReason};
-pub use store::{IngestOutcome, Ingestor, ManifestChange, migrate};
+pub use store::{
+    ChangeKind, CommitIngestion, IngestOutcome, IngestionContext, IngestionStore, Ingestor,
+    ManifestChange, ManifestEntry, PreparedFile, build_delta,
+};

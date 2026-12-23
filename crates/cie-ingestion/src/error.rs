@@ -10,11 +10,8 @@ pub enum IngestionError {
     #[error("io error: {0}")]
     Io(#[from] std::io::Error),
 
-    #[error("database error: {0}")]
-    Database(#[from] sqlx::Error),
-
-    #[error("migration error: {0}")]
-    Migration(#[from] sqlx::migrate::MigrateError),
+    #[error("storage error: {0}")]
+    Storage(String),
 
     #[error("git error: {0}")]
     Git(String),
@@ -27,6 +24,10 @@ pub enum IngestionError {
 }
 
 impl IngestionError {
+    pub fn storage(err: impl std::fmt::Display) -> Self {
+        Self::Storage(err.to_string())
+    }
+
     pub fn git(err: impl std::fmt::Display) -> Self {
         Self::Git(err.to_string())
     }
