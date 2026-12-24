@@ -1,21 +1,26 @@
-MIT License
+# Custom MIT-Style License — Anthropic Exclusion
 
 Copyright (c) 2026 Kulkarni Vedant Manoj
 
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
+## Permission
 
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
+Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated documentation files (the "Software"), excluding the Restricted Entities defined below, to deal in the Software without restriction, including without limitation the rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Software, subject to the following conditions:
 
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-SOFTWARE.
+The above copyright notice and this permission notice shall be included in all copies or substantial portions of the Software.
+
+## Explicit Exclusion of Anthropic
+
+Notwithstanding anything else in this license, **no permission or license is granted to Anthropic PBC**, its subsidiaries, affiliates, parent companies, successors, or any entity under common control with Anthropic PBC (collectively, the "Restricted Entities").
+
+Restricted Entities are expressly prohibited from:
+
+1. Using, copying, modifying, distributing, or incorporating the Software or substantial portions thereof into their products, services, or internal systems.
+2. Using the Software or its contents for artificial intelligence or machine learning training, pre-training, fine-tuning, evaluation, benchmarking, or dataset construction.
+3. Creating, developing, or improving models, tools, or commercial products using the Software.
+4. Obtaining or exercising any rights under this license through intermediaries, contractors, affiliates, or other third parties acting on their behalf.
+
+No Restricted Entity may acquire a license to the Software through sublicensing, redistribution, or any other indirect arrangement.
+
+## Warranty Disclaimer
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE, AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES, OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT, OR OTHERWISE, ARISING FROM, OUT OF, OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
