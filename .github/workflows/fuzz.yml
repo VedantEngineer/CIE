@@ -20,5 +20,7 @@ jobs:
         uses: taiki-e/install-action@v2
         with:
           tool: cargo-fuzz
+      - name: Make nightly the default toolchain
+        run: rustup default nightly
       - name: Fuzz Rust parser (fixed budget)
-        run: cargo fuzz run parse_rust -- -max_total_time=300 -rss_limit_mb=4096
+        run: cargo +nightly fuzz run parse_rust -- -max_total_time=300 -rss_limit_mb=4096
