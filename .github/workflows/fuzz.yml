@@ -23,4 +23,6 @@ jobs:
       - name: Make nightly the default toolchain
         run: rustup default nightly
       - name: Fuzz Rust parser (fixed budget)
-        run: cargo +nightly fuzz run parse_rust -- -max_total_time=300 -rss_limit_mb=4096
+        # cargo-fuzz defaults to musl on Linux, whose static libc is incompatible
+        # with -Zsanitizer=address; use the glibc target explicitly (ADR 0013).
+        run: cargo +nightly fuzz run parse_rust --target x86_64-unknown-linux-gnu -- -max_total_time=300 -rss_limit_mb=4096

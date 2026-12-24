@@ -10,8 +10,9 @@ Tree-sitter is C code compiled by the cc crate during normal builds; that works 
 
 ## Decision
 - Keep crates/cie-parsing/tests/fuzz.rs as the deterministic, seed-controlled local stress harness (runs in cargo test --workspace).
-- Add a libFuzzer target at uzz/fuzz_targets/parse_rust.rs (cie-parsing-fuzz, parse_rust) that feeds arbitrary bytes through RustAdapter with tight parse limits and asserts the adapter conformance invariants.
-- Add .github/workflows/fuzz.yml: scheduled weekly (and manual dispatch) on ubuntu-latest, installs nightly + cargo-fuzz, and runs cargo fuzz run parse_rust -- -max_total_time=300 -rss_limit_mb=4096 (fixed time budget).
+- Add a libFuzzer target at `fuzz/fuzz_targets/parse_rust.rs` (cie-parsing-fuzz, parse_rust) that feeds arbitrary bytes through RustAdapter with tight parse limits and asserts the adapter conformance invariants.
+- Add .github/workflows/fuzz.yml: scheduled weekly (and manual dispatch) on ubuntu-latest, installs nightly + cargo-fuzz, and runs `cargo +nightly fuzz run parse_rust --target x86_64-unknown-linux-gnu -- -max_total_time=300 -rss_limit_mb=4096` (fixed time budget).
+- Pass `--target x86_64-unknown-linux-gnu` explicitly: cargo-fuzz defaults to `x86_64-unknown-linux-musl` on Linux, and `-Zsanitizer=address` fails there with "sanitizer is incompatible with statically linked libc" (plus missing `core`/`std`/`alloc` for the target). The glibc target has the nightly rust-std component by default.
 
 ## Consequences
 - CI gets real coverage-guided fuzzing on Linux without requiring LLVM/libFuzzer on Windows developer machines.
