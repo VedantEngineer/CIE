@@ -355,6 +355,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "cie-graph-integration"
+version = "0.1.0"
+dependencies = [
+ "async-trait",
+ "cie-core",
+ "cie-graph",
+ "cie-ingestion",
+ "cie-parsing",
+ "sqlx",
+ "tempfile",
+ "tokio",
+]
+
+[[package]]
 name = "cie-indexing"
 version = "0.1.0"
 
@@ -380,7 +394,6 @@ dependencies = [
  "cie-core",
  "cie-graph",
  "cie-ingestion",
- "cie-parsing",
  "sqlx",
  "tempfile",
  "thiserror",

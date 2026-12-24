@@ -16,6 +16,5 @@ tokio.workspace = true
 
 [dev-dependencies]
 cie-graph.workspace = true
-cie-parsing.workspace = true
 sqlx.workspace = true
 tempfile.workspace = true

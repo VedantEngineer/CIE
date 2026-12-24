@@ -52,7 +52,7 @@ fn layer_for(crate_name: &str) -> Option<Layer> {
         "cie-graph" | "cie-indexing" => Layer::Persistence,
         "cie-retrieval" | "cie-sync" => Layer::SyncQuery,
         "cie-sdk" | "cie-api" | "cie-worker" => Layer::Entry,
-        "cie-local-blob-store" => Layer::Adapter,
+        "cie-local-blob-store" | "cie-graph-integration" => Layer::Adapter,
         "depcheck" => Layer::Tooling,
         _ => return None,
     })
