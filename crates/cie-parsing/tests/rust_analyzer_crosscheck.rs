@@ -1,10 +1,13 @@
-//! Cross-checks the Rust adapter's function/method definitions against an
-//! independent symbol listing from `rust-analyzer symbols`, plus a tree-sitter
-//! walk of every `function_item` in the pinned benchmark sources.
+//! Cross-checks the Rust adapter against independent sources:
+//! - `rust-analyzer symbols` for function/method definitions, type definitions,
+//!   and module items on each pinned benchmark source.
+//! - tree-sitter node walk for `function_item`/`function_signature_item` spans.
 //!
 //! `rust-analyzer symbols` reports trait required signatures as `Method`; the
 //! adapter intentionally emits definitions only, so symbols whose name start
 //! falls inside a `function_signature_item` are reported as excluded declarations.
+//! Out-of-line `mod foo;` declarations are checked as emitted Module entities
+//! (path-convention mapping at Structural grade; file-content resolution stays Phase 3).
 //!
 //! Run locally with `cargo test -p cie-parsing --test rust_analyzer_crosscheck`.
 
@@ -98,33 +101,29 @@ fn collect_sources(root: &Path, project: &cie_core::ProjectId) -> Vec<SourceArti
 
 type ByteRanges = Vec<(usize, usize)>;
 
-fn function_ranges(source: &SourceArtifact) -> (ByteRanges, ByteRanges) {
+fn node_ranges(source: &SourceArtifact, kinds: &[&str]) -> ByteRanges {
     let mut parser = tree_sitter::Parser::new();
     parser
         .set_language(&tree_sitter_rust::LANGUAGE.into())
         .expect("tree-sitter rust");
     let tree = parser.parse(&source.bytes, None).expect("parse");
     let mut stack = vec![tree.root_node()];
-    let mut definitions = Vec::new();
-    let mut declarations = Vec::new();
+    let mut out = Vec::new();
     while let Some(node) = stack.pop() {
-        match node.kind() {
-            "function_item" => definitions.push((node.start_byte(), node.end_byte())),
-            "function_signature_item" => declarations.push((node.start_byte(), node.end_byte())),
-            _ => {}
+        if kinds.contains(&node.kind()) {
+            out.push((node.start_byte(), node.end_byte()));
         }
         let mut cursor = node.walk();
         for child in node.named_children(&mut cursor) {
             stack.push(child);
         }
     }
-    definitions.sort();
-    declarations.sort();
-    (definitions, declarations)
+    out.sort();
+    out
 }
 
 #[test]
-fn adapter_covers_all_function_definitions_and_independent_ra_symbols() {
+fn adapter_covers_ra_functions_types_and_modules() {
     let ra = std::env::var("CIE_RUST_ANALYZER").unwrap_or_else(|_| "rust-analyzer".into());
     let ra_available = Command::new(&ra)
         .arg("--version")
@@ -149,10 +148,12 @@ fn adapter_covers_all_function_definitions_and_independent_ra_symbols() {
     let adapter = RustAdapter::default();
     let sources = collect_sources(&root, &project);
 
-    let mut ts_defs = 0usize;
-    let mut ts_decls = 0usize;
-    let mut ra_defs = 0usize;
-    let mut ra_decls = 0usize;
+    let mut ts_fn_defs = 0usize;
+    let mut ts_fn_decls = 0usize;
+    let mut ra_fn_defs = 0usize;
+    let mut ra_fn_decls = 0usize;
+    let mut ra_types = 0usize;
+    let mut ra_modules = 0usize;
     let mut unmatched = Vec::new();
     let mut mismatched_names = Vec::new();
 
@@ -163,48 +164,109 @@ fn adapter_covers_all_function_definitions_and_independent_ra_symbols() {
             "{}: {:?}",
             source.project_relative_path, out.errors
         );
-        let (definitions, declarations) = function_ranges(source);
-        ts_defs += definitions.len();
-        ts_decls += declarations.len();
 
-        let emitted: Vec<(usize, usize, String)> = out
+        let fn_defs = node_ranges(source, &["function_item"]);
+        let fn_decls = node_ranges(source, &["function_signature_item"]);
+        let type_ranges = node_ranges(
+            source,
+            &[
+                "struct_item",
+                "enum_item",
+                "trait_item",
+                "union_item",
+                "type_item",
+            ],
+        );
+        let mod_ranges = node_ranges(source, &["mod_item"]);
+        ts_fn_defs += fn_defs.len();
+        ts_fn_decls += fn_decls.len();
+
+        let emitted_fns: Vec<(usize, usize, String)> = out
             .batch
             .entities
             .iter()
             .filter(|e| matches!(e.kind, EntityKind::Function | EntityKind::Test))
             .filter_map(|e| {
-                let span = e.location.as_ref()?;
-                if span.artifact_id != source.id {
+                let s = e.location.as_ref()?;
+                if s.artifact_id != source.id {
                     return None;
                 }
                 Some((
-                    span.start_byte as usize,
-                    span.end_byte as usize,
+                    s.start_byte as usize,
+                    s.end_byte as usize,
                     e.qualified_name.clone(),
                 ))
             })
             .collect();
-        // Each tree-sitter `function_item` definition must have an emitted
-        // entity with an identical byte span.
-        for (start, end) in &definitions {
-            if !emitted.iter().any(|(s, e, _)| s == start && e == end) {
+        let emitted_types: Vec<(usize, usize, String)> = out
+            .batch
+            .entities
+            .iter()
+            .filter(|e| matches!(e.kind, EntityKind::Type))
+            .filter_map(|e| {
+                let s = e.location.as_ref()?;
+                if s.artifact_id != source.id {
+                    return None;
+                }
+                Some((
+                    s.start_byte as usize,
+                    s.end_byte as usize,
+                    e.qualified_name.clone(),
+                ))
+            })
+            .collect();
+        let emitted_mods: Vec<(usize, usize, String)> = out
+            .batch
+            .entities
+            .iter()
+            .filter(|e| matches!(e.kind, EntityKind::Module))
+            .filter_map(|e| {
+                let s = e.location.as_ref()?;
+                if s.artifact_id != source.id {
+                    return None;
+                }
+                Some((
+                    s.start_byte as usize,
+                    s.end_byte as usize,
+                    e.qualified_name.clone(),
+                ))
+            })
+            .collect();
+
+        for (start, end) in &fn_defs {
+            if !emitted_fns.iter().any(|(s, e, _)| s == start && e == end) {
                 unmatched.push(format!(
-                    "{}: tree-sitter fn@{start}..{end}",
+                    "{}: fn@{start}..{end}",
                     source.project_relative_path
                 ));
             }
         }
-        // Conversely, no emitted function may lack a `function_item` definition.
-        for (start, end, name) in &emitted {
-            if !definitions.contains(&(*start, *end)) {
+        for (start, end, name) in &emitted_fns {
+            if !fn_defs.contains(&(*start, *end)) {
                 unmatched.push(format!(
-                    "{}: emitted {name}@{start}..{end} has no function_item",
+                    "{}: emitted fn {name}@{start}..{end} has no function_item",
+                    source.project_relative_path
+                ));
+            }
+        }
+        for (start, end) in &type_ranges {
+            if !emitted_types.iter().any(|(s, e, _)| s == start && e == end) {
+                unmatched.push(format!(
+                    "{}: type@{start}..{end}",
+                    source.project_relative_path
+                ));
+            }
+        }
+        // module_item ranges: each mod_item should produce a module entity (inline or out-of-line declaration).
+        for (start, end) in &mod_ranges {
+            if !emitted_mods.iter().any(|(s, e, _)| s == start && e == end) {
+                unmatched.push(format!(
+                    "{}: mod@{start}..{end}",
                     source.project_relative_path
                 ));
             }
         }
 
-        // Independent cross-check: rust-analyzer symbol listing.
         let mut child = Command::new(&ra)
             .arg("symbols")
             .stdin(std::process::Stdio::piped())
@@ -212,7 +274,6 @@ fn adapter_covers_all_function_definitions_and_independent_ra_symbols() {
             .stderr(std::process::Stdio::piped())
             .spawn()
             .expect("spawn rust-analyzer symbols");
-        // Write source bytes directly to the child stdin (avoid shell encoding issues).
         {
             use std::io::Write;
             let mut stdin = child.stdin.take().expect("stdin");
@@ -226,64 +287,114 @@ fn adapter_covers_all_function_definitions_and_independent_ra_symbols() {
         );
         let symbols = parse_ra_symbols(&String::from_utf8_lossy(&output.stdout));
         for sym in &symbols {
-            if !matches!(sym.kind.as_str(), "Function" | "Method") {
-                continue;
-            }
-            let in_decl = declarations
-                .iter()
-                .any(|(s, e)| sym.name_start >= *s && sym.name_start < *e);
-            if in_decl {
-                ra_decls += 1;
-                continue;
-            }
-            let in_def = definitions
-                .iter()
-                .any(|(s, e)| sym.name_start >= *s && sym.name_start < *e);
-            if !in_def {
-                unmatched.push(format!(
-                    "{}: rust-analyzer {} '{}' @{} matches no function_item",
-                    source.project_relative_path, sym.kind, sym.label, sym.name_start
-                ));
-                continue;
-            }
-            ra_defs += 1;
-            let covering: Vec<&str> = emitted
-                .iter()
-                .filter(|(s, e, _)| sym.name_start >= *s && sym.name_start < *e)
-                .map(|(_, _, name)| name.as_str())
-                .collect();
-            // Adapter may append a stable cfg/occurrence suffix for
-            // disambiguation (e.g. `device_num::unix`). Accept any emitted
-            // name whose final base segment matches the rust-analyzer label.
-            let matches_label = covering.iter().any(|name| {
-                let segments: Vec<&str> = name.split("::").collect();
-                segments.iter().any(|seg| *seg == sym.label)
-            });
-            if !matches_label {
-                mismatched_names.push(format!(
-                    "{}: rust-analyzer '{}' @{} vs emitted {:?}",
-                    source.project_relative_path, sym.label, sym.name_start, covering
-                ));
+            match sym.kind.as_str() {
+                "Function" | "Method" => {
+                    let in_decl = fn_decls
+                        .iter()
+                        .any(|(s, e)| sym.name_start >= *s && sym.name_start < *e);
+                    if in_decl {
+                        ra_fn_decls += 1;
+                        continue;
+                    }
+                    let in_def = fn_defs
+                        .iter()
+                        .any(|(s, e)| sym.name_start >= *s && sym.name_start < *e);
+                    if !in_def {
+                        unmatched.push(format!(
+                            "{}: RA {} '{}' @{} no function_item",
+                            source.project_relative_path, sym.kind, sym.label, sym.name_start
+                        ));
+                        continue;
+                    }
+                    ra_fn_defs += 1;
+                    let covering: Vec<&str> = emitted_fns
+                        .iter()
+                        .filter(|(s, e, _)| sym.name_start >= *s && sym.name_start < *e)
+                        .map(|(_, _, n)| n.as_str())
+                        .collect();
+                    if !covering
+                        .iter()
+                        .any(|name| name.split("::").any(|seg| seg == sym.label))
+                    {
+                        mismatched_names.push(format!(
+                            "{}: RA fn '{}' @{} vs {:?}",
+                            source.project_relative_path, sym.label, sym.name_start, covering
+                        ));
+                    }
+                }
+                "Struct" | "Enum" | "Trait" | "TypeAlias" | "Union" => {
+                    let in_type = type_ranges
+                        .iter()
+                        .any(|(s, e)| sym.name_start >= *s && sym.name_start < *e);
+                    if !in_type {
+                        unmatched.push(format!(
+                            "{}: RA type '{}' @{} no type item",
+                            source.project_relative_path, sym.label, sym.name_start
+                        ));
+                        continue;
+                    }
+                    ra_types += 1;
+                    let covering: Vec<&str> = emitted_types
+                        .iter()
+                        .filter(|(s, e, _)| sym.name_start >= *s && sym.name_start < *e)
+                        .map(|(_, _, n)| n.as_str())
+                        .collect();
+                    if !covering
+                        .iter()
+                        .any(|name| name.split("::").any(|seg| seg == sym.label))
+                    {
+                        mismatched_names.push(format!(
+                            "{}: RA type '{}' @{} vs {:?}",
+                            source.project_relative_path, sym.label, sym.name_start, covering
+                        ));
+                    }
+                }
+                "Module" => {
+                    // Inline or out-of-line `mod_item` in this file.
+                    let in_mod = mod_ranges
+                        .iter()
+                        .any(|(s, e)| sym.name_start >= *s && sym.name_start < *e);
+                    if !in_mod {
+                        continue;
+                    } // file-level module is represented by file path, not a mod_item
+                    ra_modules += 1;
+                    let covering: Vec<&str> = emitted_mods
+                        .iter()
+                        .filter(|(s, e, _)| sym.name_start >= *s && sym.name_start < *e)
+                        .map(|(_, _, n)| n.as_str())
+                        .collect();
+                    if !covering
+                        .iter()
+                        .any(|name| name.split("::").any(|seg| seg == sym.label))
+                    {
+                        mismatched_names.push(format!(
+                            "{}: RA mod '{}' @{} vs {:?}",
+                            source.project_relative_path, sym.label, sym.name_start, covering
+                        ));
+                    }
+                }
+                _ => {}
             }
         }
     }
 
     eprintln!(
-        "rust-analyzer cross-check: sources={} tree_sitter_defs={} tree_sitter_decls={} \
-         rust_analyzer_defs={} rust_analyzer_decls_excluded={} unmatched={} name_mismatches={}",
+        "rust-analyzer cross-check: sources={} ts_fn_defs={} ts_fn_decls={} ra_fn_defs={} ra_fn_decls_excluded={} ra_types={} ra_modules={} unmatched={} name_mismatches={}",
         sources.len(),
-        ts_defs,
-        ts_decls,
-        ra_defs,
-        ra_decls,
+        ts_fn_defs,
+        ts_fn_decls,
+        ra_fn_defs,
+        ra_fn_decls,
+        ra_types,
+        ra_modules,
         unmatched.len(),
         mismatched_names.len()
     );
     assert_eq!(
-        ts_defs, ra_defs,
+        ts_fn_defs, ra_fn_defs,
         "tree-sitter and rust-analyzer must agree on function/method definitions"
     );
-    assert!(unmatched.is_empty(), "unmatched definitions: {unmatched:?}");
+    assert!(unmatched.is_empty(), "unmatched: {unmatched:?}");
     assert!(
         mismatched_names.is_empty(),
         "name mismatches: {mismatched_names:?}"
