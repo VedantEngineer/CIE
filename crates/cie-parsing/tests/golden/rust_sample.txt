@@ -5,11 +5,13 @@ module golden
 function golden::device_num::unix
 function golden::device_num::windows
 type golden::other::Thing
+function golden::Widget::internal
 type golden::Widget
 module golden::other
 test golden::opens_widget
 RELATIONSHIPS
 CONTAINS golden -> golden::Widget
+CONTAINS golden::Widget -> golden::Widget::internal
 CONTAINS golden -> golden::opens_widget
 IMPORTS golden -> golden::other
 CONTAINS golden::Widget -> golden::Widget::helper
@@ -18,7 +20,8 @@ CONTAINS golden -> golden::other
 CONTAINS golden::other -> golden::other::Thing
 CONTAINS golden -> golden::device_num::unix
 CONTAINS golden::Widget -> golden::Widget::open
-EVIDENCE 11
+EVIDENCE 12
+SyntaxTree structural
 SyntaxTree structural
 SyntaxTree structural
 SyntaxTree structural

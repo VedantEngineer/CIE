@@ -1,73 +1,531 @@
 {
-  "repo": "tests/benchmark/walkdir",
-  "upstream": "https://github.com/BurntSushi/walkdir",
-  "pinned_tag": "2.5.0",
-  "pinned_commit": "4f26be4d450910916ea11533b2efc52b9a6483bc",
-  "language": "rust",
-  "exhaustively_labeled_files": [
-    "Cargo.toml",
-    "src/dent.rs",
-    "src/util.rs",
-    "src/tests/mod.rs"
-  ],
-  "precision_scope_note": "Only entities and relationships from exhaustively_labeled_files are scored for precision. Entities from all other files count toward recall only.",
-  "entities": [
-    {"kind": "Package", "qualified_name": "walkdir", "file": "Cargo.toml", "symbol": null, "notes": "Package/manifest entity, Declared evidence."},
-    {"kind": "Module", "qualified_name": "walkdir", "file": "src/lib.rs", "symbol": null},
-    {"kind": "Module", "qualified_name": "walkdir::dent", "file": "src/dent.rs", "symbol": null},
-    {"kind": "Module", "qualified_name": "walkdir::error", "file": "src/error.rs", "symbol": null},
-    {"kind": "Module", "qualified_name": "walkdir::util", "file": "src/util.rs", "symbol": null},
-    {"kind": "Module", "qualified_name": "walkdir::tests", "file": "src/tests/mod.rs", "symbol": null},
-    {"kind": "Module", "qualified_name": "walkdir::tests::recursive", "file": "src/tests/recursive.rs", "symbol": null},
-    {"kind": "Module", "qualified_name": "walkdir::tests::util", "file": "src/tests/util.rs", "symbol": null},
-    {"kind": "Type", "qualified_name": "walkdir::WalkDir", "file": "src/lib.rs", "line": 234, "symbol": "rust-analyzer cargo walkdir 2.5.0 lib.rs/WalkDir#"},
-    {"kind": "Type", "qualified_name": "walkdir::WalkDirOptions", "file": "src/lib.rs", "line": 239, "symbol": null, "notes": "Private builder options struct."},
-    {"kind": "Type", "qualified_name": "walkdir::IntoIter", "file": "src/lib.rs", "line": 566, "symbol": "rust-analyzer cargo walkdir 2.5.0 lib.rs/IntoIter#"},
-    {"kind": "Type", "qualified_name": "walkdir::FilterEntry", "file": "src/lib.rs", "line": 1055, "symbol": "rust-analyzer cargo walkdir 2.5.0 lib.rs/FilterEntry#"},
-    {"kind": "Type", "qualified_name": "walkdir::dent::DirEntry", "file": "src/dent.rs", "line": 35, "symbol": "rust-analyzer cargo walkdir 2.5.0 dent.rs/DirEntry#"},
-    {"kind": "Type", "qualified_name": "walkdir::error::Error", "file": "src/error.rs", "line": 28, "symbol": "rust-analyzer cargo walkdir 2.5.0 error.rs/Error#"},
-    {"kind": "Type", "qualified_name": "walkdir::Result", "file": "src/lib.rs", "line": 157, "symbol": null, "notes": "Type alias Result<T> = std::result::Result<T, Error>."},
-    {"kind": "Function", "qualified_name": "walkdir::WalkDir::new", "file": "src/lib.rs", "line": 289, "symbol": "rust-analyzer cargo walkdir 2.5.0 lib.rs/WalkDir::new()."},
-    {"kind": "Function", "qualified_name": "walkdir::WalkDir::min_depth", "file": "src/lib.rs", "line": 310, "symbol": "rust-analyzer cargo walkdir 2.5.0 lib.rs/WalkDir::min_depth()."},
-    {"kind": "Function", "qualified_name": "walkdir::WalkDir::max_depth", "file": "src/lib.rs", "line": 327, "symbol": "rust-analyzer cargo walkdir 2.5.0 lib.rs/WalkDir::max_depth()."},
-    {"kind": "Function", "qualified_name": "walkdir::WalkDir::follow_links", "file": "src/lib.rs", "line": 346, "symbol": "rust-analyzer cargo walkdir 2.5.0 lib.rs/WalkDir::follow_links()."},
-    {"kind": "Function", "qualified_name": "walkdir::WalkDir::max_open", "file": "src/lib.rs", "line": 395, "symbol": "rust-analyzer cargo walkdir 2.5.0 lib.rs/WalkDir::max_open()."},
-    {"kind": "Function", "qualified_name": "walkdir::WalkDir::sort_by", "file": "src/lib.rs", "line": 417, "symbol": "rust-analyzer cargo walkdir 2.5.0 lib.rs/WalkDir::sort_by()."},
-    {"kind": "Function", "qualified_name": "walkdir::WalkDir::sort_by_key", "file": "src/lib.rs", "line": 439, "symbol": "rust-analyzer cargo walkdir 2.5.0 lib.rs/WalkDir::sort_by_key()."},
-    {"kind": "Function", "qualified_name": "walkdir::WalkDir::sort_by_file_name", "file": "src/lib.rs", "line": 456, "symbol": "rust-analyzer cargo walkdir 2.5.0 lib.rs/WalkDir::sort_by_file_name()."},
-    {"kind": "Function", "qualified_name": "walkdir::WalkDir::contents_first", "file": "src/lib.rs", "line": 517, "symbol": "rust-analyzer cargo walkdir 2.5.0 lib.rs/WalkDir::contents_first()."},
-    {"kind": "Function", "qualified_name": "walkdir::WalkDir::same_file_system", "file": "src/lib.rs", "line": 530, "symbol": "rust-analyzer cargo walkdir 2.5.0 lib.rs/WalkDir::same_file_system()."},
-    {"kind": "Function", "qualified_name": "walkdir::WalkDir::into_iter", "file": "src/lib.rs", "line": 540, "symbol": "rust-analyzer cargo walkdir 2.5.0 lib.rs/<WalkDir as IntoIterator>::into_iter().", "notes": "Trait impl method; also referenced from IntoIter docs."},
-    {"kind": "Function", "qualified_name": "walkdir::IntoIter::skip_current_dir", "file": "src/lib.rs", "line": 781, "symbol": "rust-analyzer cargo walkdir 2.5.0 lib.rs/IntoIter::skip_current_dir()."},
-    {"kind": "Function", "qualified_name": "walkdir::IntoIter::filter_entry", "file": "src/lib.rs", "line": 833, "symbol": "rust-analyzer cargo walkdir 2.5.0 lib.rs/IntoIter::filter_entry()."},
-    {"kind": "Function", "qualified_name": "walkdir::IntoIter::push", "file": "src/lib.rs", "line": 901, "symbol": null, "notes": "Private helper."},
-    {"kind": "Function", "qualified_name": "walkdir::IntoIter::pop", "file": "src/lib.rs", "line": 950, "symbol": null, "notes": "Private helper."},
-    {"kind": "Function", "qualified_name": "walkdir::dent::DirEntry::path", "file": "src/dent.rs", "line": 77, "symbol": "rust-analyzer cargo walkdir 2.5.0 dent.rs/DirEntry::path()."},
-    {"kind": "Function", "qualified_name": "walkdir::dent::DirEntry::into_path", "file": "src/dent.rs", "line": 86, "symbol": "rust-analyzer cargo walkdir 2.5.0 dent.rs/DirEntry::into_path()."},
-    {"kind": "Function", "qualified_name": "walkdir::dent::DirEntry::path_is_symlink", "file": "src/dent.rs", "line": 100, "symbol": "rust-analyzer cargo walkdir 2.5.0 dent.rs/DirEntry::path_is_symlink()."},
-    {"kind": "Function", "qualified_name": "walkdir::dent::DirEntry::metadata", "file": "src/dent.rs", "line": 126, "symbol": "rust-analyzer cargo walkdir 2.5.0 dent.rs/DirEntry::metadata()."},
-    {"kind": "Function", "qualified_name": "walkdir::dent::DirEntry::file_type", "file": "src/dent.rs", "line": 158, "symbol": "rust-analyzer cargo walkdir 2.5.0 dent.rs/DirEntry::file_type()."},
-    {"kind": "Function", "qualified_name": "walkdir::dent::DirEntry::file_name", "file": "src/dent.rs", "line": 166, "symbol": "rust-analyzer cargo walkdir 2.5.0 dent.rs/DirEntry::file_name()."},
-    {"kind": "Function", "qualified_name": "walkdir::dent::DirEntry::depth", "file": "src/dent.rs", "line": 175, "symbol": "rust-analyzer cargo walkdir 2.5.0 dent.rs/DirEntry::depth()."},
-    {"kind": "Type", "qualified_name": "walkdir::dent::DirEntryExt", "file": "src/dent.rs", "line": 339, "symbol": null, "notes": "Platform extension trait."},
-    {"kind": "Function", "qualified_name": "walkdir::error::Error::path", "file": "src/error.rs", "line": 46, "symbol": "rust-analyzer cargo walkdir 2.5.0 error.rs/Error::path()."},
-    {"kind": "Function", "qualified_name": "walkdir::error::Error::loop_ancestor", "file": "src/error.rs", "line": 66, "symbol": "rust-analyzer cargo walkdir 2.5.0 error.rs/Error::loop_ancestor()."},
-    {"kind": "Function", "qualified_name": "walkdir::util::device_num::unix", "file": "src/util.rs", "line": 5, "symbol": null, "notes": "AMBIGUOUS: cfg(unix) definition."},
-    {"kind": "Function", "qualified_name": "walkdir::util::device_num::windows", "file": "src/util.rs", "line": 12, "symbol": null, "notes": "AMBIGUOUS: cfg(windows) definition."},
-    {"kind": "Function", "qualified_name": "walkdir::util::device_num::other", "file": "src/util.rs", "line": 20, "symbol": null, "notes": "AMBIGUOUS: cfg(not(any(unix, windows))) definition."},
-    {"kind": "DocSection", "qualified_name": "walkdir::docs::crate_overview", "file": "src/lib.rs", "line": 1, "symbol": null, "notes": "Crate-level //! docs referencing WalkDir, DirEntry, Error, cursor::Cursor and std::fs::read_dir."},
-    {"kind": "DocSection", "qualified_name": "walkdir::docs::into_iter_section", "file": "src/lib.rs", "line": 555, "symbol": null, "notes": "IntoIter docs referencing [`WalkDir`] and [`.into_iter()`] - doc section referencing code."},
-    {"kind": "Test", "qualified_name": "walkdir::tests::recursive::nested", "file": "src/tests/recursive.rs", "line": 211, "symbol": null},
-    {"kind": "Test", "qualified_name": "walkdir::tests::recursive::nested_small_max_open", "file": "src/tests/recursive.rs", "line": 256, "symbol": null},
-    {"kind": "Test", "qualified_name": "walkdir::tests::recursive::empty", "file": "src/tests/recursive.rs", "line": 23, "symbol": null},
-    {"kind": "Test", "qualified_name": "walkdir::tests::recursive::many_files", "file": "src/tests/recursive.rs", "line": 145, "symbol": null},
-    {"kind": "ExternalDependency", "qualified_name": "same-file", "file": "Cargo.toml", "symbol": null, "notes": "Declared by [dependencies]."},
-    {"kind": "ExternalDependency", "qualified_name": "winapi-util", "file": "Cargo.toml", "symbol": null, "notes": "Declared by [target.'cfg(windows)'.dependencies]."},
-    {"kind": "ExternalDependency", "qualified_name": "doc-comment", "file": "Cargo.toml", "symbol": null, "notes": "Declared by [dev-dependencies]."},
-    {"kind": "Module", "qualified_name": "walkdir::tests_legacy", "file": "src/tests.rs", "symbol": null, "notes": "Historical path before rename commit 011973f170f581e897ce6753693240c32fd4b43a; not present at pinned commit."},
-    {"kind": "Module", "qualified_name": "walkdir::tests::old", "file": "src/tests/old.rs", "symbol": null, "notes": "Rename target in commit 011973f170f581e897ce6753693240c32fd4b43a; not present at pinned commit."},
-    {"kind": "Module", "qualified_name": "walkdir::os::unix::metadata_legacy", "file": "src/os/unix/metadata.rs", "symbol": null, "notes": "Historical path before rename commit 220ce532fcd0d92e2e1031e6130c3ae494605998; not present at pinned commit."},
-    {"kind": "Module", "qualified_name": "walkdir::os::unix::metadata::common", "file": "src/os/unix/metadata/common.rs", "symbol": null, "notes": "Rename target in commit 220ce532fcd0d92e2e1031e6130c3ae494605998; not present at pinned commit."},
-    {"kind": "Module", "qualified_name": "walkdir::os::unix::metadata::statx", "file": "src/os/unix/metadata/statx.rs", "symbol": null, "notes": "Rename target in commit 220ce532fcd0d92e2e1031e6130c3ae494605998; not present at pinned commit."}
-  ]
+    "repo":  "tests/benchmark/walkdir",
+    "upstream":  "https://github.com/BurntSushi/walkdir",
+    "pinned_tag":  "2.5.0",
+    "pinned_commit":  "4f26be4d450910916ea11533b2efc52b9a6483bc",
+    "language":  "rust",
+    "exhaustively_labeled_files":  [
+                                       "Cargo.toml",
+                                       "src/dent.rs",
+                                       "src/util.rs",
+                                       "src/tests/mod.rs"
+                                   ],
+    "precision_scope_note":  "Only entities and relationships from exhaustively_labeled_files are scored for precision. Entities from all other files count toward recall only.",
+    "entities":  [
+                     {
+                         "kind":  "Package",
+                         "qualified_name":  "walkdir",
+                         "file":  "Cargo.toml",
+                         "symbol":  null,
+                         "notes":  "Package/manifest entity, Declared evidence."
+                     },
+                     {
+                         "kind":  "Module",
+                         "qualified_name":  "walkdir",
+                         "file":  "src/lib.rs",
+                         "symbol":  null
+                     },
+                     {
+                         "kind":  "Module",
+                         "qualified_name":  "walkdir::dent",
+                         "file":  "src/dent.rs",
+                         "symbol":  null
+                     },
+                     {
+                         "kind":  "Module",
+                         "qualified_name":  "walkdir::error",
+                         "file":  "src/error.rs",
+                         "symbol":  null
+                     },
+                     {
+                         "kind":  "Module",
+                         "qualified_name":  "walkdir::util",
+                         "file":  "src/util.rs",
+                         "symbol":  null
+                     },
+                     {
+                         "kind":  "Module",
+                         "qualified_name":  "walkdir::tests",
+                         "file":  "src/tests/mod.rs",
+                         "symbol":  null
+                     },
+                     {
+                         "kind":  "Module",
+                         "qualified_name":  "walkdir::tests::recursive",
+                         "file":  "src/tests/recursive.rs",
+                         "symbol":  null
+                     },
+                     {
+                         "kind":  "Module",
+                         "qualified_name":  "walkdir::tests::util",
+                         "file":  "src/tests/util.rs",
+                         "symbol":  null
+                     },
+                     {
+                         "kind":  "Type",
+                         "qualified_name":  "walkdir::WalkDir",
+                         "file":  "src/lib.rs",
+                         "line":  234,
+                         "symbol":  "rust-analyzer cargo walkdir 2.5.0 lib.rs/WalkDir#"
+                     },
+                     {
+                         "kind":  "Type",
+                         "qualified_name":  "walkdir::WalkDirOptions",
+                         "file":  "src/lib.rs",
+                         "line":  239,
+                         "symbol":  null,
+                         "notes":  "Private builder options struct."
+                     },
+                     {
+                         "kind":  "Type",
+                         "qualified_name":  "walkdir::IntoIter",
+                         "file":  "src/lib.rs",
+                         "line":  566,
+                         "symbol":  "rust-analyzer cargo walkdir 2.5.0 lib.rs/IntoIter#"
+                     },
+                     {
+                         "kind":  "Type",
+                         "qualified_name":  "walkdir::FilterEntry",
+                         "file":  "src/lib.rs",
+                         "line":  1055,
+                         "symbol":  "rust-analyzer cargo walkdir 2.5.0 lib.rs/FilterEntry#"
+                     },
+                     {
+                         "kind":  "Type",
+                         "qualified_name":  "walkdir::dent::DirEntry",
+                         "file":  "src/dent.rs",
+                         "line":  35,
+                         "symbol":  "rust-analyzer cargo walkdir 2.5.0 dent.rs/DirEntry#"
+                     },
+                     {
+                         "kind":  "Type",
+                         "qualified_name":  "walkdir::error::Error",
+                         "file":  "src/error.rs",
+                         "line":  28,
+                         "symbol":  "rust-analyzer cargo walkdir 2.5.0 error.rs/Error#"
+                     },
+                     {
+                         "kind":  "Type",
+                         "qualified_name":  "walkdir::Result",
+                         "file":  "src/lib.rs",
+                         "line":  157,
+                         "symbol":  null,
+                         "notes":  "Type alias Result\u003cT\u003e = std::result::Result\u003cT, Error\u003e."
+                     },
+                     {
+                         "kind":  "Function",
+                         "qualified_name":  "walkdir::WalkDir::new",
+                         "file":  "src/lib.rs",
+                         "line":  289,
+                         "symbol":  "rust-analyzer cargo walkdir 2.5.0 lib.rs/WalkDir::new()."
+                     },
+                     {
+                         "kind":  "Function",
+                         "qualified_name":  "walkdir::WalkDir::min_depth",
+                         "file":  "src/lib.rs",
+                         "line":  310,
+                         "symbol":  "rust-analyzer cargo walkdir 2.5.0 lib.rs/WalkDir::min_depth()."
+                     },
+                     {
+                         "kind":  "Function",
+                         "qualified_name":  "walkdir::WalkDir::max_depth",
+                         "file":  "src/lib.rs",
+                         "line":  327,
+                         "symbol":  "rust-analyzer cargo walkdir 2.5.0 lib.rs/WalkDir::max_depth()."
+                     },
+                     {
+                         "kind":  "Function",
+                         "qualified_name":  "walkdir::WalkDir::follow_links",
+                         "file":  "src/lib.rs",
+                         "line":  346,
+                         "symbol":  "rust-analyzer cargo walkdir 2.5.0 lib.rs/WalkDir::follow_links()."
+                     },
+                     {
+                         "kind":  "Function",
+                         "qualified_name":  "walkdir::WalkDir::max_open",
+                         "file":  "src/lib.rs",
+                         "line":  395,
+                         "symbol":  "rust-analyzer cargo walkdir 2.5.0 lib.rs/WalkDir::max_open()."
+                     },
+                     {
+                         "kind":  "Function",
+                         "qualified_name":  "walkdir::WalkDir::sort_by",
+                         "file":  "src/lib.rs",
+                         "line":  417,
+                         "symbol":  "rust-analyzer cargo walkdir 2.5.0 lib.rs/WalkDir::sort_by()."
+                     },
+                     {
+                         "kind":  "Function",
+                         "qualified_name":  "walkdir::WalkDir::sort_by_key",
+                         "file":  "src/lib.rs",
+                         "line":  439,
+                         "symbol":  "rust-analyzer cargo walkdir 2.5.0 lib.rs/WalkDir::sort_by_key()."
+                     },
+                     {
+                         "kind":  "Function",
+                         "qualified_name":  "walkdir::WalkDir::sort_by_file_name",
+                         "file":  "src/lib.rs",
+                         "line":  456,
+                         "symbol":  "rust-analyzer cargo walkdir 2.5.0 lib.rs/WalkDir::sort_by_file_name()."
+                     },
+                     {
+                         "kind":  "Function",
+                         "qualified_name":  "walkdir::WalkDir::contents_first",
+                         "file":  "src/lib.rs",
+                         "line":  517,
+                         "symbol":  "rust-analyzer cargo walkdir 2.5.0 lib.rs/WalkDir::contents_first()."
+                     },
+                     {
+                         "kind":  "Function",
+                         "qualified_name":  "walkdir::WalkDir::same_file_system",
+                         "file":  "src/lib.rs",
+                         "line":  530,
+                         "symbol":  "rust-analyzer cargo walkdir 2.5.0 lib.rs/WalkDir::same_file_system()."
+                     },
+                     {
+                         "kind":  "Function",
+                         "qualified_name":  "walkdir::WalkDir::into_iter",
+                         "file":  "src/lib.rs",
+                         "line":  540,
+                         "symbol":  "rust-analyzer cargo walkdir 2.5.0 lib.rs/\u003cWalkDir as IntoIterator\u003e::into_iter().",
+                         "notes":  "Trait impl method; also referenced from IntoIter docs."
+                     },
+                     {
+                         "kind":  "Function",
+                         "qualified_name":  "walkdir::IntoIter::skip_current_dir",
+                         "file":  "src/lib.rs",
+                         "line":  781,
+                         "symbol":  "rust-analyzer cargo walkdir 2.5.0 lib.rs/IntoIter::skip_current_dir()."
+                     },
+                     {
+                         "kind":  "Function",
+                         "qualified_name":  "walkdir::IntoIter::filter_entry",
+                         "file":  "src/lib.rs",
+                         "line":  833,
+                         "symbol":  "rust-analyzer cargo walkdir 2.5.0 lib.rs/IntoIter::filter_entry()."
+                     },
+                     {
+                         "kind":  "Function",
+                         "qualified_name":  "walkdir::IntoIter::push",
+                         "file":  "src/lib.rs",
+                         "line":  901,
+                         "symbol":  null,
+                         "notes":  "Private helper."
+                     },
+                     {
+                         "kind":  "Function",
+                         "qualified_name":  "walkdir::IntoIter::pop",
+                         "file":  "src/lib.rs",
+                         "line":  950,
+                         "symbol":  null,
+                         "notes":  "Private helper."
+                     },
+                     {
+                         "kind":  "Function",
+                         "qualified_name":  "walkdir::dent::DirEntry::path",
+                         "file":  "src/dent.rs",
+                         "line":  77,
+                         "symbol":  "rust-analyzer cargo walkdir 2.5.0 dent.rs/DirEntry::path()."
+                     },
+                     {
+                         "kind":  "Function",
+                         "qualified_name":  "walkdir::dent::DirEntry::into_path",
+                         "file":  "src/dent.rs",
+                         "line":  86,
+                         "symbol":  "rust-analyzer cargo walkdir 2.5.0 dent.rs/DirEntry::into_path()."
+                     },
+                     {
+                         "kind":  "Function",
+                         "qualified_name":  "walkdir::dent::DirEntry::path_is_symlink",
+                         "file":  "src/dent.rs",
+                         "line":  100,
+                         "symbol":  "rust-analyzer cargo walkdir 2.5.0 dent.rs/DirEntry::path_is_symlink()."
+                     },
+                     {
+                         "kind":  "Function",
+                         "qualified_name":  "walkdir::dent::DirEntry::metadata",
+                         "file":  "src/dent.rs",
+                         "line":  126,
+                         "symbol":  "rust-analyzer cargo walkdir 2.5.0 dent.rs/DirEntry::metadata()."
+                     },
+                     {
+                         "kind":  "Function",
+                         "qualified_name":  "walkdir::dent::DirEntry::file_type",
+                         "file":  "src/dent.rs",
+                         "line":  158,
+                         "symbol":  "rust-analyzer cargo walkdir 2.5.0 dent.rs/DirEntry::file_type()."
+                     },
+                     {
+                         "kind":  "Function",
+                         "qualified_name":  "walkdir::dent::DirEntry::file_name",
+                         "file":  "src/dent.rs",
+                         "line":  166,
+                         "symbol":  "rust-analyzer cargo walkdir 2.5.0 dent.rs/DirEntry::file_name()."
+                     },
+                     {
+                         "kind":  "Function",
+                         "qualified_name":  "walkdir::dent::DirEntry::depth",
+                         "file":  "src/dent.rs",
+                         "line":  175,
+                         "symbol":  "rust-analyzer cargo walkdir 2.5.0 dent.rs/DirEntry::depth()."
+                     },
+                     {
+                         "kind":  "Type",
+                         "qualified_name":  "walkdir::dent::DirEntryExt",
+                         "file":  "src/dent.rs",
+                         "line":  339,
+                         "symbol":  null,
+                         "notes":  "Platform extension trait."
+                     },
+                     {
+                         "kind":  "Function",
+                         "qualified_name":  "walkdir::error::Error::path",
+                         "file":  "src/error.rs",
+                         "line":  46,
+                         "symbol":  "rust-analyzer cargo walkdir 2.5.0 error.rs/Error::path()."
+                     },
+                     {
+                         "kind":  "Function",
+                         "qualified_name":  "walkdir::error::Error::loop_ancestor",
+                         "file":  "src/error.rs",
+                         "line":  66,
+                         "symbol":  "rust-analyzer cargo walkdir 2.5.0 error.rs/Error::loop_ancestor()."
+                     },
+                     {
+                         "kind":  "Function",
+                         "qualified_name":  "walkdir::util::device_num::unix",
+                         "file":  "src/util.rs",
+                         "line":  5,
+                         "symbol":  null,
+                         "notes":  "AMBIGUOUS: cfg(unix) definition."
+                     },
+                     {
+                         "kind":  "Function",
+                         "qualified_name":  "walkdir::util::device_num::windows",
+                         "file":  "src/util.rs",
+                         "line":  12,
+                         "symbol":  null,
+                         "notes":  "AMBIGUOUS: cfg(windows) definition."
+                     },
+                     {
+                         "kind":  "Function",
+                         "qualified_name":  "walkdir::util::device_num::other",
+                         "file":  "src/util.rs",
+                         "line":  20,
+                         "symbol":  null,
+                         "notes":  "AMBIGUOUS: cfg(not(any(unix, windows))) definition."
+                     },
+                     {
+                         "kind":  "DocSection",
+                         "qualified_name":  "walkdir::docs::crate_overview",
+                         "file":  "src/lib.rs",
+                         "line":  1,
+                         "symbol":  null,
+                         "notes":  "Crate-level //! docs referencing WalkDir, DirEntry, Error, cursor::Cursor and std::fs::read_dir."
+                     },
+                     {
+                         "kind":  "DocSection",
+                         "qualified_name":  "walkdir::docs::into_iter_section",
+                         "file":  "src/lib.rs",
+                         "line":  555,
+                         "symbol":  null,
+                         "notes":  "IntoIter docs referencing [`WalkDir`] and [`.into_iter()`] - doc section referencing code."
+                     },
+                     {
+                         "kind":  "Test",
+                         "qualified_name":  "walkdir::tests::recursive::nested",
+                         "file":  "src/tests/recursive.rs",
+                         "line":  211,
+                         "symbol":  null
+                     },
+                     {
+                         "kind":  "Test",
+                         "qualified_name":  "walkdir::tests::recursive::nested_small_max_open",
+                         "file":  "src/tests/recursive.rs",
+                         "line":  256,
+                         "symbol":  null
+                     },
+                     {
+                         "kind":  "Test",
+                         "qualified_name":  "walkdir::tests::recursive::empty",
+                         "file":  "src/tests/recursive.rs",
+                         "line":  23,
+                         "symbol":  null
+                     },
+                     {
+                         "kind":  "Test",
+                         "qualified_name":  "walkdir::tests::recursive::many_files",
+                         "file":  "src/tests/recursive.rs",
+                         "line":  145,
+                         "symbol":  null
+                     },
+                     {
+                         "kind":  "ExternalDependency",
+                         "qualified_name":  "same-file",
+                         "file":  "Cargo.toml",
+                         "symbol":  null,
+                         "notes":  "Declared by [dependencies]."
+                     },
+                     {
+                         "kind":  "ExternalDependency",
+                         "qualified_name":  "winapi-util",
+                         "file":  "Cargo.toml",
+                         "symbol":  null,
+                         "notes":  "Declared by [target.\u0027cfg(windows)\u0027.dependencies]."
+                     },
+                     {
+                         "kind":  "ExternalDependency",
+                         "qualified_name":  "doc-comment",
+                         "file":  "Cargo.toml",
+                         "symbol":  null,
+                         "notes":  "Declared by [dev-dependencies]."
+                     },
+                     {
+                         "kind":  "Module",
+                         "qualified_name":  "walkdir::tests_legacy",
+                         "file":  "src/tests.rs",
+                         "symbol":  null,
+                         "notes":  "HISTORICAL_RENAME: Historical path before rename commit 011973f170f581e897ce6753693240c32fd4b43a; not present at pinned commit."
+                     },
+                     {
+                         "kind":  "Module",
+                         "qualified_name":  "walkdir::tests::old",
+                         "file":  "src/tests/old.rs",
+                         "symbol":  null,
+                         "notes":  "HISTORICAL_RENAME: Rename target in commit 011973f170f581e897ce6753693240c32fd4b43a; not present at pinned commit."
+                     },
+                     {
+                         "kind":  "Module",
+                         "qualified_name":  "walkdir::os::unix::metadata_legacy",
+                         "file":  "src/os/unix/metadata.rs",
+                         "symbol":  null,
+                         "notes":  "HISTORICAL_RENAME: Historical path before rename commit 220ce532fcd0d92e2e1031e6130c3ae494605998; not present at pinned commit."
+                     },
+                     {
+                         "kind":  "Module",
+                         "qualified_name":  "walkdir::os::unix::metadata::common",
+                         "file":  "src/os/unix/metadata/common.rs",
+                         "symbol":  null,
+                         "notes":  "HISTORICAL_RENAME: Rename target in commit 220ce532fcd0d92e2e1031e6130c3ae494605998; not present at pinned commit."
+                     },
+                     {
+                         "kind":  "Module",
+                         "qualified_name":  "walkdir::os::unix::metadata::statx",
+                         "file":  "src/os/unix/metadata/statx.rs",
+                         "symbol":  null,
+                         "notes":  "HISTORICAL_RENAME: Rename target in commit 220ce532fcd0d92e2e1031e6130c3ae494605998; not present at pinned commit."
+                     },
+                     {
+                         "notes":  "Private helper; cfg(windows) definition.",
+                         "qualified_name":  "walkdir::dent::DirEntry::metadata_internal::windows",
+                         "line":  131,
+                         "symbol":  null,
+                         "kind":  "Function",
+                         "file":  "src/dent.rs"
+                     },
+                     {
+                         "notes":  "Private helper; cfg(not(windows)) definition (normalized as other).",
+                         "qualified_name":  "walkdir::dent::DirEntry::metadata_internal::other",
+                         "line":  141,
+                         "symbol":  null,
+                         "kind":  "Function",
+                         "file":  "src/dent.rs"
+                     },
+                     {
+                         "notes":  "Private inherent method.",
+                         "qualified_name":  "walkdir::dent::DirEntry::is_dir",
+                         "line":  180,
+                         "symbol":  null,
+                         "kind":  "Function",
+                         "file":  "src/dent.rs"
+                     },
+                     {
+                         "notes":  "Private helper; cfg(windows) definition.",
+                         "qualified_name":  "walkdir::dent::DirEntry::from_entry::windows",
+                         "line":  185,
+                         "symbol":  null,
+                         "kind":  "Function",
+                         "file":  "src/dent.rs"
+                     },
+                     {
+                         "notes":  "Private helper; cfg(unix) definition.",
+                         "qualified_name":  "walkdir::dent::DirEntry::from_entry::unix",
+                         "line":  200,
+                         "symbol":  null,
+                         "kind":  "Function",
+                         "file":  "src/dent.rs"
+                     },
+                     {
+                         "notes":  "Private helper; cfg(not(any(unix, windows))) definition.",
+                         "qualified_name":  "walkdir::dent::DirEntry::from_entry::other",
+                         "line":  219,
+                         "symbol":  null,
+                         "kind":  "Function",
+                         "file":  "src/dent.rs"
+                     },
+                     {
+                         "notes":  "Private helper; cfg(windows) definition.",
+                         "qualified_name":  "walkdir::dent::DirEntry::from_path::windows",
+                         "line":  230,
+                         "symbol":  null,
+                         "kind":  "Function",
+                         "file":  "src/dent.rs"
+                     },
+                     {
+                         "notes":  "Private helper; cfg(unix) definition.",
+                         "qualified_name":  "walkdir::dent::DirEntry::from_path::unix",
+                         "line":  252,
+                         "symbol":  null,
+                         "kind":  "Function",
+                         "file":  "src/dent.rs"
+                     },
+                     {
+                         "notes":  "Private helper; cfg(not(any(unix, windows))) definition.",
+                         "qualified_name":  "walkdir::dent::DirEntry::from_path::other",
+                         "line":  276,
+                         "symbol":  null,
+                         "kind":  "Function",
+                         "file":  "src/dent.rs"
+                     },
+                     {
+                         "notes":  "Trait impl method definition (Clone); cfg(windows).",
+                         "qualified_name":  "walkdir::dent::DirEntry::clone::windows",
+                         "line":  299,
+                         "symbol":  null,
+                         "kind":  "Function",
+                         "file":  "src/dent.rs"
+                     },
+                     {
+                         "notes":  "Trait impl method definition (Clone); cfg(unix).",
+                         "qualified_name":  "walkdir::dent::DirEntry::clone::unix",
+                         "line":  310,
+                         "symbol":  null,
+                         "kind":  "Function",
+                         "file":  "src/dent.rs"
+                     },
+                     {
+                         "notes":  "Trait impl method definition (Clone); cfg(not(any(unix, windows))).",
+                         "qualified_name":  "walkdir::dent::DirEntry::clone::other",
+                         "line":  321,
+                         "symbol":  null,
+                         "kind":  "Function",
+                         "file":  "src/dent.rs"
+                     },
+                     {
+                         "notes":  "Trait impl method definition (Debug).",
+                         "qualified_name":  "walkdir::dent::DirEntry::fmt",
+                         "line":  332,
+                         "symbol":  null,
+                         "kind":  "Function",
+                         "file":  "src/dent.rs"
+                     },
+                     {
+                         "notes":  "Trait impl method definition (DirEntryExt for DirEntry).",
+                         "qualified_name":  "walkdir::dent::DirEntry::ino",
+                         "line":  349,
+                         "symbol":  null,
+                         "kind":  "Function",
+                         "file":  "src/dent.rs"
+                     }
+                 ]
 }

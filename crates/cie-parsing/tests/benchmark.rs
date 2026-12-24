@@ -38,9 +38,11 @@ struct Scored {
     recall: f64,
     precision_exhaustive: f64,
     expected_phase2: usize,
+    historical_excluded: usize,
     found: usize,
     false_positives_exhaustive: Vec<String>,
     missing: Vec<String>,
+    historical_missing: Vec<String>,
     degraded_files: Vec<String>,
     entities: usize,
     relationships: usize,
@@ -158,26 +160,34 @@ fn score(
     // Phase 2 syntax scope: Module / Type / Function / Test. Package,
     // DocSection and ExternalDependency are produced in Phases 3 and 4.
     let phase2_kinds = ["Module", "Type", "Function", "Test"];
+    let is_historical = |l: &Label| {
+        l.notes.as_deref().is_some_and(|n| {
+            n.contains("HISTORICAL_RENAME") || n.contains("not present at pinned commit")
+        })
+    };
+    let mut historical_missing = Vec::new();
     let label_keys: BTreeSet<(String, String)> = gt
         .entities
         .iter()
         .filter(|l| phase2_kinds.contains(&l.kind.as_str()))
+        .filter(|l| {
+            if is_historical(l) {
+                historical_missing.push(format!("{}:{}", l.kind, l.qualified_name));
+                false
+            } else {
+                true
+            }
+        })
         .map(|l| (l.kind.clone(), l.qualified_name.clone()))
         .collect();
+    let historical_excluded = historical_missing.len();
     let mut found = 0usize;
     let mut missing = Vec::new();
-    for l in &gt.entities {
-        if !phase2_kinds.contains(&l.kind.as_str()) {
-            continue;
-        }
-        if extracted.contains(&(l.kind.clone(), l.qualified_name.clone())) {
+    for (kind, name) in &label_keys {
+        if extracted.contains(&(kind.clone(), name.clone())) {
             found += 1;
-        } else if !l
-            .notes
-            .as_deref()
-            .is_some_and(|n| n.contains("not present at pinned commit"))
-        {
-            missing.push(format!("{}:{}", l.kind, l.qualified_name));
+        } else {
+            missing.push(format!("{kind}:{name}"));
         }
     }
 
@@ -225,9 +235,11 @@ fn score(
         recall,
         precision_exhaustive,
         expected_phase2: label_keys.len(),
+        historical_excluded,
         found,
         false_positives_exhaustive,
         missing,
+        historical_missing,
         degraded_files: degraded,
         entities: first.entities.len(),
         relationships: first.relationships.len(),
@@ -257,10 +269,18 @@ fn walkdir_entity_extraction_meets_gate_a() -> Result<(), Box<dyn std::error::Er
         scored.entities, scored.relationships, scored.evidence
     );
     eprintln!(
-        "label_recall={:.3} ({}/{}) exhaustive_file_precision={:.3}",
-        scored.recall, scored.found, scored.expected_phase2, scored.precision_exhaustive
+        "label_recall={:.3} ({}/{}) historical_excluded={} exhaustive_file_precision={:.3}",
+        scored.recall,
+        scored.found,
+        scored.expected_phase2,
+        scored.historical_excluded,
+        scored.precision_exhaustive
     );
     eprintln!("missing={:?}", scored.missing);
+    eprintln!(
+        "historical_missing_excluded={:?}",
+        scored.historical_missing
+    );
     eprintln!(
         "false_positives_exhaustive={:?}",
         scored.false_positives_exhaustive
