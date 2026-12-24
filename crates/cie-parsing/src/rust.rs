@@ -2,9 +2,10 @@
 //!
 //! Produces `Module`, `Type`, `Function` and `Test` entities plus `CONTAINS`
 //! and `IMPORTS` relationships, all with `Structural` `SyntaxTree` evidence.
-//! Public API items and inherent `pub` methods are emitted; private helpers,
-//! trait-impl method bodies and `function_signature_item` declarations are
-//! deliberately skipped so syntax extraction stays close to the public shape.
+//! All item definitions are emitted (including private functions, inherent
+//! methods and trait-impl methods); declarations without a body such as
+//! `function_signature_item` are skipped. Relationship resolution (CALLS,
+//! IMPLEMENTS, ...) stays in Phase 3.
 
 use crate::{
     AdapterError, AdapterOutput, AdapterStats, ExtractionContext, LanguageAdapter, ParseLimits,
@@ -335,12 +336,17 @@ impl<'a> Extractor<'a> {
                         &key,
                         evidence_id,
                     );
+                    // Trait default method definitions (with a body) belong to
+                    // the trait; `function_signature_item` declarations are skipped.
+                    if child.kind() == "trait_item" {
+                        if let Some(body) = child.child_by_field_name("body") {
+                            self.emit_method_definitions(body, &qual, &key, depth + 1)?;
+                        }
+                    }
                 }
                 "function_item" => {
-                    let is_pub = is_public(child, self.text);
-                    if !(is_pub || is_test) {
-                        continue;
-                    }
+                    // All function definitions (including private and pub(crate))
+                    // are part of the syntax surface; Phase 3 resolves calls.
                     let evidence_id = self.emit_evidence(self.span(child));
                     let entity_kind = if is_test {
                         EntityKind::Test
@@ -359,6 +365,9 @@ impl<'a> Extractor<'a> {
                         &key,
                         evidence_id,
                     );
+                    if let Some(body) = child.child_by_field_name("body") {
+                        self.emit_nested_functions(body, &qual, &key, depth + 1)?;
+                    }
                 }
                 "mod_item" => {
                     if let Some(body) = child.child_by_field_name("body") {
@@ -384,79 +393,59 @@ impl<'a> Extractor<'a> {
             }
         }
 
-        // Inherent impls: emit public methods as `<module>::<Type>::<method>`.
+        // Inherent and trait impl method definitions. Inherent methods are
+        // qualified `<module>::<SelfType>::<method>`. Trait-impl methods use the
+        // same form when the implementing type is declared in this module;
+        // otherwise the module owns the method and the full self-type path is
+        // included in the qualified name so no dangling owner edge is emitted.
+        let mut methods: Vec<(String, EntityKey, String, Option<String>, Node)> = Vec::new();
         let mut cursor = root.walk();
         for child in root.named_children(&mut cursor) {
             self.tick(depth)?;
-            if child.kind() != "impl_item" || child.child_by_field_name("trait").is_some() {
+            if child.kind() != "impl_item" {
                 continue;
             }
             let Some(type_node) = child.child_by_field_name("type") else {
                 continue;
             };
-            let type_text = type_node.utf8_text(self.text.as_bytes())?;
-            let type_name = base_type_name(type_text);
             let Some(body) = child.child_by_field_name("body") else {
                 continue;
             };
-            let mut methods: Vec<(String, Option<String>, Node)> = Vec::new();
+            let type_text = type_node.utf8_text(self.text.as_bytes())?;
+            let type_name = base_type_name(type_text);
+            let local_owner = format!("{module_qual}::{type_name}");
+            let (owner_qual, owner_key) = if self
+                .entities
+                .contains_key(&self.entity_key(EntityKind::Type, &local_owner))
+            {
+                (
+                    local_owner.clone(),
+                    self.entity_key(EntityKind::Type, &local_owner),
+                )
+            } else {
+                let path = type_text.split('<').next().unwrap_or(type_text).trim();
+                (format!("{module_qual}::{path}"), module_key.clone())
+            };
             let mut body_cursor = body.walk();
             for member in body.named_children(&mut body_cursor) {
                 self.tick(depth + 1)?;
                 if member.kind() != "function_item" {
                     continue;
                 }
-                // Public inherent methods and non-cfg private helpers are part of
-                // the syntax surface; restricted visibility and cfg-gated private
-                // platform helpers are implementation details.
-                if !is_public(member, self.text)
-                    && (visibility_modifier(member).is_some()
-                        || cfg_expression(&preceding_attributes(member), self.text).is_some())
-                {
-                    continue;
-                }
                 let Some(name_node) = member.child_by_field_name("name") else {
                     continue;
                 };
                 let name = name_node.utf8_text(self.text.as_bytes())?.to_owned();
-                methods.push((name, cfg_label(member, self.text), member));
-            }
-            let mut counts: BTreeMap<String, usize> = BTreeMap::new();
-            for (name, _, _) in &methods {
-                *counts.entry(name.clone()).or_default() += 1;
-            }
-            for (name, cfg, member) in methods {
-                let method_qual = if counts[name.as_str()] > 1 {
-                    match cfg {
-                        Some(tag) => format!("{module_qual}::{type_name}::{name}::{tag}"),
-                        None => format!("{module_qual}::{type_name}::{name}"),
-                    }
-                } else {
-                    format!("{module_qual}::{type_name}::{name}")
-                };
-                let evidence_id = self.emit_evidence(self.span(member));
-                let entity_kind =
-                    if has_attribute_attrs(&preceding_attributes(member), self.text, "test") {
-                        EntityKind::Test
-                    } else {
-                        EntityKind::Function
-                    };
-                let method_key = self.emit_entity(
-                    entity_kind,
-                    &method_qual,
+                methods.push((
+                    owner_qual.clone(),
+                    owner_key.clone(),
+                    name,
+                    cfg_label(member, self.text),
                     member,
-                    Some(short_signature(member, self.text)),
-                );
-                let owner =
-                    self.entity_key(EntityKind::Type, &format!("{module_qual}::{type_name}"));
-                self.emit_relationship(
-                    RelationshipKind::Contains,
-                    &owner,
-                    &method_key,
-                    evidence_id,
-                );
+                ));
             }
         }
+        self.emit_collected_methods(&methods)?;
 
         // IMPORTS are resolved after all modules in the project are known.
         let mut cursor = root.walk();
@@ -471,6 +460,157 @@ impl<'a> Extractor<'a> {
             let evidence_id = self.emit_evidence(self.span(child));
             for path in use_paths(arg, self.text) {
                 self.pending_imports.push((path, evidence_id.clone()));
+            }
+        }
+        Ok(())
+    }
+
+    /// Emits `function_item` definitions inside a trait or impl body, grouped
+    /// by `(owner_qual, name)` so cfg-gated duplicates get stable suffixes.
+    fn emit_method_definitions(
+        &mut self,
+        body: Node,
+        owner_qual: &str,
+        owner_key: &EntityKey,
+        depth: usize,
+    ) -> Result<(), AdapterError> {
+        let mut methods = Vec::new();
+        let mut cursor = body.walk();
+        for member in body.named_children(&mut cursor) {
+            self.tick(depth)?;
+            if member.kind() != "function_item" {
+                continue;
+            }
+            let Some(name_node) = member.child_by_field_name("name") else {
+                continue;
+            };
+            let name = name_node.utf8_text(self.text.as_bytes())?.to_owned();
+            methods.push((
+                owner_qual.to_owned(),
+                owner_key.clone(),
+                name,
+                cfg_label(member, self.text),
+                member,
+            ));
+        }
+        self.emit_collected_methods(&methods)?;
+        Ok(())
+    }
+
+    fn emit_collected_methods(
+        &mut self,
+        methods: &[(String, EntityKey, String, Option<String>, Node)],
+    ) -> Result<(), AdapterError> {
+        let mut counts: BTreeMap<(&str, &str), usize> = BTreeMap::new();
+        let mut seen: BTreeMap<(&str, &str), usize> = BTreeMap::new();
+        for (owner_qual, _, name, _, _) in methods {
+            *counts
+                .entry((owner_qual.as_str(), name.as_str()))
+                .or_default() += 1;
+        }
+        for (owner_qual, owner_key, name, cfg, member) in methods {
+            let key = (owner_qual.as_str(), name.as_str());
+            let occurrence = seen.entry(key).or_default();
+            *occurrence += 1;
+            let tag = if counts[&key] > 1 {
+                cfg.clone().or_else(|| Some(occurrence.to_string()))
+            } else {
+                None
+            };
+            let method_qual = match tag {
+                Some(tag) => format!("{owner_qual}::{name}::{tag}"),
+                None => format!("{owner_qual}::{name}"),
+            };
+            let evidence_id = self.emit_evidence(self.span(*member));
+            let entity_kind =
+                if has_attribute_attrs(&preceding_attributes(*member), self.text, "test") {
+                    EntityKind::Test
+                } else {
+                    EntityKind::Function
+                };
+            let method_key = self.emit_entity(
+                entity_kind,
+                &method_qual,
+                *member,
+                Some(short_signature(*member, self.text)),
+            );
+            self.emit_relationship(
+                RelationshipKind::Contains,
+                owner_key,
+                &method_key,
+                evidence_id,
+            );
+            if let Some(body) = (*member).child_by_field_name("body") {
+                self.emit_nested_functions(body, &method_qual, &method_key, 0)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Emits `function_item` definitions nested inside a function or method
+    /// body. RFC 0001 §4 allows `Function -> Function` for `CONTAINS`.
+    fn emit_nested_functions(
+        &mut self,
+        body: Node,
+        owner_qual: &str,
+        owner_key: &EntityKey,
+        depth: usize,
+    ) -> Result<(), AdapterError> {
+        fn collect<'tree>(
+            node: Node<'tree>,
+            text: &str,
+            out: &mut Vec<(String, Option<String>, Node<'tree>)>,
+        ) {
+            let mut cursor = node.walk();
+            for child in node.named_children(&mut cursor) {
+                match child.kind() {
+                    "function_item" => {
+                        if let Some(name_node) = child.child_by_field_name("name") {
+                            if let Ok(name) = name_node.utf8_text(text.as_bytes()) {
+                                out.push((name.to_owned(), cfg_label(child, text), child));
+                            }
+                        }
+                    }
+                    "impl_item" | "trait_item" => {}
+                    _ => collect(child, text, out),
+                }
+            }
+        }
+        let mut nested = Vec::new();
+        collect(body, self.text, &mut nested);
+        let mut counts: BTreeMap<String, usize> = BTreeMap::new();
+        for (name, _, _) in &nested {
+            *counts.entry(name.clone()).or_default() += 1;
+        }
+        let mut seen: BTreeMap<String, usize> = BTreeMap::new();
+        for (name, cfg, child) in nested {
+            self.tick(depth)?;
+            let occurrence = seen.entry(name.clone()).or_default();
+            *occurrence += 1;
+            let tag = if counts[name.as_str()] > 1 {
+                cfg.or_else(|| Some(occurrence.to_string()))
+            } else {
+                None
+            };
+            let qual = match tag {
+                Some(tag) => format!("{owner_qual}::{name}::{tag}"),
+                None => format!("{owner_qual}::{name}"),
+            };
+            let evidence_id = self.emit_evidence(self.span(child));
+            let nested_key = self.emit_entity(
+                EntityKind::Function,
+                &qual,
+                child,
+                Some(short_signature(child, self.text)),
+            );
+            self.emit_relationship(
+                RelationshipKind::Contains,
+                owner_key,
+                &nested_key,
+                evidence_id,
+            );
+            if let Some(inner_body) = child.child_by_field_name("body") {
+                self.emit_nested_functions(inner_body, &qual, &nested_key, depth + 1)?;
             }
         }
         Ok(())
@@ -591,17 +731,6 @@ fn short_signature(node: Node, text: &str) -> String {
     line.chars().take(240).collect()
 }
 
-/// Plain `pub` visibility (excludes `pub(crate)`, `pub(super)`, `pub(in ...)`).
-fn is_public(node: Node, text: &str) -> bool {
-    visibility_modifier(node).is_some_and(|v| child_text(v, text).trim() == "pub")
-}
-
-fn visibility_modifier(node: Node) -> Option<Node> {
-    let mut cursor = node.walk();
-    node.named_children(&mut cursor)
-        .find(|c| c.kind() == "visibility_modifier")
-}
-
 /// Outer attributes in tree-sitter-rust are sibling `attribute_item` nodes
 /// immediately preceding the annotated item, not children of that item.
 fn preceding_attributes(node: Node) -> Vec<Node> {
@@ -645,7 +774,7 @@ fn cfg_label(node: Node, text: &str) -> Option<String> {
     Some(match normalized.as_str() {
         "unix" => "unix".into(),
         "windows" => "windows".into(),
-        "not(any(unix, windows))" => "other".into(),
+        "not(any(unix, windows))" | "not(windows)" => "other".into(),
         "test" => "test".into(),
         _ => {
             let slug: String = normalized
@@ -791,14 +920,23 @@ mod tests {
     }
 
     #[test]
-    fn extracts_public_items_with_structural_evidence() {
+    fn extracts_item_definitions_with_structural_evidence() {
         let src = r#"
 use crate::error::Error;
 pub struct Widget;
+fn private_free() {}
+pub(crate) fn crate_visible() {}
+trait Contract {
+    fn required(&self);
+    fn provided(&self) {}
+}
 impl Widget {
     pub fn open(&self) -> Result<(), Error> { Ok(()) }
     fn helper(&self) {}
     pub(crate) fn internal(&self) {}
+}
+impl Contract for Widget {
+    fn required(&self) {}
 }
 #[test]
 fn works() { assert!(true); }
@@ -813,12 +951,25 @@ fn works() { assert!(true); }
             .iter()
             .map(|e| e.qualified_name.as_str())
             .collect();
-        assert!(names.contains("walkdir"));
-        assert!(names.contains("walkdir::Widget"));
-        assert!(names.contains("walkdir::Widget::open"));
-        assert!(names.contains("walkdir::Widget::helper"));
-        assert!(names.contains("walkdir::works"));
-        assert!(!names.contains("walkdir::Widget::internal"));
+        for expected in [
+            "walkdir",
+            "walkdir::Widget",
+            "walkdir::Contract",
+            "walkdir::private_free",
+            "walkdir::crate_visible",
+            "walkdir::Widget::open",
+            "walkdir::Widget::helper",
+            "walkdir::Widget::internal",
+            "walkdir::Contract::provided",
+            "walkdir::Widget::required",
+            "walkdir::works",
+        ] {
+            assert!(names.contains(expected), "missing {expected}: {names:?}");
+        }
+        assert!(
+            !names.contains("walkdir::Contract::required"),
+            "trait declarations without a body are not definitions"
+        );
         assert!(out.batch.evidence.iter().all(|e| {
             e.static_grade == Some(EvidenceGrade::Structural)
                 && e.method == EvidenceMethod::SyntaxTree
@@ -829,6 +980,12 @@ fn works() { assert!(true); }
                 RelationshipKind::Contains | RelationshipKind::Imports
             ) && !r.evidence.is_empty()
         }));
+        // Every CONTAINS edge resolves to an emitted entity (no dangling owner).
+        let keys: BTreeSet<&str> = out.batch.entities.iter().map(|e| e.key.as_str()).collect();
+        for r in &out.batch.relationships {
+            assert!(keys.contains(r.source.as_str()), "{:?}", r.kind);
+            assert!(keys.contains(r.target.as_str()), "{:?}", r.kind);
+        }
     }
 
     #[test]
