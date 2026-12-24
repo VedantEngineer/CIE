@@ -1,0 +1,14 @@
+﻿# Cross-platform determinism: normalize text to LF in repo; Windows checkouts may convert.
+* text=auto eol=lf
+
+# Keep binaries explicit.
+*.png binary
+*.jpg binary
+*.jpeg binary
+*.gif binary
+*.pdf binary
+*.wasm binary
+
+# Golden / benchmark fixtures are canonical test inputs.
+tests/benchmark/** text eol=lf
+crates/cie-parsing/tests/golden/** text eol=lf
