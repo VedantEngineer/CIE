@@ -1,0 +1,24 @@
+﻿name: fuzz
+
+on:
+  schedule:
+    - cron: "30 3 * * 1" # weekly, Monday 03:30 UTC
+  workflow_dispatch:
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  parser-fuzz:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@nightly
+      - uses: Swatinem/rust-cache@v2
+      - name: Install cargo-fuzz
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-fuzz
+      - name: Fuzz Rust parser (fixed budget)
+        run: cargo fuzz run parse_rust -- -max_total_time=300 -rss_limit_mb=4096

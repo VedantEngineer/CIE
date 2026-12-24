@@ -1,0 +1,23 @@
+﻿[workspace]
+
+[package]
+name = "cie-parsing-fuzz"
+version = "0.0.0"
+publish = false
+edition = "2024"
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+blake3 = "1"
+cie-core = { path = "../crates/cie-core" }
+cie-parsing = { path = "../crates/cie-parsing" }
+
+[[bin]]
+name = "parse_rust"
+path = "fuzz_targets/parse_rust.rs"
+test = false
+doc = false
+bench = false
