@@ -385,9 +385,23 @@ impl<'a> Extractor<'a> {
                         );
                         self.visit_module(body, &nested, depth + 1)?;
                     }
-                    // Out-of-line `mod foo;` declarations are resolved to their
-                    // owning file's module in a cross-artifact pass; emitting a
-                    // CONTAINS edge here would dangle when the file is absent.
+                    // Out-of-line `mod foo;` declaration: emit the target module
+                    // entity and a Structural CONTAINS edge using Rust path
+                    // conventions (`mod x;` => `<module>::x`, resolved to x.rs or
+                    // x/mod.rs by the source layout). The file's own module entity
+                    // is merged on dedup when that artifact is parsed.
+                    let evidence_id = self.emit_evidence(self.span(child));
+                    let mut nested = module_path.to_vec();
+                    nested.push(name.clone());
+                    let nested_qual = nested.join("::");
+                    let nested_key =
+                        self.emit_entity(EntityKind::Module, &nested_qual, child, None);
+                    self.emit_relationship(
+                        RelationshipKind::Contains,
+                        &module_key,
+                        &nested_key,
+                        evidence_id,
+                    );
                 }
                 _ => {}
             }
@@ -399,6 +413,7 @@ impl<'a> Extractor<'a> {
         // otherwise the module owns the method and the full self-type path is
         // included in the qualified name so no dangling owner edge is emitted.
         let mut methods: Vec<(String, EntityKey, String, Option<String>, Node)> = Vec::new();
+        let mut member_types: Vec<(String, EntityKey, String, Option<String>, Node)> = Vec::new();
         let mut cursor = root.walk();
         for child in root.named_children(&mut cursor) {
             self.tick(depth)?;
@@ -429,23 +444,40 @@ impl<'a> Extractor<'a> {
             let mut body_cursor = body.walk();
             for member in body.named_children(&mut body_cursor) {
                 self.tick(depth + 1)?;
-                if member.kind() != "function_item" {
-                    continue;
+                match member.kind() {
+                    "function_item" => {
+                        let Some(name_node) = member.child_by_field_name("name") else {
+                            continue;
+                        };
+                        let name = name_node.utf8_text(self.text.as_bytes())?.to_owned();
+                        methods.push((
+                            owner_qual.clone(),
+                            owner_key.clone(),
+                            name,
+                            cfg_label(member, self.text),
+                            member,
+                        ));
+                    }
+                    "type_item" => {
+                        // Associated type definitions in impl blocks (definitions only).
+                        let Some(name_node) = member.child_by_field_name("name") else {
+                            continue;
+                        };
+                        let name = name_node.utf8_text(self.text.as_bytes())?.to_owned();
+                        member_types.push((
+                            owner_qual.clone(),
+                            owner_key.clone(),
+                            name,
+                            cfg_label(member, self.text),
+                            member,
+                        ));
+                    }
+                    _ => {}
                 }
-                let Some(name_node) = member.child_by_field_name("name") else {
-                    continue;
-                };
-                let name = name_node.utf8_text(self.text.as_bytes())?.to_owned();
-                methods.push((
-                    owner_qual.clone(),
-                    owner_key.clone(),
-                    name,
-                    cfg_label(member, self.text),
-                    member,
-                ));
             }
         }
         self.emit_collected_methods(&methods)?;
+        self.emit_collected_member_types(&member_types)?;
 
         // IMPORTS are resolved after all modules in the project are known.
         let mut cursor = root.walk();
@@ -475,25 +507,44 @@ impl<'a> Extractor<'a> {
         depth: usize,
     ) -> Result<(), AdapterError> {
         let mut methods = Vec::new();
+        let mut types = Vec::new();
         let mut cursor = body.walk();
         for member in body.named_children(&mut cursor) {
             self.tick(depth)?;
-            if member.kind() != "function_item" {
-                continue;
+            match member.kind() {
+                "function_item" => {
+                    let Some(name_node) = member.child_by_field_name("name") else {
+                        continue;
+                    };
+                    let name = name_node.utf8_text(self.text.as_bytes())?.to_owned();
+                    methods.push((
+                        owner_qual.to_owned(),
+                        owner_key.clone(),
+                        name,
+                        cfg_label(member, self.text),
+                        member,
+                    ));
+                }
+                "type_item" => {
+                    // Associated type definitions/aliases (e.g. `type Item = ...;`
+                    // in impls, or associated type defaults in traits). Definitions only.
+                    let Some(name_node) = member.child_by_field_name("name") else {
+                        continue;
+                    };
+                    let name = name_node.utf8_text(self.text.as_bytes())?.to_owned();
+                    types.push((
+                        owner_qual.to_owned(),
+                        owner_key.clone(),
+                        name,
+                        cfg_label(member, self.text),
+                        member,
+                    ));
+                }
+                _ => {}
             }
-            let Some(name_node) = member.child_by_field_name("name") else {
-                continue;
-            };
-            let name = name_node.utf8_text(self.text.as_bytes())?.to_owned();
-            methods.push((
-                owner_qual.to_owned(),
-                owner_key.clone(),
-                name,
-                cfg_label(member, self.text),
-                member,
-            ));
         }
         self.emit_collected_methods(&methods)?;
+        self.emit_collected_member_types(&types)?;
         Ok(())
     }
 
@@ -543,6 +594,47 @@ impl<'a> Extractor<'a> {
             if let Some(body) = (*member).child_by_field_name("body") {
                 self.emit_nested_functions(body, &method_qual, &method_key, 0)?;
             }
+        }
+        Ok(())
+    }
+
+    fn emit_collected_member_types(
+        &mut self,
+        types: &[(String, EntityKey, String, Option<String>, Node)],
+    ) -> Result<(), AdapterError> {
+        let mut counts: BTreeMap<(&str, &str), usize> = BTreeMap::new();
+        let mut seen: BTreeMap<(&str, &str), usize> = BTreeMap::new();
+        for (owner_qual, _, name, _, _) in types {
+            *counts
+                .entry((owner_qual.as_str(), name.as_str()))
+                .or_default() += 1;
+        }
+        for (owner_qual, owner_key, name, cfg, member) in types {
+            let key = (owner_qual.as_str(), name.as_str());
+            let occurrence = seen.entry(key).or_default();
+            *occurrence += 1;
+            let tag = if counts[&key] > 1 {
+                cfg.clone().or_else(|| Some(occurrence.to_string()))
+            } else {
+                None
+            };
+            let qual = match tag {
+                Some(tag) => format!("{owner_qual}::{name}::{tag}"),
+                None => format!("{owner_qual}::{name}"),
+            };
+            let evidence_id = self.emit_evidence(self.span(*member));
+            let type_key = self.emit_entity(
+                EntityKind::Type,
+                &qual,
+                *member,
+                Some(short_signature(*member, self.text)),
+            );
+            self.emit_relationship(
+                RelationshipKind::Contains,
+                owner_key,
+                &type_key,
+                evidence_id,
+            );
         }
         Ok(())
     }
