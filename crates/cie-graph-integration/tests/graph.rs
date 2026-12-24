@@ -1,14 +1,15 @@
-//! Phase 2 end-to-end PostgreSQL graph persistence integration test.
-//! Ingests the pinned walkdir benchmark, parses Rust sources, and commits the
-//! validated extraction batch to the graph.
+//! Phase 2 end-to-end PostgreSQL graph persistence integration test
+//! (dedicated integration-test crate; no production adapter depends on it).
 
 use cie_core::ids::{derive_artifact_id, derive_project_id, derive_tenant_id};
 use cie_core::{EvidenceGrade, ExtractionBatch, RuntimeMode, TenantScope};
 use cie_graph::{
     GraphStore, PostgresGraphStore, PostgresIngestionStore, filter_relationships, migrate,
 };
-use cie_ingestion::{Ingestor, LocalFilesystemConnector, SourceConnector, SourceRef, content_hash};
-use cie_local_blob_store::LocalBlobStore;
+use cie_ingestion::{
+    BlobStore, BlobWrite, IngestionError, Ingestor, LocalFilesystemConnector, SourceConnector,
+    SourceRef, content_hash,
+};
 use cie_parsing::{ExtractionContext, LanguageAdapter, RustAdapter, SourceArtifact};
 use sqlx::PgPool;
 use std::collections::BTreeMap;
@@ -16,6 +17,58 @@ use std::path::PathBuf;
 use std::process::Command;
 use std::sync::Arc;
 use std::time::Duration;
+
+#[derive(Debug, Clone)]
+struct TestBlobStore {
+    root: PathBuf,
+}
+
+impl TestBlobStore {
+    fn new(root: impl Into<PathBuf>) -> Self {
+        Self { root: root.into() }
+    }
+    fn path_for(&self, scope: &TenantScope, hash: &str) -> PathBuf {
+        self.root
+            .join(scope.tenant_id.as_str())
+            .join(scope.project_id.as_str())
+            .join(hash)
+    }
+}
+
+#[async_trait::async_trait]
+impl BlobStore for TestBlobStore {
+    async fn put(
+        &self,
+        scope: &TenantScope,
+        hash: &str,
+        bytes: &[u8],
+    ) -> Result<BlobWrite, IngestionError> {
+        let path = self.path_for(scope, hash);
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent).map_err(|e| IngestionError::Blob(e.to_string()))?;
+        }
+        if path.exists() {
+            return Ok(BlobWrite { created: false });
+        }
+        let tmp = path.with_extension("tmp");
+        std::fs::write(&tmp, bytes).map_err(|e| IngestionError::Blob(e.to_string()))?;
+        std::fs::rename(&tmp, &path).map_err(|e| IngestionError::Blob(e.to_string()))?;
+        Ok(BlobWrite { created: true })
+    }
+    async fn get(
+        &self,
+        scope: &TenantScope,
+        hash: &str,
+    ) -> Result<Option<Vec<u8>>, IngestionError> {
+        let path = self.path_for(scope, hash);
+        if !path.exists() {
+            return Ok(None);
+        }
+        std::fs::read(path)
+            .map(Some)
+            .map_err(|e| IngestionError::Blob(e.to_string()))
+    }
+}
 
 struct EphemeralPg {
     pool: PgPool,
@@ -32,7 +85,6 @@ impl EphemeralPg {
                 container: None,
             });
         }
-
         let run = Command::new("docker")
             .args([
                 "run",
@@ -63,7 +115,6 @@ impl EphemeralPg {
             .to_owned();
         let host_port = mapping.rsplit(':').next().ok_or("invalid port mapping")?;
         let url = format!("postgres://postgres:cie@127.0.0.1:{host_port}/postgres");
-
         for _ in 0..60 {
             if let Ok(pool) = PgPool::connect(&url).await {
                 migrate(&pool).await?;
@@ -98,7 +149,6 @@ async fn phase2_graph_persistence_is_deterministic_and_idempotent()
     let db = EphemeralPg::start().await?;
     let s = scope("phase2-walkdir");
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../tests/benchmark/walkdir");
-
     let change_set = LocalFilesystemConnector::default()
         .collect(
             &s,
@@ -109,10 +159,9 @@ async fn phase2_graph_persistence_is_deterministic_and_idempotent()
             },
         )
         .await?;
-
     let blob_root = tempfile::tempdir()?;
     let ingestion = Arc::new(PostgresIngestionStore::new(db.pool.clone()));
-    let ingestor = Ingestor::new(ingestion, Arc::new(LocalBlobStore::new(blob_root.path())));
+    let ingestor = Ingestor::new(ingestion, Arc::new(TestBlobStore::new(blob_root.path())));
     let outcome = ingestor.ingest(&s, &change_set).await?;
     let revision = outcome.revision.revision_id;
 
@@ -138,8 +187,6 @@ async fn phase2_graph_persistence_is_deterministic_and_idempotent()
         };
         let out = adapter.extract(&source, &ctx)?;
         if out.degraded {
-            // Rename fixture files contain intentionally partial Rust fragments;
-            // per-file failure isolation keeps their partial batch usable.
             degraded.push(format!("{}: {}", file.path, out.errors.join("; ")));
         }
         parsed += 1;
@@ -162,8 +209,7 @@ async fn phase2_graph_persistence_is_deterministic_and_idempotent()
     let first = graph.commit_extraction(&s, &revision, &merged).await?;
     let second = graph.commit_extraction(&s, &revision, &merged).await?;
     eprintln!(
-        "graph commit: parsed_files={} degraded_files={} entities={} relationships={} evidence={} \
-         new_rows={} recommit_new_rows={}",
+        "graph commit: parsed_files={} degraded_files={} entities={} relationships={} evidence={} new_rows={} recommit_new_rows={}",
         parsed,
         degraded.len(),
         merged.entities.len(),
@@ -191,8 +237,6 @@ async fn phase2_graph_persistence_is_deterministic_and_idempotent()
             .iter()
             .all(|e| e.static_grade == Some(EvidenceGrade::Structural))
     );
-
-    // Grade filter: Structural passes Structural, fails Verified, runtime excluded by default.
     assert_eq!(
         filter_relationships(
             &loaded_rels,
@@ -222,8 +266,6 @@ async fn phase2_graph_persistence_is_deterministic_and_idempotent()
     .fetch_one(&db.pool)
     .await?;
     assert_eq!(readiness, "syntax_ready");
-
-    // Tenant isolation: another scope sees nothing.
     let other = scope("phase2-other-tenant");
     assert!(graph.load_entities(&other, &revision).await?.is_empty());
     assert!(
@@ -233,7 +275,6 @@ async fn phase2_graph_persistence_is_deterministic_and_idempotent()
             .is_empty()
     );
 
-    // Invalid batch (relationship with no evidence) is rejected atomically.
     let bad = ExtractionBatch {
         relationships: vec![cie_core::Relationship {
             id: cie_core::RelationshipId::from_raw("bad"),
@@ -251,6 +292,5 @@ async fn phase2_graph_persistence_is_deterministic_and_idempotent()
         graph.load_entities(&s, &revision).await?.len(),
         loaded_entities.len()
     );
-
     Ok(())
 }

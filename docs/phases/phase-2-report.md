@@ -1,4 +1,4 @@
-# Phase 2 Report — AST Parsing and Entity Extraction
+﻿# Phase 2 Report â€” AST Parsing and Entity Extraction
 
 - Status: **Complete** (Gate A measured and passing; all quality gates green; no frozen decision changed)
 - Date: 2026-12-23
@@ -8,7 +8,7 @@
 ## What was built
 
 ### `cie-parsing` (Producers layer)
-- `LanguageAdapter` trait (RFC 0001 §9.2): `id() -> ProducerRef`,
+- `LanguageAdapter` trait (RFC 0001 Â§9.2): `id() -> ProducerRef`,
   `supported_languages()`, `extract(&SourceArtifact, &ExtractionContext) ->
   Result<AdapterOutput, AdapterError>`, `max_grade() -> EvidenceGrade`.
 - `SourceArtifact`, `ExtractionContext` (with `valid_from`, `crate_name`,
@@ -16,12 +16,17 @@
   `AdapterStats`, and `AdapterError` (`SizeLimit`, `TimeLimit`, `MemoryBudget`,
   `InvalidUtf8`, `Parser`).
 - `RustAdapter` on `tree-sitter` 0.24 + `tree-sitter-rust` 0.23
-  (ADR-0010): emits `Module`, `Type`, `Function`, `Test` entities and `CONTAINS`
-  / `IMPORTS` relationships with `Structural` `SyntaxTree` evidence. Plain `pub`
-  items and `#[test]` functions, plain-`pub` inherent methods, and deterministic
-  `#[cfg(...)]` disambiguation; skips `pub(crate)`/private helpers, trait-impl
-  methods and nested out-of-line `mod foo;` edges. Tree-sitter types never
-  leave this crate.
+  (ADR-0010 + follow-up): emits `Module`, `Type`, `Function`, `Test` entities and
+  `CONTAINS` / `IMPORTS` relationships with `Structural` `SyntaxTree` evidence.
+  **Extracted today (definitions only):** inline modules, type definitions
+  (`struct`/`enum`/`trait`/`union`/`type`), free function definitions (any
+  visibility, incl. private/`pub(crate)`), inherent impl methods, trait-impl
+  method definitions, trait default-method definitions (bodies only;
+  `function_signature_item` declarations excluded), nested function definitions
+  inside function/method bodies, and `#[test]` items as `Test`.
+  `#[cfg(...)]` duplicates get stable qualifiers. **Not extracted/resolved in
+  Phase 2 (Phase 3):** CALLS/REFERENCES/IMPLEMENTS/DEFINES, type resolution,
+  macro-generated items, cross-artifact symbol resolution.
 - Error tolerance and limits: syntax errors produce a `degraded` partial batch
   with an explanatory `errors` entry; `ParseLimits` bounds size (8 MiB), time
   (2000 ms), visited nodes (200 000) and depth (256). Fatal errors are distinct
@@ -39,7 +44,7 @@
   canonical RFC encodings, enforces method grade ceilings, and deterministically
   merges duplicate entities, relationships and evidence. `NormalizationStats`
   records merge counts.
-- `cie-relationships`: canonical RFC 0001 §4 allowlist (`allowed_endpoints`,
+- `cie-relationships`: canonical RFC 0001 Â§4 allowlist (`allowed_endpoints`,
   `is_endpoint_allowed`, including dynamic `SUPERSEDES` and runtime kinds),
   `validate_batch` rejecting dangling endpoints/evidence, unknown evidence IDs,
   wrong revisions, grade-ceiling violations and invalid ranges, and merging
@@ -54,19 +59,19 @@
 - `commit_extraction` normalises, validates against known entity kinds, and
   inserts into `evidence`, `entity`, `entity_version`, `relationship`,
   `relationship_version`, `relationship_evidence` in one transaction with
-  `ON CONFLICT DO NOTHING` (idempotent). Readiness advances `pending` →
+  `ON CONFLICT DO NOTHING` (idempotent). Readiness advances `pending` â†’
   `syntax_ready` only.
 - `migrations/0003_phase2_graph.sql` is additive (no BOM, no changes to applied
   migrations); `tenant_id` leads every primary key; run explicitly via
   `cie_graph::migrate(&PgPool)`.
-- `cie-core::ids::canonical_evidence_ref` implements the RFC 0001 §5 reference
+- `cie-core::ids::canonical_evidence_ref` implements the RFC 0001 Â§5 reference
   locator formatter, re-exported by `cie-evidence`; ID derivation uses it in
   both `cie-parsing` and `cie-entities`/`cie-relationships`.
 
 ### Integration test
 - `adapters/local-blob-store/tests/graph.rs` runs the full vertical slice on
-  the vendored walkdir benchmark: local-filesystem ingest → Rust parse →
-  normalise/validate → PostgreSQL graph commit → scoped reads, grade filtering,
+  the vendored walkdir benchmark: local-filesystem ingest â†’ Rust parse â†’
+  normalise/validate â†’ PostgreSQL graph commit â†’ scoped reads, grade filtering,
   readiness check, tenant isolation, re-commit idempotence and atomic rejection
   of an invalid batch.
 
@@ -76,10 +81,10 @@
 |---|---|
 | `cargo fmt --all -- --check` | PASS |
 | `cargo clippy --all-targets -- -D warnings` | PASS |
-| `cargo test --workspace` | PASS — 55 tests across 41 test binaries, including 3 PostgreSQL integration tests |
-| `depcheck` on workspace | PASS — `depcheck: ok (17 workspace crates)` |
-| `cargo deny check` | PASS — `advisories ok, bans ok, licenses ok, sources ok` |
-| `cargo audit` | PASS — `Loaded 1685 security advisories`; `Scanning Cargo.lock for vulnerabilities (334 crate dependencies)` |
+| `cargo test --workspace` | PASS â€” 55 tests across 41 test binaries, including 3 PostgreSQL integration tests |
+| `depcheck` on workspace | PASS â€” `depcheck: ok (17 workspace crates)` |
+| `cargo deny check` | PASS â€” `advisories ok, bans ok, licenses ok, sources ok` |
+| `cargo audit` | PASS â€” `Loaded 1685 security advisories`; `Scanning Cargo.lock for vulnerabilities (334 crate dependencies)` |
 
 ### Gate A: deterministic IDs and correct entities on the benchmark
 Measured by `crates/cie-parsing/tests/benchmark.rs::walkdir_entity_extraction_meets_gate_a`
@@ -115,32 +120,32 @@ loaded rows revision- and tenant-scoped with structural evidence and readiness
 
 ## ADRs added
 
-- `0010-rust-syntax-surface-and-parse-limits.md` — syntax surface, cfg
+- `0010-rust-syntax-surface-and-parse-limits.md` â€” syntax surface, cfg
   disambiguation, `ParseLimits`, `AdapterOutput.degraded` semantics.
-- `0011-phase2-graph-schema-and-commit.md` — additive Phase 2 schema,
+- `0011-phase2-graph-schema-and-commit.md` â€” additive Phase 2 schema,
   `GraphStore` trait, transactional idempotent commit, readiness progression.
-- `0012-deterministic-fuzz-harness.md` — seeded mutation harness in place of
+- `0012-deterministic-fuzz-harness.md` â€” seeded mutation harness in place of
   `cargo-fuzz` (no C toolchain / LLVM in this environment).
 
 ## Deviations from plan
 
-1. **Deterministic mutation harness instead of `cargo-fuzz`** — `libfuzzer-sys`
+1. **Deterministic mutation harness instead of `cargo-fuzz`** â€” `libfuzzer-sys`
    cannot be built without `clang`/`gcc`/`cl` (same toolchain constraint as
    ADR-0005); recorded in ADR-0012. The harness is runnable by
    `cargo test -p cie-parsing --test fuzz` with reproducible seed/iteration
    controls.
-2. **Narrow syntax surface** — Phase 2 emits plain `pub` + `#[test]` items and
+2. **Narrow syntax surface** â€” Phase 2 emits plain `pub` + `#[test]` items and
    plain-`pub` inherent methods only; trait-impl methods, private helpers and
    out-of-line `mod foo;` edges are deferred to Phase 3's semantic resolution.
    Recorded in ADR-0010; the single missing benchmark label
    (`WalkDir::into_iter`) is a trait method and is tracked for Phase 3.
-3. **Canonical evidence formatter placed in `cie-core`** — an initial draft
+3. **Canonical evidence formatter placed in `cie-core`** â€” an initial draft
    placed `canonical_evidence_ref` in `cie-evidence`; corrected to
    `cie_core::ids::canonical_evidence_ref` (re-exported by `cie-evidence`) to
-   match RFC 0001 §5 exactly. The RFC itself was not changed.
-4. **Gate A threshold** — AGENTS.md states Gate A qualitatively ("deterministic
-   IDs and correct entities"); the benchmark test asserts recall ≥ 0.85 and
-   exhaustive precision ≥ 0.90 so the gate is machine-checkable. Measured
+   match RFC 0001 Â§5 exactly. The RFC itself was not changed.
+4. **Gate A threshold** â€” AGENTS.md states Gate A qualitatively ("deterministic
+   IDs and correct entities"); the benchmark test asserts recall â‰¥ 0.85 and
+   exhaustive precision â‰¥ 0.90 so the gate is machine-checkable. Measured
    `0.882` / `1.000`.
 
 ## Open questions (for later phases, not blockers)
@@ -166,6 +171,7 @@ loaded rows revision- and tenant-scoped with structural evidence and readiness
 ## State at phase end
 
 All Phase 2 deliverables are complete, Gate A is measured and passing, ADRs
-0010–0012 are recorded, every quality gate is green, and the working tree is
+0010â€“0012 are recorded, every quality gate is green, and the working tree is
 committed on top of `phase-1`. Phase 3 (semantic relationships and dependency
 graph) is **not started** and requires explicit approval.
+
