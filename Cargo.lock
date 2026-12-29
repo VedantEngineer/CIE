@@ -435,6 +435,11 @@ version = "0.1.0"
 [[package]]
 name = "cie-semantic"
 version = "0.1.0"
+dependencies = [
+ "libc",
+ "thiserror",
+ "windows-sys 0.61.2",
+]
 
 [[package]]
 name = "cie-sync"
