@@ -15,6 +15,8 @@ pub use traversal::{
     TraversedEdge, TraversedNode,
 };
 
+use graph::{ROWS_PER_STATEMENT, analyze_if_new, column};
+
 use async_trait::async_trait;
 use cie_core::revision::ResolvedRevision;
 use cie_core::{ReadinessLevel, RevisionId, RevisionRef, TenantScope};
@@ -92,18 +94,19 @@ impl IngestionStore for PostgresIngestionStore {
 
         let mut new_blob_rows = 0u64;
         let mut new_artifact_rows = 0u64;
-        for file in &request.prepared_files {
+        for files in request.prepared_files.chunks(ROWS_PER_STATEMENT) {
+            let hashes = column(files, |f| f.content_hash.as_str());
+            let sizes = column(files, |f| f.size_bytes as i64);
             new_blob_rows += sqlx::query(
                 "INSERT INTO artifact_blob \
-                 (tenant_id, project_id, content_hash, size_bytes, blob_key) \
-                 VALUES ($1, $2, $3, $4, $5) \
+                 (tenant_id, project_id, content_hash, blob_key, size_bytes) \
+                 SELECT $1, $2, * FROM unnest($3::text[], $3::text[], $4::bigint[]) \
                  ON CONFLICT (tenant_id, project_id, content_hash) DO NOTHING",
             )
             .bind(request.scope.tenant_id.as_str())
             .bind(request.scope.project_id.as_str())
-            .bind(file.content_hash.as_str())
-            .bind(file.size_bytes as i64)
-            .bind(file.content_hash.as_str())
+            .bind(&hashes)
+            .bind(&sizes)
             .execute(&mut *tx)
             .await
             .map_err(map_db)?
@@ -113,18 +116,19 @@ impl IngestionStore for PostgresIngestionStore {
                 "INSERT INTO artifact \
                  (tenant_id, project_id, artifact_id, path, content_hash, kind, \
                   size_bytes, generated, vendored) \
-                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) \
+                 SELECT $1, $2, * FROM unnest($3::text[], $4::text[], $5::text[], $6::text[], \
+                  $7::bigint[], $8::boolean[], $9::boolean[]) \
                  ON CONFLICT (tenant_id, project_id, artifact_id) DO NOTHING",
             )
             .bind(request.scope.tenant_id.as_str())
             .bind(request.scope.project_id.as_str())
-            .bind(file.artifact_id.as_str())
-            .bind(file.path.as_str())
-            .bind(file.content_hash.as_str())
-            .bind(file.kind.as_str())
-            .bind(file.size_bytes as i64)
-            .bind(file.generated)
-            .bind(file.vendored)
+            .bind(column(files, |f| f.artifact_id.as_str()))
+            .bind(column(files, |f| f.path.as_str()))
+            .bind(&hashes)
+            .bind(column(files, |f| f.kind.as_str()))
+            .bind(&sizes)
+            .bind(column(files, |f| f.generated))
+            .bind(column(files, |f| f.vendored))
             .execute(&mut *tx)
             .await
             .map_err(map_db)?
@@ -177,21 +181,25 @@ impl IngestionStore for PostgresIngestionStore {
         .await
         .map_err(map_db)?;
 
+        // Each manifest row refers to an artifact.
+        analyze_if_new(&mut tx, "artifact", "ANALYZE artifact")
+            .await
+            .map_err(IngestionError::storage)?;
         let mut new_manifest_rows = 0u64;
-        for change in &request.manifest_delta {
+        for changes in request.manifest_delta.chunks(ROWS_PER_STATEMENT) {
             new_manifest_rows += sqlx::query(
                 "INSERT INTO revision_manifest \
                  (tenant_id, project_id, revision_id, path, content_hash, artifact_id, change_kind) \
-                 VALUES ($1, $2, $3, $4, $5, $6, $7) \
+                 SELECT $1, $2, $3, * FROM unnest($4::text[], $5::text[], $6::text[], $7::text[]) \
                  ON CONFLICT (tenant_id, project_id, revision_id, path) DO NOTHING",
             )
             .bind(request.scope.tenant_id.as_str())
             .bind(request.scope.project_id.as_str())
             .bind(request.revision_id.as_str())
-            .bind(change.path.as_str())
-            .bind(change.content_hash.as_str())
-            .bind(change.artifact_id.as_str())
-            .bind(change.change_kind.as_str())
+            .bind(column(changes, |c| c.path.as_str()))
+            .bind(column(changes, |c| c.content_hash.as_str()))
+            .bind(column(changes, |c| c.artifact_id.as_str()))
+            .bind(column(changes, |c| c.change_kind.as_str()))
             .execute(&mut *tx)
             .await
             .map_err(map_db)?
@@ -199,18 +207,18 @@ impl IngestionStore for PostgresIngestionStore {
         }
 
         let mut new_skip_rows = 0u64;
-        for (path, reason) in &request.skipped {
+        for skipped in request.skipped.chunks(ROWS_PER_STATEMENT) {
             new_skip_rows += sqlx::query(
                 "INSERT INTO revision_skip \
                  (tenant_id, project_id, revision_id, path, reason) \
-                 VALUES ($1, $2, $3, $4, $5) \
+                 SELECT $1, $2, $3, * FROM unnest($4::text[], $5::text[]) \
                  ON CONFLICT (tenant_id, project_id, revision_id, path) DO NOTHING",
             )
             .bind(request.scope.tenant_id.as_str())
             .bind(request.scope.project_id.as_str())
             .bind(request.revision_id.as_str())
-            .bind(path.as_str())
-            .bind(reason.as_str())
+            .bind(column(skipped, |s| s.0.as_str()))
+            .bind(column(skipped, |s| s.1.as_str()))
             .execute(&mut *tx)
             .await
             .map_err(map_db)?

@@ -120,7 +120,7 @@ pub trait GraphStore: Send + Sync {
 const ANALYZE_AFTER_ROWS: u64 = 1_000;
 
 /// Keeps one statement small enough for the memory of client and server.
-const ROWS_PER_STATEMENT: usize = 5_000;
+pub(crate) const ROWS_PER_STATEMENT: usize = 5_000;
 
 /// One column of `rows`, to be sent as an array.
 pub(crate) fn column<'a, T, V>(rows: &'a [T], value: impl Fn(&'a T) -> V) -> Vec<V> {
@@ -130,7 +130,11 @@ pub(crate) fn column<'a, T, V>(rows: &'a [T], value: impl Fn(&'a T) -> V) -> Vec
 /// Gathers statistics for a table that never had any. Without them PostgreSQL checks
 /// each foreign key by reading the whole project instead of one row, so the time to
 /// store a project grows with the square of its size.
-async fn analyze_if_new(tx: &mut PgConnection, table: &str, analyze: &'static str) -> Result<()> {
+pub(crate) async fn analyze_if_new(
+    tx: &mut PgConnection,
+    table: &str,
+    analyze: &'static str,
+) -> Result<()> {
     let known: bool =
         sqlx::query_scalar("SELECT reltuples > 0 FROM pg_class WHERE oid = $1::text::regclass")
             .bind(table)
@@ -363,7 +367,6 @@ impl GraphStore for PostgresGraphStore {
         }
 
         analyze_if_new(&mut tx, "evidence", "ANALYZE evidence").await?;
-        analyze_if_new(&mut tx, "artifact", "ANALYZE artifact").await?;
 
         for rows in validated.entities.chunks(ROWS_PER_STATEMENT) {
             let keys = column(rows, |e| e.key.as_str());
