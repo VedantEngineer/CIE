@@ -3,6 +3,17 @@
 - Status: Accepted (Phase 3, amended with measured RLIMIT_AS and unsafe-module confinement)
 - Date: 2026-12-24 (amended 2026-12-29)
 
+> **Correction (2026-12-30).** Finding 3 below and the claim that build scripts and
+> procedural macros never run were wrong. `rust-analyzer scip` ignores
+> `buildScripts.enable` and `procMacro.enable` and ran both; the outputs were identical
+> because the settings had no effect. The provider now also replaces the build command
+> (`cargo.buildScripts.overrideCommand`) with one that only prints a version. The test
+> `indexing_never_runs_project_code` proves with a real project that neither runs, on
+> rust-analyzer 1.100 (Linux) and 1.101 (Windows). `.cargo/`, `rust-toolchain*`,
+> `rust-analyzer.toml` and `rust-project.json` are left out of the indexed copy,
+> because they can also choose a program to run. CI now installs `rust-analyzer` and
+> fails if it is missing.
+
 ## Context
 
 Phase 3 runs external semantic indexers (`rust-analyzer scip`) as sandboxed subprocesses. AGENTS.md requires CPU, memory, and wall-clock limits, and untrusted input rules require parsers and indexers to get size, time, and memory limits. The runner lives in `cie-semantic`; `cie-worker` invokes it from Phase 6. CI runs on `ubuntu-latest`; developer hosts run Windows and WSL Linux.

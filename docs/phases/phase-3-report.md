@@ -1,0 +1,99 @@
+# Phase 3 Report: Semantic Relationships and Dependency Graph
+
+- Status: **Exit criterion measured, awaiting approval**
+- Date: 2026-12-30
+- Scope: Phase 3 only. No documents, search, incremental indexing, API or SDK.
+
+## What was built
+
+- **Syntax facts** (`cie-parsing`): positions of calls, trait implementations and
+  supertraits. Trait methods without a body are now entities.
+- **Cargo dependencies** (`cie-parsing::cargo_manifest`): packages, external
+  dependencies and `DEPENDS_ON`, including renamed, optional, target-specific, path and
+  workspace-inherited dependencies.
+- **Semantic pass** (`cie-semantic`): the `SemanticProvider` trait, a `rust-analyzer`
+  provider that indexes a private copy of the project, a SCIP reader, and the resolver
+  that emits `CALLS`, `REFERENCES`, `DEFINES`, `IMPLEMENTS`, `EXTENDS`, `OVERRIDES` and
+  `TESTS`.
+- **Traversal** (`cie-graph`): `GraphStore::traverse` with limits on depth, fan-out,
+  entities and time, and a report of each limit reached.
+
+No migration was needed.
+
+## Precision per grade
+
+Measured on walkdir 2.5.0 by `crates/cie-graph-integration/tests/semantic.rs`.
+"Labelled" means a person listed every correct relationship for the scored files, so a
+wrong one is detected.
+
+| Grade | Relationship | Windows | Linux | Basis |
+|---|---|---|---|---|
+| `Verified` | `CALLS` | 50 / 50 | 50 / 50 | Labelled, 4 files |
+| `Verified` | `DEFINES` | 18 / 18 | 21 / 21 | Labelled, 3 files |
+| `Verified` | `IMPLEMENTS` | none on Windows | 1 / 1 | Labelled, whole project |
+| `Verified` | `OVERRIDES` | none on Windows | 1 / 1 | Labelled, whole project |
+| `Structural` | `CONTAINS` | 30 / 30 | 30 / 30 | Labelled, 3 files |
+| `Declared` | `DEPENDS_ON` | 3 / 3 | 3 / 3 | Labelled, `walkdir` package |
+| `Inferred` | `CALLS` | 19 / 45 (42%) | 19 / 47 (40%) | Labelled, 4 files |
+| `Inferred` | `TESTS` | not measured | not measured | 2 labels, both found |
+
+Recall: every labelled call for the indexed platform is found at `Verified` (50 of 50),
+and every labelled call for the other platforms at `Inferred` (19 of 19).
+
+The wrong `Inferred` calls are mostly methods of the standard library, such as `clone`,
+`path` and `file_type`, that share a name with a project method. They occur only in
+code disabled on the indexed platform.
+
+**Not labelled:** 257 `REFERENCES` and the calls made from tests. A separate script
+checked on Windows that all 593 `Verified` calls are named in the calling function's own
+text. For references this held for 230 of 257; the other 27 are written at module level,
+where that check does not apply. This shows plausibility, not precision.
+`EXTENDS` does not occur in walkdir and is covered by a unit test only.
+
+## Traversal latency
+
+PostgreSQL 16 in Docker on Windows, unoptimised build, both directions, 50 start
+entities, default fan-out (50) and entity limit (500).
+
+| Depth | walkdir p50 / p95 | 20,000 functions, 100,000 calls p50 / p95 |
+|---|---|---|
+| 1 | 13 / 35 ms | 15 / 18 ms |
+| 2 | 58 / 94 ms | 46 / 55 ms |
+| 3 | 102 / 118 ms | 224 / 255 ms |
+| 4 | 107 / 119 ms | 238 / 284 ms |
+
+The larger graph is generated, and at depth 3 and 4 it reaches the entity limit.
+Indexing walkdir takes 7 to 15 s, resolving under 0.1 s and storing about 6 s.
+
+## A security problem found and fixed
+
+ADR 0014 stated that build scripts and procedural macros of an indexed project never
+run. That was wrong: `rust-analyzer scip` ignores the settings that disable them. The
+provider now replaces the build command, and a test with a real build script and macro
+proves that neither runs on rust-analyzer 1.100 and 1.101. No released version of CIE
+indexed a project this way.
+
+## Decisions
+
+- [ADR 0016](../decisions/0016-semantic-resolution-and-manifests.md): semantic
+  resolution and manifests.
+- [ADR 0017](../decisions/0017-bounded-graph-traversal.md): traversal.
+- ADR 0014 corrected; ADR 0010 amended.
+
+## Deviations and limits
+
+- Traversal uses one query per level instead of one recursive query (ADR 0017).
+- Accuracy is measured on one small library. Large workspaces, and projects that rely on
+  procedural macros or generated code, are untested.
+- Indexing has resource limits but no network isolation, as planned for Phase 6.
+- Storing writes one row at a time. This is slow for large projects.
+- Nothing joins the steps into a pipeline yet; the tests do it. The worker follows in
+  Phase 6.
+
+## Open questions
+
+1. Is an external dependency identified without its version, as implemented, or with it,
+   as the architecture document says?
+2. Are ADRs 0015, 0016 and 0017 accepted?
+3. `Inferred` calls are right in about 4 of 10 cases. Is that useful enough to keep on by
+   default, or should queries start at `Structural`?

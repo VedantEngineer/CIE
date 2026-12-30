@@ -4,6 +4,9 @@
 - Date: 2026-12-23
 - Amended by: RFC 0002: trait-impl methods are named `Type::<Trait>::method`
 
+> **Changed by [ADR 0016](0016-semantic-resolution-and-manifests.md):** trait methods
+> declared without a body are now emitted as `Function` entities.
+
 ## Context
 Phase 2 requires a Tree-sitter Rust adapter producing `Module`, `Type`,
 `Function` and `Test` entities plus `CONTAINS` and `IMPORTS` relationships at
