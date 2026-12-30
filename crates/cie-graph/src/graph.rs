@@ -96,6 +96,18 @@ pub trait GraphStore: Send + Sync {
 /// A commit this large changes the data enough to need new planner statistics.
 const ANALYZE_AFTER_ROWS: u64 = 1_000;
 
+/// Keeps one statement small enough for the memory of client and server.
+const ROWS_PER_STATEMENT: usize = 5_000;
+
+/// One column of `rows`, to be sent as an array.
+fn column<'a, T, V>(rows: &'a [T], value: impl Fn(&'a T) -> V) -> Vec<V> {
+    rows.iter().map(value).collect()
+}
+
+fn to_json(value: &impl serde::Serialize) -> Result<JsonValue> {
+    serde_json::to_value(value).map_err(|err| GraphError::Storage(err.to_string()))
+}
+
 pub struct PostgresGraphStore {
     pool: PgPool,
     producers: Vec<ProducerRegistration>,
@@ -276,162 +288,183 @@ impl GraphStore for PostgresGraphStore {
         let project = scope.project_id.as_str();
         let rev = revision.as_str();
 
-        for e in &validated.evidence {
+        // One statement for many rows: a round trip for each row was the slowest step.
+        for rows in validated.evidence.chunks(ROWS_PER_STATEMENT) {
+            let references = rows
+                .iter()
+                .map(|e| to_json(&e.reference))
+                .collect::<Result<Vec<_>>>()?;
             stats.new_evidence += sqlx::query(
                 "INSERT INTO evidence \
                  (tenant_id, project_id, evidence_id, method, static_grade, confidence, \
                   producer_name, producer_version, revision_id, reference_locator, reference_json) \
-                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11) \
+                 SELECT $1, $2, * FROM unnest($3::text[], $4::text[], $5::text[], $6::real[], \
+                  $7::text[], $8::text[], $9::text[], $10::text[], $11::jsonb[]) \
                  ON CONFLICT (tenant_id, project_id, evidence_id) DO NOTHING",
             )
             .bind(tenant)
             .bind(project)
-            .bind(e.id.as_str())
-            .bind(method_str(&e.method))
-            .bind(e.static_grade.map(grade_str))
-            .bind(e.confidence)
-            .bind(e.producer.name.as_str())
-            .bind(e.producer.version.as_str())
-            .bind(e.revision.as_str())
-            .bind(canonical_evidence_ref(&e.reference))
-            .bind(
-                serde_json::to_value(&e.reference)
-                    .map_err(|err| GraphError::Storage(err.to_string()))?,
-            )
+            .bind(column(rows, |e| e.id.as_str()))
+            .bind(column(rows, |e| method_str(&e.method)))
+            .bind(column(rows, |e| e.static_grade.map(grade_str)))
+            .bind(column(rows, |e| e.confidence))
+            .bind(column(rows, |e| e.producer.name.as_str()))
+            .bind(column(rows, |e| e.producer.version.as_str()))
+            .bind(column(rows, |e| e.revision.as_str()))
+            .bind(column(rows, |e| canonical_evidence_ref(&e.reference)))
+            .bind(references)
             .execute(&mut *tx)
             .await?
             .rows_affected();
         }
 
-        for entity in &validated.entities {
+        for rows in validated.entities.chunks(ROWS_PER_STATEMENT) {
+            let keys = column(rows, |e| e.key.as_str());
             stats.new_entities += sqlx::query(
                 "INSERT INTO entity \
                  (tenant_id, project_id, entity_key, kind, name, qualified_name) \
-                 VALUES ($1, $2, $3, $4, $5, $6) \
+                 SELECT $1, $2, * FROM unnest($3::text[], $4::text[], $5::text[], $6::text[]) \
                  ON CONFLICT (tenant_id, project_id, entity_key) DO NOTHING",
             )
             .bind(tenant)
             .bind(project)
-            .bind(entity.key.as_str())
-            .bind(entity.kind.as_str())
-            .bind(entity.name.as_str())
-            .bind(entity.qualified_name.as_str())
+            .bind(&keys)
+            .bind(column(rows, |e| e.kind.as_str()))
+            .bind(column(rows, |e| e.name.as_str()))
+            .bind(column(rows, |e| e.qualified_name.as_str()))
             .execute(&mut *tx)
             .await?
             .rows_affected();
 
-            let span = entity.location.as_ref();
-            let symbol = entity.symbol.as_ref().map(|s| s.0.as_str());
-            let signature = entity.signature.as_deref();
-            let content_hash = entity.content_hash.as_deref();
+            let span = |value: fn(&SourceSpan) -> u32| {
+                column(rows, |e| e.location.as_ref().map(|s| i64::from(value(s))))
+            };
+            let symbols = column(rows, |e| e.symbol.as_ref().map(|s| s.0.as_str()));
+            let signatures = column(rows, |e| e.signature.as_deref());
+            let hashes = column(rows, |e| e.content_hash.as_deref());
             let inserted = sqlx::query(
                 "INSERT INTO entity_version \
-                 (tenant_id, project_id, entity_key, revision_id, artifact_id, \
+                 (tenant_id, project_id, revision_id, entity_key, artifact_id, \
                   start_byte, end_byte, start_line, start_col, end_line, end_col, \
                   valid_from, valid_to, symbol, signature, content_hash) \
-                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16) \
+                 SELECT $1, $2, $3, * FROM unnest($4::text[], $5::text[], $6::bigint[], \
+                  $7::bigint[], $8::bigint[], $9::bigint[], $10::bigint[], $11::bigint[], \
+                  $12::bigint[], $13::bigint[], $14::text[], $15::text[], $16::text[]) \
                  ON CONFLICT (tenant_id, project_id, entity_key, revision_id) DO NOTHING",
             )
             .bind(tenant)
             .bind(project)
-            .bind(entity.key.as_str())
             .bind(rev)
-            .bind(span.map(|s| s.artifact_id.as_str()))
-            .bind(span.map(|s| s.start_byte as i64))
-            .bind(span.map(|s| s.end_byte as i64))
-            .bind(span.map(|s| s.start_line as i64))
-            .bind(span.map(|s| s.start_col as i64))
-            .bind(span.map(|s| s.end_line as i64))
-            .bind(span.map(|s| s.end_col as i64))
-            .bind(entity.valid.start as i64)
-            .bind(entity.valid.end.map(|v| v as i64))
-            .bind(symbol)
-            .bind(signature)
-            .bind(content_hash)
+            .bind(&keys)
+            .bind(column(rows, |e| {
+                e.location.as_ref().map(|s| s.artifact_id.as_str())
+            }))
+            .bind(span(|s| s.start_byte))
+            .bind(span(|s| s.end_byte))
+            .bind(span(|s| s.start_line))
+            .bind(span(|s| s.start_col))
+            .bind(span(|s| s.end_line))
+            .bind(span(|s| s.end_col))
+            .bind(column(rows, |e| e.valid.start as i64))
+            .bind(column(rows, |e| e.valid.end.map(|v| v as i64)))
+            .bind(&symbols)
+            .bind(&signatures)
+            .bind(&hashes)
             .execute(&mut *tx)
             .await?
             .rows_affected();
             stats.new_entity_versions += inserted;
-            if inserted == 0 {
+            if inserted < rows.len() as u64 {
                 // A later stage of the same revision may add what an earlier one
                 // could not know (e.g. the SCIP symbol). Known values are kept.
                 sqlx::query(
-                    "UPDATE entity_version \
-                     SET symbol = COALESCE(symbol, $5), signature = COALESCE(signature, $6), \
-                         content_hash = COALESCE(content_hash, $7) \
-                     WHERE tenant_id = $1 AND project_id = $2 AND entity_key = $3 \
-                       AND revision_id = $4 \
-                       AND ((symbol IS NULL AND $5::text IS NOT NULL) \
-                         OR (signature IS NULL AND $6::text IS NOT NULL) \
-                         OR (content_hash IS NULL AND $7::text IS NOT NULL))",
+                    "UPDATE entity_version v \
+                     SET symbol = COALESCE(v.symbol, n.symbol), \
+                         signature = COALESCE(v.signature, n.signature), \
+                         content_hash = COALESCE(v.content_hash, n.content_hash) \
+                     FROM unnest($4::text[], $5::text[], $6::text[], $7::text[]) \
+                       AS n(entity_key, symbol, signature, content_hash) \
+                     WHERE v.tenant_id = $1 AND v.project_id = $2 AND v.revision_id = $3 \
+                       AND v.entity_key = n.entity_key \
+                       AND ((v.symbol IS NULL AND n.symbol IS NOT NULL) \
+                         OR (v.signature IS NULL AND n.signature IS NOT NULL) \
+                         OR (v.content_hash IS NULL AND n.content_hash IS NOT NULL))",
                 )
                 .bind(tenant)
                 .bind(project)
-                .bind(entity.key.as_str())
                 .bind(rev)
-                .bind(symbol)
-                .bind(signature)
-                .bind(content_hash)
+                .bind(&keys)
+                .bind(&symbols)
+                .bind(&signatures)
+                .bind(&hashes)
                 .execute(&mut *tx)
                 .await?;
             }
         }
 
-        for rel in &validated.relationships {
+        for rows in validated.relationships.chunks(ROWS_PER_STATEMENT) {
+            let ids = column(rows, |r| r.id.as_str());
+            let valid_from = column(rows, |r| r.valid.start as i64);
+            let valid_to = column(rows, |r| r.valid.end.map(|v| v as i64));
             stats.new_relationships += sqlx::query(
                 "INSERT INTO relationship \
                  (tenant_id, project_id, relationship_id, kind, source_entity_key, \
                   target_entity_key, valid_from, valid_to) \
-                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8) \
+                 SELECT $1, $2, * FROM unnest($3::text[], $4::text[], $5::text[], $6::text[], \
+                  $7::bigint[], $8::bigint[]) \
                  ON CONFLICT (tenant_id, project_id, relationship_id) DO NOTHING",
             )
             .bind(tenant)
             .bind(project)
-            .bind(rel.id.as_str())
-            .bind(rel.kind.as_str())
-            .bind(rel.source.as_str())
-            .bind(rel.target.as_str())
-            .bind(rel.valid.start as i64)
-            .bind(rel.valid.end.map(|v| v as i64))
+            .bind(&ids)
+            .bind(column(rows, |r| r.kind.as_str()))
+            .bind(column(rows, |r| r.source.as_str()))
+            .bind(column(rows, |r| r.target.as_str()))
+            .bind(&valid_from)
+            .bind(&valid_to)
             .execute(&mut *tx)
             .await?
             .rows_affected();
 
+            let attrs = rows
+                .iter()
+                .map(|r| to_json(&r.attrs))
+                .collect::<Result<Vec<_>>>()?;
             stats.new_relationship_versions += sqlx::query(
                 "INSERT INTO relationship_version \
-                 (tenant_id, project_id, relationship_id, revision_id, valid_from, valid_to, attrs) \
-                 VALUES ($1, $2, $3, $4, $5, $6, $7) \
+                 (tenant_id, project_id, revision_id, relationship_id, valid_from, valid_to, attrs) \
+                 SELECT $1, $2, $3, * FROM unnest($4::text[], $5::bigint[], $6::bigint[], $7::jsonb[]) \
                  ON CONFLICT (tenant_id, project_id, relationship_id, revision_id) DO NOTHING",
             )
             .bind(tenant)
             .bind(project)
-            .bind(rel.id.as_str())
             .bind(rev)
-            .bind(rel.valid.start as i64)
-            .bind(rel.valid.end.map(|v| v as i64))
-            .bind(
-                serde_json::to_value(&rel.attrs)
-                    .map_err(|err| GraphError::Storage(err.to_string()))?,
-            )
+            .bind(&ids)
+            .bind(&valid_from)
+            .bind(&valid_to)
+            .bind(attrs)
             .execute(&mut *tx)
             .await?
             .rows_affected();
+        }
 
-            for evidence_id in &rel.evidence {
-                stats.new_relationship_evidence += sqlx::query(
-                    "INSERT INTO relationship_evidence \
-                     (tenant_id, project_id, relationship_id, evidence_id) \
-                     VALUES ($1, $2, $3, $4) \
-                     ON CONFLICT (tenant_id, project_id, relationship_id, evidence_id) DO NOTHING",
-                )
-                .bind(tenant)
-                .bind(project)
-                .bind(rel.id.as_str())
-                .bind(evidence_id.as_str())
-                .execute(&mut *tx)
-                .await?
-                .rows_affected();
-            }
+        let links: Vec<(&str, &str)> = (validated.relationships.iter())
+            .flat_map(|r| r.evidence.iter().map(|e| (r.id.as_str(), e.as_str())))
+            .collect();
+        for rows in links.chunks(ROWS_PER_STATEMENT) {
+            stats.new_relationship_evidence += sqlx::query(
+                "INSERT INTO relationship_evidence \
+                 (tenant_id, project_id, relationship_id, evidence_id) \
+                 SELECT $1, $2, * FROM unnest($3::text[], $4::text[]) \
+                 ON CONFLICT (tenant_id, project_id, relationship_id, evidence_id) DO NOTHING",
+            )
+            .bind(tenant)
+            .bind(project)
+            .bind(column(rows, |l| l.0))
+            .bind(column(rows, |l| l.1))
+            .execute(&mut *tx)
+            .await?
+            .rows_affected();
         }
 
         // Syntax extraction advances pending -> syntax_ready; never downgrades.

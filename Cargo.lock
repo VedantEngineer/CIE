@@ -349,6 +349,7 @@ dependencies = [
  "cie-evidence",
  "cie-ingestion",
  "cie-relationships",
+ "serde",
  "serde_json",
  "sqlx",
  "thiserror",

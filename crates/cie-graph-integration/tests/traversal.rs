@@ -8,7 +8,7 @@ use cie_core::ids::{
 use cie_core::{
     Attributes, Entity, EntityKey, EntityKind, Evidence, EvidenceGrade, EvidenceMethod,
     EvidenceRef, ExtractionBatch, ProducerRef, Relationship, RelationshipKind, RevisionId,
-    RevisionRange, TenantScope,
+    RevisionRange, SymbolId, TenantScope,
 };
 use cie_graph::{
     Direction, GraphStore, PostgresGraphStore, Traversal, TraversalLimit, TraversalLimits,
@@ -240,6 +240,49 @@ async fn traversal_follows_the_rules_and_reports_every_limit() -> TestResult {
     store.commit_extraction(&s, &later, &batch).await?;
     let found = store.traverse(&s, &later, &request).await?;
     assert_eq!(nodes(&s, &all, &found), ["a@0", "b@1"]);
+    Ok(())
+}
+
+/// Rows are sent in groups, so a batch larger than one group must come back whole.
+#[tokio::test]
+async fn a_large_batch_is_stored_completely_and_completed_later() -> TestResult {
+    let db = EphemeralPg::start().await?;
+    let s = scope("large-batch");
+    let revision = revision_of(&db, &s, "fn a() {}").await?;
+    let store = PostgresGraphStore::with_producers(db.pool.clone(), registrations(indexer()));
+    let names: Vec<String> = (0..5_300).map(|i| format!("f{i}")).collect();
+    let edges: Vec<_> = names
+        .windows(2)
+        .enumerate()
+        .map(|(i, w)| (&*w[0], &*w[1], if i % 3 == 0 { Inferred } else { Verified }))
+        .collect();
+    let mut batch = calls(&s, &revision, &edges);
+    batch.entities.sort_by(|a, b| a.key.cmp(&b.key));
+    batch.relationships.sort_by(|a, b| a.id.cmp(&b.id));
+    batch.evidence.sort_by(|a, b| a.id.cmp(&b.id));
+    batch.relationships[7]
+        .attrs
+        .insert("candidates".into(), 2.into());
+    let last = batch.entities.pop().expect("entity");
+    let touches = |r: &Relationship| r.source == last.key || r.target == last.key;
+    let (later, first): (Vec<_>, Vec<_>) = batch.relationships.drain(..).partition(touches);
+    batch.relationships = first;
+    store.commit_extraction(&s, &revision, &batch).await?;
+
+    // A later stage adds an entity and what was not known about the others.
+    batch.entities.push(last);
+    batch.relationships.extend(later);
+    batch.relationships.sort_by(|a, b| a.id.cmp(&b.id));
+    for (i, entity) in batch.entities.iter_mut().enumerate() {
+        entity.symbol = (i % 2 == 0).then(|| SymbolId(format!("s {i}")));
+        entity.signature = (i % 5 == 0).then(|| format!("fn {i}()"));
+    }
+    store.commit_extraction(&s, &revision, &batch).await?;
+    assert!(store.load_entities(&s, &revision).await? == batch.entities);
+    assert!(store.load_relationships(&s, &revision).await? == batch.relationships);
+    assert!(store.load_evidence(&s, &revision).await? == batch.evidence);
+    let again = store.commit_extraction(&s, &revision, &batch).await?;
+    assert_eq!(again.total_new_rows(), 0);
     Ok(())
 }
 
