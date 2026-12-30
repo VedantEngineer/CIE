@@ -6,7 +6,7 @@ mod common;
 use cie_core::{EvidenceGrade, ProducerRef};
 use cie_relationships::{ValidationOptions, validate_batch};
 use cie_semantic::scip::{Document, Index, Occurrence};
-use cie_semantic::{SemanticOutput, resolve};
+use cie_semantic::{SemanticOutput, package_coverage, resolve};
 use common::{Project, edges, registrations};
 use std::collections::BTreeMap;
 
@@ -169,6 +169,35 @@ fn a_proven_call_is_not_marked_as_a_guess() {
 }
 
 #[test]
+fn coverage_shows_a_package_that_was_not_indexed() {
+    let text = |text: &str| text.as_bytes().to_vec();
+    let project = Project::new(vec![
+        ("src/lib.rs".into(), text("mod a;")),
+        ("src/a.rs".into(), text("")),
+        ("sub/src/lib.rs".into(), text("")),
+        ("sub-two/src/lib.rs".into(), text("")),
+    ]);
+    let document = |path: &str| Document {
+        relative_path: path.into(),
+        ..Default::default()
+    };
+    let index = Index {
+        documents: vec![document("src/lib.rs"), document("src/a.rs")],
+    };
+    let directories = ["".to_owned(), "sub".to_owned()];
+    let found = project.with_input(|input| {
+        let out = resolve(input, &[index], &indexer());
+        package_coverage(input, &out.stats, &directories)
+    });
+    let found: Vec<_> = found
+        .iter()
+        .map(|c| (c.directory.as_str(), c.files, c.indexed_files))
+        .collect();
+    // `sub-two` has no manifest, so it counts for the root.
+    assert_eq!(found, [("", 3, 2), ("sub", 1, 0)]);
+}
+
+#[test]
 fn guesses_stay_within_the_crate_and_its_dependencies() {
     let manifest = |name: &str, deps: &str| {
         format!("[package]\nname='{name}'\n[dependencies]\n{deps}").into_bytes()
@@ -196,7 +225,10 @@ fn guesses_stay_within_the_crate_and_its_dependencies() {
         found(&out),
         [edge("CALLS", "app::f", "my_lib::L::go", Inferred)]
     );
-    assert_eq!(out.stats.unindexed_files, 3);
+    assert_eq!(
+        out.stats.unindexed_files,
+        ["app/src/lib.rs", "lib/src/lib.rs", "other/src/lib.rs"]
+    );
     assert_eq!(out.stats.unresolved_calls_in_unindexed_files, 1);
 }
 

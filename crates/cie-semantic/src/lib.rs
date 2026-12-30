@@ -12,4 +12,7 @@ pub mod resolve;
 pub mod scip;
 
 pub use provider::{ProjectFile, RustAnalyzerProvider, SemanticError, SemanticProvider};
-pub use resolve::{SemanticFile, SemanticInput, SemanticOutput, SemanticStats, resolve};
+pub use resolve::{
+    PackageCoverage, SemanticFile, SemanticInput, SemanticOutput, SemanticStats, package_coverage,
+    resolve,
+};

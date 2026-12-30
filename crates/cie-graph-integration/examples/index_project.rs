@@ -13,7 +13,7 @@ mod common;
 use cie_core::{EntityKey, EvidenceGrade, EvidenceRef, RelationshipKind};
 use cie_graph::{Direction, GraphStore, PostgresGraphStore, TraversalLimits, TraversalRequest};
 use cie_semantic::process::ProcessLimits;
-use cie_semantic::{RustAnalyzerProvider, SemanticProvider, resolve};
+use cie_semantic::{RustAnalyzerProvider, SemanticProvider, package_coverage, resolve};
 use common::db::{EphemeralPg, ingest, scope};
 use common::{Project, edges, registrations};
 use std::collections::BTreeMap;
@@ -63,7 +63,28 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         batch.entities.len(),
         rows.total_new_rows()
     );
-    println!("calls_in_source={calls} {:?}", out.stats);
+    let stats = cie_semantic::SemanticStats {
+        unindexed_files: Vec::new(), // shown per package
+        ..out.stats.clone()
+    };
+    println!("calls_in_source={calls} {stats:?}");
+    let coverage = project.with_input(|i| package_coverage(i, &out.stats, &project.packages));
+    for package in coverage {
+        let note = match package.indexed_files {
+            0 => "NOT INDEXED, only guesses: a separate project?",
+            n if n < package.files => "partly indexed",
+            _ => continue,
+        };
+        println!(
+            "  package '{}': {} of {} Rust files indexed. {note}",
+            package.directory, package.indexed_files, package.files
+        );
+    }
+    if std::env::var_os("CIE_DUMP").is_some() {
+        for path in &out.stats.unindexed_files {
+            println!("unindexed {path}");
+        }
+    }
     let edges = edges(&batch);
     let mut counts: BTreeMap<(EvidenceGrade, &str), usize> = BTreeMap::new();
     for (kind, _, _, grade) in &edges {

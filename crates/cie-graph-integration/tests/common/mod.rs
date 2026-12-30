@@ -27,6 +27,8 @@ pub struct Project {
     pub batch: ExtractionBatch,
     /// Files or items that could not be read, with the reason.
     pub problems: Vec<String>,
+    /// Directory of every Cargo package.
+    pub packages: Vec<String>,
 }
 
 impl Project {
@@ -56,7 +58,9 @@ impl Project {
         let lock = files.iter().find(|(path, _)| path == "Cargo.lock");
         let lock = lock.map(manifest);
         let mut ctx = ExtractionContext::new(scope.clone(), revision.clone(), "root");
+        let mut packages = Vec::new();
         for package in cargo_packages(&manifests) {
+            packages.push(package.directory.clone());
             if package.directory.is_empty() {
                 ctx.crate_name = package.crate_name;
             } else {
@@ -99,6 +103,7 @@ impl Project {
             sources,
             batch,
             problems,
+            packages,
         }
     }
 

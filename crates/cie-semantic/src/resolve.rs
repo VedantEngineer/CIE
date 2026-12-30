@@ -50,8 +50,9 @@ pub struct SemanticStats {
     pub mapped_entities: usize,
     /// Symbols defined by more than one entity; their uses are not `Verified`.
     pub ambiguous_symbols: usize,
-    /// Source files the index does not cover, such as those of another workspace.
-    pub unindexed_files: usize,
+    /// Paths of source files that no index covers, such as those of another
+    /// workspace. They have no `Verified` facts. See `package_coverage`.
+    pub unindexed_files: Vec<String>,
     pub unresolved_calls: usize,
     pub unresolved_calls_in_unindexed_files: usize,
     /// Unresolved calls with no candidate, or too many.
@@ -69,6 +70,46 @@ pub struct SemanticOutput {
 /// the indexer never extends to guesses.
 pub fn heuristic_producer() -> ProducerRef {
     ProducerRef::new(HEURISTIC_PRODUCER, env!("CARGO_PKG_VERSION"))
+}
+
+/// How much of one package the index covers.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PackageCoverage {
+    /// Package directory, empty for the project root.
+    pub directory: String,
+    pub files: usize,
+    /// None at all usually means that the package is a separate project.
+    pub indexed_files: usize,
+}
+
+/// Counts source files by the package that contains them, so that a project that was
+/// not indexed is visible. A file belongs to the deepest of `directories` around it,
+/// or to the root.
+pub fn package_coverage(
+    input: &SemanticInput,
+    stats: &SemanticStats,
+    directories: &[String],
+) -> Vec<PackageCoverage> {
+    let mut found: BTreeMap<&str, (usize, usize)> = BTreeMap::new();
+    for file in input.files {
+        let around = directories.iter().map(String::as_str).filter(|dir| {
+            let rest = file.path.strip_prefix(dir);
+            rest.is_some_and(|rest| rest.starts_with('/'))
+        });
+        let directory = around.max_by_key(|dir| dir.len()).unwrap_or_default();
+        let (files, indexed) = found.entry(directory).or_default();
+        *files += 1;
+        let missing = |path: &String| path.as_str().cmp(file.path);
+        *indexed += usize::from(stats.unindexed_files.binary_search_by(missing).is_err());
+    }
+    found
+        .into_iter()
+        .map(|(directory, (files, indexed_files))| PackageCoverage {
+            directory: directory.to_owned(),
+            files,
+            indexed_files,
+        })
+        .collect()
 }
 
 struct Reference<'a> {
@@ -503,11 +544,12 @@ pub fn resolve(input: &SemanticInput, indexes: &[Index], indexer: &ProducerRef) 
         }
 
         if resolved.is_none() {
-            r.stats.unindexed_files += 1;
+            r.stats.unindexed_files.push(file.path.to_owned());
             r.stats.unresolved_calls_in_unindexed_files +=
                 r.stats.unresolved_calls - unresolved_before;
         }
     }
+    r.stats.unindexed_files.sort();
     r.drop_guess_marks();
     r.infer_tests();
 
