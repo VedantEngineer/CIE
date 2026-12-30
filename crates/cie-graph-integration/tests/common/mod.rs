@@ -25,6 +25,8 @@ pub struct Project {
     pub sources: Vec<(ArtifactId, String, String, SyntaxFacts)>,
     /// Syntax and manifest facts of all files.
     pub batch: ExtractionBatch,
+    /// Files or items that could not be read, with the reason.
+    pub problems: Vec<String>,
 }
 
 impl Project {
@@ -39,7 +41,7 @@ impl Project {
         let project = scope.project_id.clone();
         let id =
             |path: &str, bytes: &[u8]| derive_artifact_id(&project, path, &content_hash(bytes));
-        let text = |bytes: &[u8]| String::from_utf8(bytes.to_vec()).expect("utf-8");
+        let text = |bytes: &[u8]| String::from_utf8_lossy(bytes).into_owned();
 
         let manifests: Vec<ManifestFile> = files
             .iter()
@@ -62,7 +64,7 @@ impl Project {
         }
 
         let manifest = extract_manifests(&manifests, lock.as_deref(), &ctx);
-        assert!(manifest.errors.is_empty(), "{:?}", manifest.errors);
+        let mut problems = manifest.errors;
         let mut batch = manifest.batch;
         let mut sources = Vec::new();
         for (path, bytes) in files.iter().filter(|(path, _)| path.ends_with(".rs")) {
@@ -74,9 +76,14 @@ impl Project {
                 bytes: bytes.clone(),
                 language: Language::rust(),
             };
-            let out = RustAdapter::default()
-                .extract(&source, &ctx)
-                .expect("extract");
+            let out = match RustAdapter::default().extract(&source, &ctx) {
+                Ok(out) => out,
+                Err(error) => {
+                    problems.push(format!("{path}: {error}"));
+                    continue;
+                }
+            };
+            problems.extend(out.errors.iter().map(|error| format!("{path}: {error}")));
             batch.entities.extend(out.batch.entities);
             batch.relationships.extend(out.batch.relationships);
             batch.evidence.extend(out.batch.evidence);
@@ -90,6 +97,7 @@ impl Project {
             files,
             sources,
             batch,
+            problems,
         }
     }
 

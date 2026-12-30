@@ -93,6 +93,9 @@ pub trait GraphStore: Send + Sync {
     ) -> Result<Traversal>;
 }
 
+/// A commit this large changes the data enough to need new planner statistics.
+const ANALYZE_AFTER_ROWS: u64 = 1_000;
+
 pub struct PostgresGraphStore {
     pool: PgPool,
     producers: Vec<ProducerRegistration>,
@@ -112,6 +115,19 @@ impl PostgresGraphStore {
 
     pub fn pool(&self) -> &PgPool {
         &self.pool
+    }
+
+    /// Without statistics for new rows, PostgreSQL plans traversal as a scan of the
+    /// whole project (measured: 249 ms instead of 1.4 ms). Autovacuum would refresh
+    /// them only after a while.
+    async fn refresh_statistics(&self) {
+        // The data is already committed and correct, so a failure only costs speed.
+        let _ = sqlx::query(
+            "ANALYZE entity, entity_version, relationship, relationship_version, \
+             evidence, relationship_evidence",
+        )
+        .execute(&self.pool)
+        .await;
     }
 }
 
@@ -430,6 +446,9 @@ impl GraphStore for PostgresGraphStore {
         .await?;
 
         tx.commit().await?;
+        if stats.total_new_rows() >= ANALYZE_AFTER_ROWS {
+            self.refresh_statistics().await;
+        }
         Ok(stats)
     }
 

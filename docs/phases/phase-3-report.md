@@ -65,6 +65,30 @@ entities, default fan-out (50) and entity limit (500).
 The larger graph is generated, and at depth 3 and 4 it reaches the entity limit.
 Indexing walkdir takes 7 to 15 s, resolving under 0.1 s and storing about 6 s.
 
+## Test on real code
+
+CIE indexed its own repository (158 files, 19,052 lines of Rust, 18 crates) with
+`crates/cie-graph-integration/examples/index_project.rs`, on Windows, optimised build.
+
+| Step | Time |
+|---|---|
+| Read files | 1 s |
+| Parse | 0.5 s |
+| Index with rust-analyzer | 22 to 27 s |
+| Resolve | 0.1 s |
+| Store 34,000 rows | 37 s |
+
+- rust-analyzer covered 60 of 82 Rust files. The other 22 belong to separate projects
+  inside the repository: the walkdir fixture and the fuzz crate.
+- In the 60 covered files, 34 calls stayed unresolved, and 828 `Verified` call
+  relationships were found.
+- 30 `Verified` calls, spread evenly, were compared with their source lines. All matched.
+- "What calls this function, directly or not?" took 24 ms for a function with 53 callers.
+
+Problems it exposed, all fixed: traversal could time out right after indexing (ADR 0017);
+`&raw.id` was taken for a syntax error by the old grammar; guesses linked unrelated
+crates; and a call was lost when a file held only one function.
+
 ## A security problem found and fixed
 
 ADR 0014 stated that build scripts and procedural macros of an indexed project never
@@ -83,10 +107,11 @@ indexed a project this way.
 ## Deviations and limits
 
 - Traversal uses one query per level instead of one recursive query (ADR 0017).
-- Accuracy is measured on one small library. Large workspaces, and projects that rely on
+- Exact accuracy is measured on one small library. Workspaces much larger than CIE, and projects that rely on
   procedural macros or generated code, are untested.
 - Indexing has resource limits but no network isolation, as planned for Phase 6.
-- Storing writes one row at a time. This is slow for large projects.
+- Storing writes one row at a time, about 1 ms each. It is the slowest step on a real
+  project.
 - Nothing joins the steps into a pipeline yet; the tests do it. The worker follows in
   Phase 6.
 

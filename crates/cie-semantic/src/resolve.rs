@@ -36,7 +36,7 @@ pub struct SemanticInput<'a> {
     pub valid_from: u64,
     pub files: &'a [SemanticFile<'a>],
     pub entities: &'a [Entity],
-    /// Only `CONTAINS` is read.
+    /// `CONTAINS` and `DEPENDS_ON` between packages are read.
     pub relationships: &'a [Relationship],
 }
 
@@ -48,7 +48,10 @@ pub struct SemanticStats {
     pub mapped_symbols: usize,
     /// Symbols defined by more than one entity; their uses are not `Verified`.
     pub ambiguous_symbols: usize,
+    /// Source files the index does not cover, such as those of another workspace.
+    pub unindexed_files: usize,
     pub unresolved_calls: usize,
+    pub unresolved_calls_in_unindexed_files: usize,
     /// Unresolved calls with no candidate, or too many.
     pub calls_without_candidates: usize,
 }
@@ -85,6 +88,11 @@ fn alternatives_of(entity: &Entity) -> Option<&str> {
     (base.rsplit("::").next() == Some(entity.name.as_str())).then_some(base)
 }
 
+fn crate_of(entity: &Entity) -> &str {
+    let name = entity.qualified_name.as_str();
+    name.split_once("::").map_or(name, |(first, _)| first)
+}
+
 /// Byte offset where each line starts.
 fn line_starts(text: &str) -> Vec<usize> {
     std::iter::once(0)
@@ -113,6 +121,8 @@ struct Resolver<'a> {
     heuristics: ProducerRef,
     by_key: BTreeMap<&'a EntityKey, &'a Entity>,
     parent: BTreeMap<&'a EntityKey, &'a EntityKey>,
+    /// Crates and the project crates they depend on.
+    crate_dependencies: BTreeSet<(String, String)>,
     /// Entities located in each artifact.
     by_artifact: BTreeMap<&'a ArtifactId, Vec<&'a Entity>>,
     relationships: BTreeMap<RelationshipId, Relationship>,
@@ -131,11 +141,23 @@ impl<'a> Resolver<'a> {
                     .push(entity);
             }
         }
+        let by_key: BTreeMap<_, _> = input.entities.iter().map(|e| (&e.key, e)).collect();
+        let package = |key: &EntityKey| {
+            let entity = by_key.get(key).filter(|e| e.kind == EntityKind::Package)?;
+            Some(entity.name.replace('-', "_"))
+        };
+        let crate_dependencies = input
+            .relationships
+            .iter()
+            .filter(|r| r.kind == RelationshipKind::DependsOn)
+            .filter_map(|r| Some((package(&r.source)?, package(&r.target)?)))
+            .collect();
         Self {
             input,
             indexer,
             heuristics: heuristic_producer(),
-            by_key: input.entities.iter().map(|e| (&e.key, e)).collect(),
+            by_key,
+            crate_dependencies,
             parent: input
                 .relationships
                 .iter()
@@ -166,7 +188,8 @@ impl<'a> Resolver<'a> {
             .filter(|e| accept(e))
             .filter_map(|e| Some((e.location.as_ref()?, *e)))
             .filter(|(s, _)| (s.start_byte..s.end_byte).contains(&byte))
-            .min_by_key(|(s, _)| s.end_byte - s.start_byte)
+            // A file holding a single item has the same extent as that item.
+            .min_by_key(|(s, e)| (s.end_byte - s.start_byte, e.kind == EntityKind::Module))
             .map(|(_, e)| e)
     }
 
@@ -275,6 +298,11 @@ impl<'a> Resolver<'a> {
             .entities
             .iter()
             .filter(|e| e.kind == EntityKind::Function && e.name == call.name)
+            // Only code the caller's crate can use.
+            .filter(|e| {
+                let (from, to) = (crate_of(caller), crate_of(e));
+                from == to || (self.crate_dependencies).contains(&(from.to_owned(), to.to_owned()))
+            })
             // Library code does not call test helpers.
             .filter(|e| !in_tests(e) || in_tests(caller) || caller.kind == EntityKind::Test)
             .filter(|e| {
@@ -447,6 +475,7 @@ pub fn resolve(input: &SemanticInput, index: &Index, indexer: &ProducerRef) -> S
     let mut symbols: BTreeMap<&str, BTreeSet<&EntityKey>> = BTreeMap::new();
     let mut definitions: BTreeMap<&EntityKey, (&str, String)> = BTreeMap::new();
     let mut references: BTreeMap<&str, Vec<Reference>> = BTreeMap::new();
+    let mut indexed: BTreeSet<&str> = BTreeSet::new();
     for document in &index.documents {
         let path = document.relative_path.replace('\\', "/");
         let supported = matches!(document.position_encoding, 0 | 1);
@@ -455,6 +484,7 @@ pub fn resolve(input: &SemanticInput, index: &Index, indexer: &ProducerRef) -> S
             continue;
         };
         r.stats.documents += 1;
+        indexed.insert(file.path);
         let lines = line_starts(file.text);
         let mut found: Vec<_> = document
             .occurrences
@@ -553,6 +583,7 @@ pub fn resolve(input: &SemanticInput, index: &Index, indexer: &ProducerRef) -> S
             }
         }
 
+        let unresolved_before = r.stats.unresolved_calls;
         for call in &file.syntax.calls {
             if resolved_at.contains(&call.start_byte) {
                 continue;
@@ -564,6 +595,12 @@ pub fn resolve(input: &SemanticInput, index: &Index, indexer: &ProducerRef) -> S
                 let candidates = r.candidates(call, caller);
                 r.infer_calls(call, caller, &candidates);
             }
+        }
+
+        if !indexed.contains(file.path) {
+            r.stats.unindexed_files += 1;
+            r.stats.unresolved_calls_in_unindexed_files +=
+                r.stats.unresolved_calls - unresolved_before;
         }
 
         // The single type named at a position, and the record that says so.

@@ -21,7 +21,8 @@
   was resolved to a trait in the project).
 - **Inferred** relationships come from a separate producer, `cie-semantic-heuristics`,
   so registering the indexer as a verifier never covers a guess:
-  - an unresolved call links to every function that fits its name and form, marked
+  - an unresolved call links to every function that fits its name and form, in the
+    caller's crate and the project crates it depends on, marked
     `ambiguous` with the number of candidates; more than 16 candidates give none;
   - a resolved call also links to the `cfg` alternatives of its target, marked
     `cfg_alternative`;
@@ -44,7 +45,9 @@
   ecosystem and version. Here the version is an attribute of the revision instead:
   otherwise every upgrade would look like one dependency removed and another added.
   **This needs a decision by the project owner.**
-- `Verified` means verified for the indexed target. Indexing on another platform
+- Only the workspace at the project root is indexed. Files of other workspaces inside
+  the folder get guesses only; the statistics count them.
+- `Verified` means verified for the indexed target, by default the platform CIE runs on. Indexing on another platform
   verifies other `cfg` branches.
 - Indexing does not use the network. A dependency missing from the local Cargo cache
   leaves uses of it unresolved.

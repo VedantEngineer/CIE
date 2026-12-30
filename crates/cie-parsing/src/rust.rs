@@ -1363,6 +1363,15 @@ fn g() { m!(self.deep(T::inner(2)), name); pass(f); }
     }
 
     #[test]
+    fn a_variable_named_raw_is_not_a_syntax_error() {
+        let src = "fn f(raw: &T) { g(&raw.id, &raw); let p = &raw const x; }";
+        let out = RustAdapter::default()
+            .extract(&artifact("src/lib.rs", src), &ctx())
+            .expect("extract");
+        assert!(!out.degraded, "{:?}", out.errors);
+    }
+
+    #[test]
     fn cfg_duplicates_get_stable_disambiguators() {
         let src = r#"
 #[cfg(unix)]

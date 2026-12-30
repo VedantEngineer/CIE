@@ -23,4 +23,6 @@ cycles are walked again and a limit on the number of nodes cannot be applied ear
 ## Consequences
 - Latency grows with depth by one round trip per level. Measurements are in the
   Phase 3 report.
+- A large commit refreshes PostgreSQL's planner statistics. Without them, traversal
+  right after indexing scanned the whole project and could reach its time limit.
 - No adjacency cache or graph database is needed at the measured size.

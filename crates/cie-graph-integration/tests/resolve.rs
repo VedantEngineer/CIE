@@ -165,6 +165,38 @@ fn a_proven_call_is_not_marked_as_a_guess() {
 }
 
 #[test]
+fn guesses_stay_within_the_crate_and_its_dependencies() {
+    let manifest = |name: &str, deps: &str| {
+        format!("[package]\nname='{name}'\n[dependencies]\n{deps}").into_bytes()
+    };
+    let body = |text: &str| text.as_bytes().to_vec();
+    let project = Project::new(vec![
+        (
+            "app/Cargo.toml".into(),
+            manifest("app", "my-lib={path='../lib'}"),
+        ),
+        ("app/src/lib.rs".into(), body("fn f(x: X) { x.go(); }")),
+        ("lib/Cargo.toml".into(), manifest("my-lib", "")),
+        (
+            "lib/src/lib.rs".into(),
+            body("pub struct L; impl L { pub fn go(&self) {} }"),
+        ),
+        ("other/Cargo.toml".into(), manifest("other", "")),
+        (
+            "other/src/lib.rs".into(),
+            body("pub struct O; impl O { pub fn go(&self) {} }"),
+        ),
+    ]);
+    let out = project.with_input(|input| resolve(input, &index(vec![]), &indexer()));
+    assert_eq!(
+        found(&out),
+        [edge("CALLS", "app::f", "my_lib::L::go", Inferred)]
+    );
+    assert_eq!(out.stats.unindexed_files, 3);
+    assert_eq!(out.stats.unresolved_calls_in_unindexed_files, 1);
+}
+
+#[test]
 fn a_symbol_with_two_definitions_does_not_verify_a_call() {
     let src = "#[cfg(unix)]\nfn dup() {}\n#[cfg(windows)]\nfn dup() {}\nfn f() { dup(); }\n";
     let out = run(
