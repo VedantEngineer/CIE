@@ -126,10 +126,10 @@ indexed a project this way.
 - Exact accuracy is measured on one small library. Workspaces much larger than CIE, and projects that rely on
   procedural macros or generated code, are untested.
 - Indexing has resource limits but no network isolation, as planned for Phase 6.
-- Coverage is reported when a project is indexed but not stored, so a later query cannot
-  tell that a file was not covered. The worker should store it.
-- Only the `Cargo.lock` at the project root is read. Packages it does not list lead to
-  the logical package, without a version.
+- Only the workspace at the project root is indexed by rust-analyzer. Other workspaces get
+  their own lockfile versions, but guesses for calls.
+- Two packages with the same name in different workspaces of one project share one
+  `Package` entity.
 - Nothing joins the steps into a pipeline yet; the tests do it. The worker follows in
   Phase 6.
 
@@ -154,5 +154,31 @@ Also requested, and done:
 Found while making these changes: when a project used two versions of one package under
 different names, both could get the same version. Each declaration is now matched by its
 own version requirement.
+
+## Second review (2026-12-30)
+
+[ADR 0019](../decisions/0019-coverage-lockfiles-and-stale-indexes.md) records three
+requirements. All are implemented and tested:
+
+1. Coverage is stored per revision, and every traversal that needs the index reports it.
+2. Each Cargo workspace uses its own lockfile.
+3. An index of an older graph model is stale: it answers nothing until it is discarded and
+   indexed again. Every index made before this change is stale.
+
+Speed was also requested. Before and after, same computer, optimised build, identical
+relationships:
+
+| Project | Step | Before | After |
+|---|---|---|---|
+| `smallvec` (no platform code) | Index | 19.4 s | 8.5 to 9.0 s |
+| `bytesize` (no platform code) | Index | 10.7 s | 4.3 s |
+| `lock_api` (no platform code) | Index | 10.8 s | 8.3 s |
+| One small file and 4,000 documents | Read files | 57.8 s | 10.4 s |
+| The same | Index | 38.4 s | 7.8 s |
+| CIE itself (has platform code) | Index | 33 to 41 s | 32 to 34 s |
+
+Single runs on a laptop vary by up to a factor of two with its temperature, so small
+differences mean nothing. Nearly all remaining time is rust-analyzer itself, which always
+reads the whole project. Reusing work between revisions is Phase 5.
 
 Still open: ADR 0015.

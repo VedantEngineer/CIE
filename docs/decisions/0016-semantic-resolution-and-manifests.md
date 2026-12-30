@@ -17,6 +17,9 @@
 - **Platforms.** The project is indexed once for each configured build target, by
   default Linux, Windows and macOS on x86-64, whatever platform CIE runs on. A fact is
   `Verified` when any target proves it. A call is guessed only when none resolves it.
+  A project whose Rust files and manifests mention no platform is indexed once.
+- **Project copy.** The indexer gets Rust files, Cargo files and any file whose name the
+  code mentions, not documents or images.
 - **Mapping.** A symbol belongs to the entity whose definition is at the same
   position and has the same name. Symbol text is never parsed into a name (RFC 0002).
 - **Verified** relationships, with the index position as evidence:

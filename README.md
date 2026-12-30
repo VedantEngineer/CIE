@@ -66,8 +66,9 @@ its ID. A separate content hash shows that the body changed. See
   version and each declaration apart.
 - Links tests to the code they appear to cover, graded `Inferred`.
 - Follows relationships from any entity, for example to see what a change may affect,
-  with limits on depth, size and time. It says when a limit left something out, and
-  returns guesses only on request.
+  with limits on depth, size and time. It says when a limit left something out or
+  when part of the project was not indexed, and returns guesses only on request.
+- Refuses to answer from an index made by an older, incompatible version of CIE.
 - Stores entities, relationships and evidence per version. Saving the same data twice
   adds nothing.
 - Accepts `Verified` evidence only from producers that were explicitly registered.
