@@ -413,6 +413,7 @@ dependencies = [
  "blake3",
  "cie-core",
  "cie-evidence",
+ "semver",
  "serde",
  "serde_json",
  "thiserror",

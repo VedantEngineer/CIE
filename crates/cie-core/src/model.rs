@@ -25,7 +25,10 @@ pub enum EntityKind {
     ConfigKey,
     Service,
     DocSection,
+    /// One dependency declaration in one manifest (ADR 0018).
     ExternalDependency,
+    /// A resolved package name, version and source.
+    PackageVersion,
     /// Namespaced extension kind, e.g. "monitoring.Operation".
     Extension(String),
 }
@@ -43,6 +46,7 @@ impl EntityKind {
             Self::Service => "service",
             Self::DocSection => "doc_section",
             Self::ExternalDependency => "external_dependency",
+            Self::PackageVersion => "package_version",
             Self::Extension(name) => name.as_str(),
         }
     }

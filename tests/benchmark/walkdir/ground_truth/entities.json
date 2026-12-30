@@ -361,20 +361,41 @@
                      },
                      {
                          "kind":  "ExternalDependency",
+                         "qualified_name":  "Cargo.toml#dependencies.same-file",
+                         "file":  "Cargo.toml",
+                         "symbol":  null,
+                         "notes":  "The declaration (ADR 0018)."
+                     },
+                     {
+                         "kind":  "ExternalDependency",
+                         "qualified_name":  "Cargo.toml#target.\u0027cfg(windows)\u0027.dependencies.winapi-util",
+                         "file":  "Cargo.toml",
+                         "symbol":  null,
+                         "notes":  "The declaration (ADR 0018)."
+                     },
+                     {
+                         "kind":  "ExternalDependency",
+                         "qualified_name":  "Cargo.toml#dev-dependencies.doc-comment",
+                         "file":  "Cargo.toml",
+                         "symbol":  null,
+                         "notes":  "The declaration (ADR 0018)."
+                     },
+                     {
+                         "kind":  "Package",
                          "qualified_name":  "pkg:cargo/same-file",
                          "file":  "Cargo.toml",
                          "symbol":  null,
                          "notes":  "Declared by [dependencies]."
                      },
                      {
-                         "kind":  "ExternalDependency",
+                         "kind":  "Package",
                          "qualified_name":  "pkg:cargo/winapi-util",
                          "file":  "Cargo.toml",
                          "symbol":  null,
                          "notes":  "Declared by [target.\u0027cfg(windows)\u0027.dependencies]."
                      },
                      {
-                         "kind":  "ExternalDependency",
+                         "kind":  "Package",
                          "qualified_name":  "pkg:cargo/doc-comment",
                          "file":  "Cargo.toml",
                          "symbol":  null,

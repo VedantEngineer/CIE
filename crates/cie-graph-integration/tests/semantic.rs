@@ -242,7 +242,7 @@ fn walkdir_relationships_match_the_labels() {
     // The labels cover every dependency of this package.
     let declared: BTreeSet<Pair> = select(&edges, "DEPENDS_ON", Declared)
         .into_iter()
-        .filter(|(source, _)| source == "walkdir")
+        .filter(|(source, _)| source == "walkdir" || source.starts_with("Cargo.toml#"))
         .collect();
     assert_eq!(declared, labeled("DEPENDS_ON", true));
     println!("DEPENDS_ON (declared): {0}/{0} correct", declared.len());

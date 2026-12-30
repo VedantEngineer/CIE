@@ -175,8 +175,9 @@ fn relationship_labels_follow_the_taxonomy_and_the_source() {
                 extract(&root.join("before")).0.get(&l.target).cloned(),
             )
         } else {
-            let source = if kind == RelationshipKind::DependsOn {
-                (l.source == "walkdir").then(|| package.clone())
+            // The module has the same name as the package.
+            let source = if kind == RelationshipKind::DependsOn && l.source == "walkdir" {
+                Some(package.clone())
             } else {
                 kinds.get(&l.source).cloned()
             };

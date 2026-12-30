@@ -43,17 +43,18 @@ impl Project {
             |path: &str, bytes: &[u8]| derive_artifact_id(&project, path, &content_hash(bytes));
         let text = |bytes: &[u8]| String::from_utf8_lossy(bytes).into_owned();
 
+        let manifest = |(path, bytes): &(String, Vec<u8>)| ManifestFile {
+            id: id(path, bytes),
+            path: path.clone(),
+            text: text(bytes),
+        };
         let manifests: Vec<ManifestFile> = files
             .iter()
             .filter(|(path, _)| path == "Cargo.toml" || path.ends_with("/Cargo.toml"))
-            .map(|(path, bytes)| ManifestFile {
-                id: id(path, bytes),
-                path: path.clone(),
-                text: text(bytes),
-            })
+            .map(manifest)
             .collect();
         let lock = files.iter().find(|(path, _)| path == "Cargo.lock");
-        let lock = lock.map(|(_, bytes)| text(bytes));
+        let lock = lock.map(manifest);
         let mut ctx = ExtractionContext::new(scope.clone(), revision.clone(), "root");
         for package in cargo_packages(&manifests) {
             if package.directory.is_empty() {
@@ -63,7 +64,7 @@ impl Project {
             }
         }
 
-        let manifest = extract_manifests(&manifests, lock.as_deref(), &ctx);
+        let manifest = extract_manifests(&manifests, lock.as_ref(), &ctx);
         let mut problems = manifest.errors;
         let mut batch = manifest.batch;
         let mut sources = Vec::new();

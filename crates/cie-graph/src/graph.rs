@@ -228,6 +228,7 @@ fn parse_entity_kind(value: &str) -> EntityKind {
         "service" => EntityKind::Service,
         "doc_section" => EntityKind::DocSection,
         "external_dependency" => EntityKind::ExternalDependency,
+        "package_version" => EntityKind::PackageVersion,
         other => EntityKind::Extension(other.to_owned()),
     }
 }

@@ -34,6 +34,7 @@ const CORE_CONTAINER_TARGETS: &[K] = &[
     K::ConfigKey,
     K::DocSection,
     K::Service,
+    K::PackageVersion,
 ];
 
 /// Canonical allowlist from RFC 0001 §4. Returns `(allowed_sources, allowed_targets)`.
@@ -84,8 +85,20 @@ pub fn allowed_endpoints(
             &[K::Module, K::Package, K::ExternalDependency],
         )),
         R::DependsOn => Some((
-            &[K::Repository, K::Package, K::Module, K::Service],
-            &[K::Package, K::ExternalDependency, K::Service, K::Module],
+            &[
+                K::Repository,
+                K::Package,
+                K::Module,
+                K::Service,
+                K::ExternalDependency,
+            ],
+            &[
+                K::Package,
+                K::ExternalDependency,
+                K::PackageVersion,
+                K::Service,
+                K::Module,
+            ],
         )),
         R::Tests => Some((
             &[K::Test, K::Function],
@@ -123,6 +136,14 @@ pub fn is_endpoint_allowed(
 ) -> bool {
     if matches!(source, K::Extension(_)) {
         return false;
+    }
+    // ADR 0018: only a package has versions, and a declaration leads to a package.
+    match (kind, source, target) {
+        (RelationshipKind::Contains, source, K::PackageVersion) => return *source == K::Package,
+        (RelationshipKind::DependsOn, K::ExternalDependency, target) => {
+            return matches!(target, K::Package | K::PackageVersion);
+        }
+        _ => {}
     }
     match kind {
         RelationshipKind::Supersedes => source == target && core_kind(source).is_some(),
@@ -473,6 +494,7 @@ mod tests {
 
     #[test]
     fn canonical_allowlist_matches_rfc() {
+        use RelationshipKind as R;
         assert!(is_endpoint_allowed(
             &RelationshipKind::Contains,
             &EntityKind::Module,
@@ -488,6 +510,16 @@ mod tests {
             &EntityKind::Module,
             &EntityKind::ExternalDependency
         ));
+        for (kind, source, target, allowed) in [
+            (R::Contains, K::Package, K::PackageVersion, true),
+            (R::Contains, K::Module, K::PackageVersion, false),
+            (R::DependsOn, K::Package, K::ExternalDependency, true),
+            (R::DependsOn, K::ExternalDependency, K::PackageVersion, true),
+            (R::DependsOn, K::ExternalDependency, K::Package, true),
+            (R::DependsOn, K::ExternalDependency, K::Module, false),
+        ] {
+            assert_eq!(is_endpoint_allowed(&kind, &source, &target), allowed);
+        }
         assert!(!is_endpoint_allowed(
             &RelationshipKind::Calls,
             &EntityKind::Type,

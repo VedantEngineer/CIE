@@ -1,5 +1,5 @@
-//! Reads `Cargo.toml` and `Cargo.lock` into `Package` and `ExternalDependency`
-//! entities with `DEPENDS_ON` relationships at `Declared` grade (ADR 0016).
+//! Reads `Cargo.toml` and `Cargo.lock` into packages, their versions and dependency
+//! declarations, connected at `Declared` grade (ADR 0018).
 
 use crate::ExtractionContext;
 use cie_core::ids::{
@@ -8,9 +8,8 @@ use cie_core::ids::{
 use cie_core::{
     ArtifactId, Attributes, Entity, EntityKey, EntityKind, Evidence, EvidenceGrade, EvidenceMethod,
     EvidenceRef, ExtractionBatch, ProducerRef, Relationship, RelationshipKind, RevisionRange,
-    SymbolId,
 };
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use toml::{Table, Value};
 
 pub const CARGO_MANIFEST_PRODUCER: &str = "cie-cargo-manifest";
@@ -20,7 +19,7 @@ const MAX_MANIFEST_BYTES: usize = 4 * 1024 * 1024;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ManifestFile {
     pub id: ArtifactId,
-    /// Project-relative, `/`-separated, ending in `Cargo.toml`.
+    /// Project-relative, `/`-separated.
     pub path: String,
     pub text: String,
 }
@@ -132,48 +131,123 @@ fn dependencies(manifest: &Table) -> Vec<Dependency<'_>> {
     out
 }
 
-/// Resolved versions by package name, and per package its dependency versions.
+/// One `[[package]]` of a lockfile.
+struct Locked {
+    name: String,
+    version: String,
+    /// `None` for a package on disk.
+    source: Option<String>,
+    /// `name`, `name version` or `name version (source)`, as short as is unique.
+    dependencies: Vec<String>,
+}
+
+impl Locked {
+    /// Package URL with version and, unless it is crates.io, the source.
+    fn purl(&self) -> String {
+        let version = percent_encode(&self.version, "");
+        let base = format!("pkg:cargo/{}@{version}", self.name);
+        let Some(source) = &self.source else {
+            return format!("{base}?source=path");
+        };
+        let (kind, url) = source.split_once('+').unwrap_or(("registry", source));
+        let (url, commit) = match url.split_once('#') {
+            Some((url, commit)) => (url, format!("@{commit}")),
+            None => (url, String::new()),
+        };
+        let url = without_credentials(url.split('?').next().unwrap_or(url));
+        if CRATES_IO.contains(&url.trim_end_matches('/')) {
+            return base;
+        }
+        let (qualifier, value) = match kind {
+            "git" => ("vcs_url", format!("git+{url}{commit}")),
+            _ => ("repository_url", url),
+        };
+        format!("{base}?{qualifier}={}", percent_encode(&value, ":/"))
+    }
+}
+
+const CRATES_IO: [&str; 2] = [
+    "https://github.com/rust-lang/crates.io-index",
+    "https://index.crates.io",
+];
+
+fn percent_encode(text: &str, keep: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for byte in text.bytes() {
+        let c = char::from(byte);
+        if c.is_ascii_alphanumeric() || "-._~".contains(c) || (c.is_ascii() && keep.contains(c)) {
+            out.push(c);
+        } else {
+            out.push_str(&format!("%{byte:02X}"));
+        }
+    }
+    out
+}
+
+/// A URL may hold a user name and a password, which must not be stored.
+fn without_credentials(url: &str) -> String {
+    let Some((scheme, rest)) = url.split_once("://") else {
+        return url.to_owned();
+    };
+    let (authority, path) = rest.split_at(rest.find('/').unwrap_or(rest.len()));
+    let host = authority.rsplit('@').next().unwrap_or(authority);
+    format!("{scheme}://{host}{path}")
+}
+
 #[derive(Default)]
 struct Lock {
-    versions: BTreeMap<String, BTreeSet<String>>,
-    edges: BTreeMap<String, BTreeMap<String, String>>,
+    packages: Vec<Locked>,
 }
 
 impl Lock {
     fn parse(lock: &Table) -> Self {
-        let mut out = Self::default();
         let packages = lock.get("package").and_then(Value::as_array);
-        for package in packages.into_iter().flatten() {
-            let field = |key| package.get(key).and_then(Value::as_str);
-            let (Some(name), Some(version)) = (field("name"), field("version")) else {
-                continue;
-            };
-            out.versions
-                .entry(name.to_owned())
-                .or_default()
-                .insert(version.to_owned());
-            // `name version` is written only when several versions are locked.
-            let edges = package.get("dependencies").and_then(Value::as_array);
-            for edge in edges.into_iter().flatten().filter_map(Value::as_str) {
-                let mut words = edge.split(' ');
-                if let (Some(dep), Some(version)) = (words.next(), words.next()) {
-                    out.edges
-                        .entry(name.to_owned())
-                        .or_default()
-                        .insert(dep.to_owned(), version.to_owned());
-                }
-            }
+        let read = |package: &Value| {
+            let field = |key| package.get(key).and_then(Value::as_str).map(str::to_owned);
+            let dependencies = package.get("dependencies").and_then(Value::as_array);
+            Some(Locked {
+                name: field("name")?,
+                version: field("version")?,
+                source: field("source"),
+                dependencies: dependencies
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|d| d.as_str().map(str::to_owned))
+                    .collect(),
+            })
+        };
+        Self {
+            packages: packages.into_iter().flatten().filter_map(read).collect(),
         }
-        out
     }
 
-    /// The locked version, or `None` when it is absent or not unique.
-    fn version(&self, from: &str, to: &str) -> Option<&str> {
-        if let Some(version) = self.edges.get(from).and_then(|e| e.get(to)) {
-            return Some(version);
+    /// The package that `from`, a package of the project, uses for `to`. `None`
+    /// unless the lockfile leaves exactly one possibility.
+    fn resolve(&self, from: &str, to: &str, requirement: Option<&str>) -> Option<&Locked> {
+        fn only<T>(mut found: impl Iterator<Item = T>) -> Option<T> {
+            let first = found.next()?;
+            found.next().is_none().then_some(first)
         }
-        let versions = self.versions.get(to)?;
-        (versions.len() == 1).then(|| versions.first().map(String::as_str))?
+        let is_owner = |p: &&Locked| p.name == from && p.source.is_none();
+        let owner = only(self.packages.iter().filter(is_owner))?;
+        let requirement = requirement.and_then(|r| semver::VersionReq::parse(r).ok());
+        let used = |package: &&Locked| {
+            owner.dependencies.iter().any(|dependency| {
+                let mut words = dependency.splitn(3, ' ');
+                let source = |s: &str| s.trim_matches(['(', ')']).to_owned();
+                words.next() == Some(&package.name)
+                    && words.next().is_none_or(|v| v == package.version)
+                    && (words.next()).is_none_or(|s| Some(source(s)) == package.source)
+            })
+        };
+        let fits = |package: &&Locked| {
+            let Some(requirement) = &requirement else {
+                return true;
+            };
+            semver::Version::parse(&package.version).is_ok_and(|v| requirement.matches(&v))
+        };
+        let named = self.packages.iter().filter(|p| p.name == to);
+        only(named.filter(used).filter(fits))
     }
 }
 
@@ -253,12 +327,12 @@ impl Output<'_> {
 
 /// Extracts packages and their direct dependencies.
 ///
-/// An external crate is identified by its package URL without a version, so an
-/// upgrade does not create a new entity. The locked version is recorded in the
-/// entity's `symbol` (a full package URL) and on the relationship.
+/// An external dependency becomes a declaration that leads to the locked version, or
+/// to the logical package when `lockfile` does not settle the version. The lockfile
+/// covers only the packages listed in it.
 pub fn extract_manifests(
     manifests: &[ManifestFile],
-    lockfile: Option<&str>,
+    lockfile: Option<&ManifestFile>,
     ctx: &ExtractionContext,
 ) -> ManifestOutput {
     let mut errors = Vec::new();
@@ -270,7 +344,7 @@ pub fn extract_manifests(
         }
     }
     parsed.sort_by(|a, b| a.0.path.cmp(&b.0.path));
-    let lock = match lockfile.map(|text| parse("Cargo.lock", text)) {
+    let lock = match lockfile.map(|file| parse(&file.path, &file.text)) {
         Some(Ok(table)) => Lock::parse(&table),
         Some(Err(error)) => {
             errors.push(error);
@@ -339,33 +413,63 @@ pub fn extract_manifests(
             let member = text(spec, "path")
                 .and_then(|path| join(base, &path))
                 .and_then(|dir| packages.get(&dir));
-            let version = lock.version(&package.name, &name);
+            let requirement = spec.as_str().map(str::to_owned);
+            let requirement = requirement.or_else(|| text(spec, "version"));
+            let locked = lock.resolve(&package.name, &name, requirement.as_deref());
+            let locator = format!("{}.{}", dependency.section, dependency.alias);
 
             let target = if let Some(member) = member {
                 out.entity(EntityKind::Package, &member.name, &member.name)
                     .key
                     .clone()
             } else {
+                let declared = format!("{}#{locator}", file.path);
+                let declaration = out
+                    .entity(EntityKind::ExternalDependency, &declared, dependency.alias)
+                    .key
+                    .clone();
                 let purl = format!("pkg:cargo/{name}");
-                let entity = out.entity(EntityKind::ExternalDependency, &purl, &name);
-                entity.symbol = version.map(|v| SymbolId(format!("{purl}@{v}")));
-                entity.key.clone()
+                let logical = out.entity(EntityKind::Package, &purl, &name).key.clone();
+                let resolved = match (locked, lockfile) {
+                    (Some(locked), Some(lockfile)) => {
+                        let version = out
+                            .entity(EntityKind::PackageVersion, &locked.purl(), &name)
+                            .key
+                            .clone();
+                        let evidence = (&lockfile.id, format!("package.{name}@{}", locked.version));
+                        out.relationship(
+                            RelationshipKind::Contains,
+                            logical,
+                            version.clone(),
+                            Attributes::new(),
+                            evidence.0,
+                            evidence.1.clone(),
+                        );
+                        (version, evidence)
+                    }
+                    _ => (logical, (&file.id, locator.clone())),
+                };
+                out.relationship(
+                    RelationshipKind::DependsOn,
+                    declaration.clone(),
+                    resolved.0,
+                    Attributes::from([("ecosystem".to_owned(), "cargo".into())]),
+                    resolved.1.0,
+                    resolved.1.1,
+                );
+                declaration
             };
 
             let mut attrs = Attributes::from([
                 ("ecosystem".to_owned(), "cargo".into()),
                 ("section".to_owned(), dependency.section.as_str().into()),
             ]);
-            // One package may be listed in several tables; keep each apart.
+            // A project package may be listed in several tables; keep each apart.
             if dependency.section != "dependencies" {
                 attrs.insert("qualifier".into(), dependency.section.as_str().into());
             }
-            let requirement = spec.as_str().map(str::to_owned);
-            if let Some(requirement) = requirement.or_else(|| text(spec, "version")) {
+            if let Some(requirement) = requirement {
                 attrs.insert("requirement".into(), requirement.into());
-            }
-            if let Some(version) = version {
-                attrs.insert("version".into(), version.into());
             }
             let optional = |v: &Value| v.get("optional").and_then(Value::as_bool);
             if optional(dependency.spec).or(optional(spec)) == Some(true) {
@@ -377,13 +481,16 @@ pub fn extract_manifests(
                 target,
                 attrs,
                 &file.id,
-                format!("{}.{}", dependency.section, dependency.alias),
+                locator,
             );
         }
     }
     out.batch.entities.sort_by(|a, b| a.key.cmp(&b.key));
     out.batch.relationships.sort_by(|a, b| a.id.cmp(&b.id));
     out.batch.evidence.sort_by(|a, b| a.id.cmp(&b.id));
+    // Two declarations of one version state the same facts about it.
+    out.batch.relationships.dedup();
+    out.batch.evidence.dedup();
     ManifestOutput {
         batch: out.batch,
         errors,
@@ -414,29 +521,15 @@ mod tests {
         )
     }
 
-    /// `(source, target, section, version)`
-    fn edges(out: &ManifestOutput) -> Vec<(String, String, String, String)> {
+    /// `KIND source -> target`, sorted.
+    fn edges(out: &ManifestOutput) -> Vec<String> {
         let name = |key: &EntityKey| {
             let entity = out.batch.entities.iter().find(|e| &e.key == key);
             entity.expect("endpoint").qualified_name.clone()
         };
-        let mut edges: Vec<_> = out
-            .batch
-            .relationships
-            .iter()
-            .map(|r| {
-                let attr = |key| {
-                    let value = r.attrs.get(key).and_then(|v| v.as_str());
-                    value.unwrap_or_default().to_owned()
-                };
-                (
-                    name(&r.source),
-                    name(&r.target),
-                    attr("section"),
-                    attr("version"),
-                )
-            })
-            .collect();
+        let edge =
+            |r: &Relationship| format!("{} {} -> {}", r.kind, name(&r.source), name(&r.target));
+        let mut edges: Vec<_> = out.batch.relationships.iter().map(edge).collect();
         edges.sort();
         edges
     }
@@ -460,31 +553,36 @@ mod tests {
             ),
             file("broken/Cargo.toml", "[package\n"),
         ];
-        let lock = "[[package]]\nname='a'\nversion='1.0.1'\n[[package]]\nname='a'\nversion='0.9.0'\n\
-                    [[package]]\nname='shared'\nversion='4.2.0'\n\
-                    [[package]]\nname='root'\nversion='0.0.0'\ndependencies=['a 1.0.1','shared']\n";
-        let out = extract_manifests(&manifests, Some(lock), &ctx());
-        let e = |a: &str, b: &str, c: &str, d: &str| (a.into(), b.into(), c.into(), d.into());
+        let lock = file(
+            "Cargo.lock",
+            "[[package]]\nname='a'\nversion='1.0.1'\nsource='registry+https://github.com/rust-lang/crates.io-index'\n\
+             [[package]]\nname='a'\nversion='0.9.0'\nsource='registry+https://github.com/rust-lang/crates.io-index'\n\
+             [[package]]\nname='shared'\nversion='4.2.0'\nsource='sparse+https://index.crates.io/'\n\
+             [[package]]\nname='m-er'\nversion='0.0.0'\ndependencies=['shared']\n\
+             [[package]]\nname='root'\nversion='0.0.0'\ndependencies=['a 1.0.1']\n",
+        );
+        let out = extract_manifests(&manifests, Some(&lock), &ctx());
         assert_eq!(
             edges(&out),
             [
-                e("m-er", "n", "dependencies", ""),
-                e("m-er", "pkg:cargo/shared", "dependencies", "4.2.0"),
-                e("m-er", "root", "dependencies", "0.0.0"),
-                e("root", "pkg:cargo/a", "dependencies", "1.0.1"),
-                e("root", "pkg:cargo/a", "dev-dependencies", "1.0.1"),
-                e("root", "pkg:cargo/real-b", "dependencies", ""),
-                e(
-                    "root",
-                    "pkg:cargo/w",
-                    "target.'cfg(windows)'.dependencies",
-                    ""
-                ),
+                "CONTAINS pkg:cargo/a -> pkg:cargo/a@1.0.1",
+                "CONTAINS pkg:cargo/shared -> pkg:cargo/shared@4.2.0",
+                "DEPENDS_ON Cargo.toml#dependencies.a -> pkg:cargo/a@1.0.1",
+                // Not in the lockfile, so only the package is known.
+                "DEPENDS_ON Cargo.toml#dependencies.renamed -> pkg:cargo/real-b",
+                "DEPENDS_ON Cargo.toml#dev-dependencies.a -> pkg:cargo/a@1.0.1",
+                "DEPENDS_ON Cargo.toml#target.'cfg(windows)'.dependencies.w -> pkg:cargo/w",
+                "DEPENDS_ON crates/m/Cargo.toml#dependencies.shared -> pkg:cargo/shared@4.2.0",
+                "DEPENDS_ON m-er -> crates/m/Cargo.toml#dependencies.shared",
+                "DEPENDS_ON m-er -> n",
+                "DEPENDS_ON m-er -> root",
+                "DEPENDS_ON root -> Cargo.toml#dependencies.a",
+                "DEPENDS_ON root -> Cargo.toml#dependencies.renamed",
+                "DEPENDS_ON root -> Cargo.toml#dev-dependencies.a",
+                "DEPENDS_ON root -> Cargo.toml#target.'cfg(windows)'.dependencies.w",
             ]
         );
         assert_eq!(out.errors.len(), 2, "{:?}", out.errors);
-        let ids: BTreeSet<_> = out.batch.relationships.iter().map(|r| &r.id).collect();
-        assert_eq!(ids.len(), 7, "the same package in two tables stays apart");
         assert!(
             out.batch
                 .evidence
@@ -505,22 +603,78 @@ mod tests {
         );
     }
 
+    /// The `DEPENDS_ON` targets of the declarations of a package `r`.
+    fn resolved(dependencies: &str, lock: &str) -> Vec<String> {
+        let manifest = format!("[package]\nname='r'\n[dependencies]\n{dependencies}");
+        let lock = file("Cargo.lock", lock);
+        let out = extract_manifests(&[file("Cargo.toml", &manifest)], Some(&lock), &ctx());
+        assert!(out.errors.is_empty(), "{:?}", out.errors);
+        let from = "DEPENDS_ON Cargo.toml#dependencies.";
+        let edges = edges(&out).into_iter();
+        edges
+            .filter_map(|e| Some(e.strip_prefix(from)?.to_owned()))
+            .collect()
+    }
+
+    fn locked(name: &str, version: &str, source: &str) -> String {
+        format!("[[package]]\nname='{name}'\nversion='{version}'\nsource='{source}'\n")
+    }
+
+    const REGISTRY: &str = "registry+https://github.com/rust-lang/crates.io-index";
+
     #[test]
-    fn an_upgrade_keeps_the_entity() {
-        let manifest = [file(
-            "Cargo.toml",
-            "[package]\nname='r'\n[dependencies]\na='1'\n",
-        )];
+    fn an_upgrade_changes_only_the_version() {
         let at = |version: &str| {
-            let lock = format!("[[package]]\nname='a'\nversion='{version}'\n");
-            let out = extract_manifests(&manifest, Some(&lock), &ctx());
-            let entity = out.batch.entities.into_iter().find(|e| e.name == "a");
-            entity.expect("dependency")
+            let owner = "[[package]]\nname='r'\nversion='0.0.0'\ndependencies=['a']\n";
+            let lock = file("Cargo.lock", &(locked("a", version, REGISTRY) + owner));
+            let manifest = "[package]\nname='r'\n[dependencies]\na='1'\n";
+            let out = extract_manifests(&[file("Cargo.toml", manifest)], Some(&lock), &ctx());
+            let names = out.batch.entities.into_iter().map(|e| e.qualified_name);
+            names.collect::<Vec<_>>()
         };
         let (old, new) = (at("1.0.0"), at("1.1.0"));
-        assert_eq!(old.key, new.key);
-        assert_ne!(old.symbol, new.symbol);
-        assert_eq!(new.symbol, Some(SymbolId("pkg:cargo/a@1.1.0".into())));
+        let gone: Vec<_> = old.iter().filter(|name| !new.contains(name)).collect();
+        assert_eq!(gone, ["pkg:cargo/a@1.0.0"]);
+        assert_eq!(old.len(), new.len());
+        assert!(new.contains(&"pkg:cargo/a@1.1.0".to_owned()));
+    }
+
+    #[test]
+    fn aliases_of_one_package_resolve_to_their_own_version() {
+        let lock = locked("foo", "1.4.0", REGISTRY)
+            + &locked("foo", "2.0.1", REGISTRY)
+            + "[[package]]\nname='r'\nversion='0.0.0'\ndependencies=['foo 1.4.0','foo 2.0.1']\n";
+        let aliases = "old={package='foo',version='1'}\nnew={package='foo',version='2'}\n";
+        assert_eq!(
+            resolved(aliases, &lock),
+            ["new -> pkg:cargo/foo@2.0.1", "old -> pkg:cargo/foo@1.4.0"]
+        );
+        // Either version fits, or none does: the version is not guessed.
+        let unclear = "any={package='foo',version='*'}\nnone={package='foo',version='3'}\n";
+        assert_eq!(
+            resolved(unclear, &lock),
+            ["any -> pkg:cargo/foo", "none -> pkg:cargo/foo"]
+        );
+        // The lockfile does not know this package, so it says nothing about it.
+        let other = locked("foo", "1.4.0", REGISTRY);
+        assert_eq!(resolved("foo='1'\n", &other), ["foo -> pkg:cargo/foo"]);
+    }
+
+    #[test]
+    fn the_source_is_part_of_a_version_and_holds_no_credentials() {
+        let target = |source: &str| {
+            let owner = "[[package]]\nname='r'\nversion='0.0.0'\ndependencies=['a']\n";
+            resolved("a='1'\n", &(locked("a", "1.0.0+x", source) + owner)).remove(0)
+        };
+        assert_eq!(target(REGISTRY), "a -> pkg:cargo/a@1.0.0%2Bx");
+        assert_eq!(
+            target("git+https://user:secret@example.com/a.git?branch=b#abc"),
+            "a -> pkg:cargo/a@1.0.0%2Bx?vcs_url=git%2Bhttps://example.com/a.git%40abc"
+        );
+        assert_eq!(
+            target("sparse+https://example.com/index/"),
+            "a -> pkg:cargo/a@1.0.0%2Bx?repository_url=https://example.com/index/"
+        );
     }
 
     #[test]
