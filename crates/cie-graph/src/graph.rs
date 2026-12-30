@@ -104,6 +104,21 @@ fn column<'a, T, V>(rows: &'a [T], value: impl Fn(&'a T) -> V) -> Vec<V> {
     rows.iter().map(value).collect()
 }
 
+/// Gathers statistics for a table that never had any. Without them PostgreSQL checks
+/// each foreign key by reading the whole project instead of one row, so the time to
+/// store a project grows with the square of its size.
+async fn analyze_if_new(tx: &mut PgConnection, table: &str, analyze: &'static str) -> Result<()> {
+    let known: bool =
+        sqlx::query_scalar("SELECT reltuples > 0 FROM pg_class WHERE oid = $1::text::regclass")
+            .bind(table)
+            .fetch_one(&mut *tx)
+            .await?;
+    if !known {
+        sqlx::query(analyze).execute(tx).await?;
+    }
+    Ok(())
+}
+
 fn to_json(value: &impl serde::Serialize) -> Result<JsonValue> {
     serde_json::to_value(value).map_err(|err| GraphError::Storage(err.to_string()))
 }
@@ -318,6 +333,9 @@ impl GraphStore for PostgresGraphStore {
             .rows_affected();
         }
 
+        analyze_if_new(&mut tx, "evidence", "ANALYZE evidence").await?;
+        analyze_if_new(&mut tx, "artifact", "ANALYZE artifact").await?;
+
         for rows in validated.entities.chunks(ROWS_PER_STATEMENT) {
             let keys = column(rows, |e| e.key.as_str());
             stats.new_entities += sqlx::query(
@@ -401,11 +419,9 @@ impl GraphStore for PostgresGraphStore {
                 .await?;
             }
         }
+        analyze_if_new(&mut tx, "entity", "ANALYZE entity").await?;
 
         for rows in validated.relationships.chunks(ROWS_PER_STATEMENT) {
-            let ids = column(rows, |r| r.id.as_str());
-            let valid_from = column(rows, |r| r.valid.start as i64);
-            let valid_to = column(rows, |r| r.valid.end.map(|v| v as i64));
             stats.new_relationships += sqlx::query(
                 "INSERT INTO relationship \
                  (tenant_id, project_id, relationship_id, kind, source_entity_key, \
@@ -416,16 +432,18 @@ impl GraphStore for PostgresGraphStore {
             )
             .bind(tenant)
             .bind(project)
-            .bind(&ids)
+            .bind(column(rows, |r| r.id.as_str()))
             .bind(column(rows, |r| r.kind.as_str()))
             .bind(column(rows, |r| r.source.as_str()))
             .bind(column(rows, |r| r.target.as_str()))
-            .bind(&valid_from)
-            .bind(&valid_to)
+            .bind(column(rows, |r| r.valid.start as i64))
+            .bind(column(rows, |r| r.valid.end.map(|v| v as i64)))
             .execute(&mut *tx)
             .await?
             .rows_affected();
-
+        }
+        analyze_if_new(&mut tx, "relationship", "ANALYZE relationship").await?;
+        for rows in validated.relationships.chunks(ROWS_PER_STATEMENT) {
             let attrs = rows
                 .iter()
                 .map(|r| to_json(&r.attrs))
@@ -439,9 +457,9 @@ impl GraphStore for PostgresGraphStore {
             .bind(tenant)
             .bind(project)
             .bind(rev)
-            .bind(&ids)
-            .bind(&valid_from)
-            .bind(&valid_to)
+            .bind(column(rows, |r| r.id.as_str()))
+            .bind(column(rows, |r| r.valid.start as i64))
+            .bind(column(rows, |r| r.valid.end.map(|v| v as i64)))
             .bind(attrs)
             .execute(&mut *tx)
             .await?
