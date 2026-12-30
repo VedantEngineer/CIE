@@ -10,8 +10,9 @@ use cie_core::ids::{canonical_evidence_ref, derive_evidence_id, derive_relations
 use cie_core::syntax::{CallForm, CallSite, SyntaxFacts};
 use cie_core::{
     ArtifactId, Attributes, Entity, EntityKey, EntityKind, Evidence, EvidenceGrade, EvidenceId,
-    EvidenceMethod, EvidenceRef, ExtractionBatch, ProducerRef, Relationship, RelationshipId,
-    RelationshipKind, RevisionId, RevisionRange, SourceSpan, SymbolId,
+    EvidenceMethod, EvidenceRef, ExtractionBatch, IndexCoverage, PackageCoverage, ProducerRef,
+    Relationship, RelationshipId, RelationshipKind, RevisionId, RevisionRange, SourceSpan,
+    SymbolId,
 };
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -51,7 +52,7 @@ pub struct SemanticStats {
     /// Symbols defined by more than one entity; their uses are not `Verified`.
     pub ambiguous_symbols: usize,
     /// Paths of source files that no index covers, such as those of another
-    /// workspace. They have no `Verified` facts. See `package_coverage`.
+    /// workspace. They have no `Verified` facts. See `index_coverage`.
     pub unindexed_files: Vec<String>,
     pub unresolved_calls: usize,
     pub unresolved_calls_in_unindexed_files: usize,
@@ -72,44 +73,43 @@ pub fn heuristic_producer() -> ProducerRef {
     ProducerRef::new(HEURISTIC_PRODUCER, env!("CARGO_PKG_VERSION"))
 }
 
-/// How much of one package the index covers.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct PackageCoverage {
-    /// Package directory, empty for the project root.
-    pub directory: String,
-    pub files: usize,
-    /// None at all usually means that the package is a separate project.
-    pub indexed_files: usize,
-}
-
 /// Counts source files by the package that contains them, so that a project that was
 /// not indexed is visible. A file belongs to the deepest of `directories` around it,
-/// or to the root.
-pub fn package_coverage(
+/// or to the root. `unreadable` are source files missing from the input because they
+/// could not be parsed at all.
+pub fn index_coverage(
     input: &SemanticInput,
     stats: &SemanticStats,
     directories: &[String],
-) -> Vec<PackageCoverage> {
-    let mut found: BTreeMap<&str, (usize, usize)> = BTreeMap::new();
-    for file in input.files {
+    unreadable: &[String],
+) -> IndexCoverage {
+    let missing = stats.unindexed_files.iter().chain(unreadable);
+    let missing: BTreeSet<&str> = missing.map(String::as_str).collect();
+    let unreadable = unreadable.iter().map(String::as_str);
+    let mut packages: BTreeMap<&str, (u32, u32)> = BTreeMap::new();
+    for path in input.files.iter().map(|f| f.path).chain(unreadable) {
         let around = directories.iter().map(String::as_str).filter(|dir| {
-            let rest = file.path.strip_prefix(dir);
+            let rest = path.strip_prefix(dir);
             rest.is_some_and(|rest| rest.starts_with('/'))
         });
         let directory = around.max_by_key(|dir| dir.len()).unwrap_or_default();
-        let (files, indexed) = found.entry(directory).or_default();
+        let (files, indexed) = packages.entry(directory).or_default();
         *files += 1;
-        let missing = |path: &String| path.as_str().cmp(file.path);
-        *indexed += usize::from(stats.unindexed_files.binary_search_by(missing).is_err());
+        *indexed += u32::from(!missing.contains(path));
     }
-    found
-        .into_iter()
-        .map(|(directory, (files, indexed_files))| PackageCoverage {
-            directory: directory.to_owned(),
-            files,
-            indexed_files,
-        })
-        .collect()
+    let unresolved = stats.unresolved_calls - stats.unresolved_calls_in_unindexed_files;
+    IndexCoverage {
+        packages: packages
+            .into_iter()
+            .map(|(directory, (files, indexed_files))| PackageCoverage {
+                directory: directory.to_owned(),
+                files,
+                indexed_files,
+            })
+            .collect(),
+        unindexed_files: missing.into_iter().map(str::to_owned).collect(),
+        unresolved_calls: u32::try_from(unresolved).unwrap_or(u32::MAX),
+    }
 }
 
 struct Reference<'a> {

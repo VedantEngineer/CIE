@@ -16,11 +16,12 @@ Requirements of the project owner after the Phase 3 review.
 ## Decision
 
 ### Coverage
-- Coverage is stored per revision: files and indexed files for each package, and the path
-  of every source file that no index covered.
+- Coverage is stored per revision: files and indexed files for each package, the path of
+  every source file that no index covered, and the number of calls in covered files that
+  the index did not resolve.
 - A traversal over relationships that come from the semantic index reports the coverage of
   its revision: complete, partial, or unknown if none was stored. It counts as complete
-  only if the coverage is complete. `CONTAINS`, `IMPORTS` and `DEPENDS_ON` do not need the
+  only if every file was covered and every call resolved. `CONTAINS`, `IMPORTS` and `DEPENDS_ON` do not need the
   index, so a traversal over only these is not affected.
 
 ### Lockfiles
@@ -36,7 +37,7 @@ Requirements of the project owner after the Phase 3 review.
 - Reading or adding to a revision of another version fails with an error that says it must
   be indexed again. Nothing is answered from it.
 - `discard_index` removes the stored facts of one stale revision so that it can be indexed
-  again. It refuses a revision that is current. The source snapshot is kept.
+  again. It does nothing to a revision that is current. The source snapshot is kept.
 
 ## Consequences
 - Every revision indexed before this change is stale.

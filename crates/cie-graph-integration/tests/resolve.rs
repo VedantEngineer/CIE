@@ -6,7 +6,7 @@ mod common;
 use cie_core::{EvidenceGrade, ProducerRef};
 use cie_relationships::{ValidationOptions, validate_batch};
 use cie_semantic::scip::{Document, Index, Occurrence};
-use cie_semantic::{SemanticOutput, package_coverage, resolve};
+use cie_semantic::{SemanticOutput, index_coverage, resolve};
 use common::{Project, edges, registrations};
 use std::collections::BTreeMap;
 
@@ -187,14 +187,24 @@ fn coverage_shows_a_package_that_was_not_indexed() {
     let directories = ["".to_owned(), "sub".to_owned()];
     let found = project.with_input(|input| {
         let out = resolve(input, &[index], &indexer());
-        package_coverage(input, &out.stats, &directories)
+        index_coverage(
+            input,
+            &out.stats,
+            &directories,
+            &["sub/src/bad.rs".to_owned()],
+        )
     });
+    assert_eq!(
+        found.unindexed_files,
+        ["sub-two/src/lib.rs", "sub/src/bad.rs", "sub/src/lib.rs"]
+    );
     let found: Vec<_> = found
+        .packages
         .iter()
         .map(|c| (c.directory.as_str(), c.files, c.indexed_files))
         .collect();
     // `sub-two` has no manifest, so it counts for the root.
-    assert_eq!(found, [("", 3, 2), ("sub", 1, 0)]);
+    assert_eq!(found, [("", 3, 2), ("sub", 2, 0)]);
 }
 
 #[test]

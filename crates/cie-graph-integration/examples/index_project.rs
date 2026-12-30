@@ -13,7 +13,7 @@ mod common;
 use cie_core::{EntityKey, EvidenceGrade, EvidenceRef, RelationshipKind};
 use cie_graph::{Direction, GraphStore, PostgresGraphStore, TraversalLimits, TraversalRequest};
 use cie_semantic::process::ProcessLimits;
-use cie_semantic::{RustAnalyzerProvider, SemanticProvider, package_coverage, resolve};
+use cie_semantic::{RustAnalyzerProvider, SemanticProvider, resolve};
 use common::db::{EphemeralPg, ingest, scope};
 use common::{Project, edges, registrations};
 use std::collections::BTreeMap;
@@ -49,6 +49,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let batch = project.combined(&out.batch);
     let store = PostgresGraphStore::with_producers(db.pool.clone(), registrations(provider.id()));
     let rows = store.commit_extraction(&s, &revision, &batch).await?;
+    let coverage = project.coverage(&out.stats);
+    store.commit_coverage(&s, &revision, &coverage).await?;
     step("store");
 
     let lines: usize = project.sources.iter().map(|f| f.2.lines().count()).sum();
@@ -68,8 +70,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         ..out.stats.clone()
     };
     println!("calls_in_source={calls} {stats:?}");
-    let coverage = project.with_input(|i| package_coverage(i, &out.stats, &project.packages));
-    for package in coverage {
+    for package in &coverage.packages {
         let note = match package.indexed_files {
             0 => "NOT INDEXED, only guesses: a separate project?",
             n if n < package.files => "partly indexed",
@@ -136,7 +137,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             started.elapsed()
         );
         if !impact.is_complete() {
-            println!("  INCOMPLETE, there are more: {:?}", impact.limits_hit);
+            println!(
+                "  INCOMPLETE: limits reached {:?}, index coverage {:?}",
+                impact.limits_hit, impact.coverage
+            );
         }
         for node in impact.nodes.iter().skip(1) {
             println!("  {} {}", node.depth, names[&node.key]);

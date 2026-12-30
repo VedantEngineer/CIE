@@ -109,6 +109,42 @@ pub enum TraversalLimit {
     Timeout,
 }
 
+/// How much of the revision the semantic index behind a traversal covered.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum SemanticCoverage {
+    /// Nothing was recorded.
+    #[default]
+    Unknown,
+    /// Something may be missing: relationships of files that were not indexed, or of
+    /// calls that were not resolved. `GraphStore::load_coverage` lists the files.
+    Partial {
+        unindexed_files: usize,
+        unresolved_calls: u32,
+    },
+    Complete,
+    /// The requested relationships do not come from the semantic index.
+    NotNeeded,
+}
+
+/// Relationships that a semantic index finds, or that follow from calls it resolves.
+fn needs_index(request: &TraversalRequest) -> bool {
+    use RelationshipKind as K;
+    let semantic = |kind: &K| {
+        matches!(
+            kind,
+            K::Calls
+                | K::References
+                | K::Defines
+                | K::Implements
+                | K::Extends
+                | K::Overrides
+                | K::Tests
+        )
+    };
+    request.runtime != RuntimeMode::Only
+        && (request.kinds.is_empty() || request.kinds.iter().any(semantic))
+}
+
 /// Check `is_complete` before treating this as everything there is.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 #[must_use]
@@ -122,17 +158,23 @@ pub struct Traversal {
     /// Start entities that do not exist at the revision. An empty result for them
     /// does not mean that nothing is connected.
     pub missing_start: Vec<EntityKey>,
+    pub coverage: SemanticCoverage,
 }
 
 impl Traversal {
-    /// Whether the graph holds more than was returned.
+    /// Whether the stored graph holds more than was returned.
     pub fn truncated(&self) -> bool {
         !self.limits_hit.is_empty()
     }
 
-    /// Whether everything asked for was found and returned.
+    /// Whether nothing is known to be missing: no limit was reached, every start entity
+    /// exists, and the index covered the whole revision.
     pub fn is_complete(&self) -> bool {
-        !self.truncated() && self.missing_start.is_empty()
+        let covered = matches!(
+            self.coverage,
+            SemanticCoverage::Complete | SemanticCoverage::NotNeeded
+        );
+        !self.truncated() && self.missing_start.is_empty() && covered
     }
 }
 
@@ -287,6 +329,20 @@ pub(crate) async fn traverse(
     let mut tx = connection
         .begin_with("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY")
         .await?;
+
+    crate::state::ensure_current(&mut tx, scope, revision).await?;
+    out.coverage = if !needs_index(request) {
+        SemanticCoverage::NotNeeded
+    } else {
+        match crate::state::load_coverage(&mut tx, scope, revision).await? {
+            None => SemanticCoverage::Unknown,
+            Some(found) if found.is_complete() => SemanticCoverage::Complete,
+            Some(found) => SemanticCoverage::Partial {
+                unindexed_files: found.unindexed_files.len(),
+                unresolved_calls: found.unresolved_calls,
+            },
+        }
+    };
 
     let start: Vec<&str> = request.start.iter().map(|k| k.as_str()).collect();
     let present: Vec<String> = sqlx::query_scalar(

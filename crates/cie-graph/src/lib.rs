@@ -3,14 +3,16 @@
 //! Persistence layer. Phase 1: PostgreSQL ingestion store; Phase 2: graph store.
 
 pub mod graph;
+mod state;
 mod traversal;
 
 pub use graph::{
     GraphCommitStats, GraphError, GraphStore, PostgresGraphStore, filter_relationships,
 };
+pub use state::GRAPH_MODEL_VERSION;
 pub use traversal::{
-    Direction, Traversal, TraversalLimit, TraversalLimits, TraversalRequest, TraversedEdge,
-    TraversedNode,
+    Direction, SemanticCoverage, Traversal, TraversalLimit, TraversalLimits, TraversalRequest,
+    TraversedEdge, TraversedNode,
 };
 
 use async_trait::async_trait;

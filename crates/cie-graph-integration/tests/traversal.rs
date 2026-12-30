@@ -7,12 +7,12 @@ use cie_core::ids::{
 };
 use cie_core::{
     Attributes, Entity, EntityKey, EntityKind, Evidence, EvidenceGrade, EvidenceMethod,
-    EvidenceRef, ExtractionBatch, ProducerRef, Relationship, RelationshipKind, RevisionId,
-    RevisionRange, SymbolId, TenantScope,
+    EvidenceRef, ExtractionBatch, IndexCoverage, PackageCoverage, ProducerRef, Relationship,
+    RelationshipKind, RevisionId, RevisionRange, SymbolId, TenantScope,
 };
 use cie_graph::{
-    Direction, GraphStore, PostgresGraphStore, Traversal, TraversalLimit, TraversalLimits,
-    TraversalRequest,
+    Direction, GRAPH_MODEL_VERSION, GraphError, GraphStore, PostgresGraphStore, SemanticCoverage,
+    Traversal, TraversalLimit, TraversalLimits, TraversalRequest,
 };
 use cie_semantic::process::ProcessLimits;
 use cie_semantic::{RustAnalyzerProvider, SemanticProvider};
@@ -148,10 +148,41 @@ async fn traversal_follows_the_rules_and_reports_every_limit() -> TestResult {
     };
     let hit = |t: &Traversal| t.limits_hit.iter().copied().collect::<Vec<_>>();
 
+    // Without known coverage, nothing found is not the same as nothing there.
+    let everything = from("a", limits(9, 9, 99));
+    let found = store.traverse(&s, &revision, &everything).await?;
+    assert_eq!(found.coverage, SemanticCoverage::Unknown);
+    assert!(!found.is_complete() && !found.truncated());
+    let mut contained = everything.clone();
+    contained.kinds = vec![RelationshipKind::Contains];
+    let found = store.traverse(&s, &revision, &contained).await?;
+    assert!(found.is_complete(), "CONTAINS does not need the index");
+    assert_eq!(store.load_coverage(&s, &revision).await?, None);
+
+    let partial = IndexCoverage {
+        packages: vec![PackageCoverage {
+            directory: "sub".into(),
+            files: 2,
+            indexed_files: 1,
+        }],
+        unindexed_files: vec!["sub/a.rs".into()],
+        unresolved_calls: 3,
+    };
+    store.commit_coverage(&s, &revision, &partial).await?;
+    assert_eq!(store.load_coverage(&s, &revision).await?, Some(partial));
+    let found = store.traverse(&s, &revision, &everything).await?;
+    let expected = SemanticCoverage::Partial {
+        unindexed_files: 1,
+        unresolved_calls: 3,
+    };
+    assert_eq!(found.coverage, expected);
+    assert!(!found.is_complete());
+    let complete = IndexCoverage::default();
+    store.commit_coverage(&s, &revision, &complete).await?;
+    assert_eq!(store.load_coverage(&s, &revision).await?, Some(complete));
+
     // A guess is returned only on request.
-    let found = store
-        .traverse(&s, &revision, &from("a", limits(9, 9, 99)))
-        .await?;
+    let found = store.traverse(&s, &revision, &everything).await?;
     assert_eq!(nodes(&s, &all, &found), ["a@0", "b@1", "c@2", "d@3", "e@4"]);
     assert!(found.is_complete());
 
@@ -240,6 +271,65 @@ async fn traversal_follows_the_rules_and_reports_every_limit() -> TestResult {
     store.commit_extraction(&s, &later, &batch).await?;
     let found = store.traverse(&s, &later, &request).await?;
     assert_eq!(nodes(&s, &all, &found), ["a@0", "b@1"]);
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_stale_index_answers_nothing_until_it_is_indexed_again() -> TestResult {
+    let db = EphemeralPg::start().await?;
+    let s = scope("stale");
+    let revision = revision_of(&db, &s, "fn a() {}").await?;
+    let store = PostgresGraphStore::with_producers(db.pool.clone(), registrations(indexer()));
+    let old = calls(
+        &s,
+        &revision,
+        &[("a", "gone", Verified), ("a", "b", Verified)],
+    );
+    store.commit_extraction(&s, &revision, &old).await?;
+    let coverage = IndexCoverage::default();
+    store.commit_coverage(&s, &revision, &coverage).await?;
+    let other = revision_of(&db, &s, "fn a() { }").await?;
+    store
+        .commit_extraction(&s, &other, &calls(&s, &other, &[("a", "gone", Verified)]))
+        .await?;
+    assert!(!store.discard_index(&s, &revision).await?, "not stale");
+    assert_eq!(store.load_entities(&s, &revision).await?.len(), 3);
+
+    // As left by the migration, and as an index of some other version.
+    for model in [None, Some(GRAPH_MODEL_VERSION + 1)] {
+        let mark = "UPDATE revision SET graph_model = $1 WHERE revision_id = $2";
+        let mark = sqlx::query(mark).bind(model).bind(revision.as_str());
+        mark.execute(&db.pool).await?;
+        let request = TraversalRequest::default();
+        let errors = [
+            store.load_entities(&s, &revision).await.err(),
+            store.load_relationships(&s, &revision).await.err(),
+            store.load_evidence(&s, &revision).await.err(),
+            store.load_coverage(&s, &revision).await.err(),
+            store.traverse(&s, &revision, &request).await.err(),
+            store.commit_extraction(&s, &revision, &old).await.err(),
+            store.commit_coverage(&s, &revision, &coverage).await.err(),
+        ];
+        for error in errors {
+            assert!(
+                matches!(error, Some(GraphError::StaleIndex(_))),
+                "{error:?}"
+            );
+        }
+    }
+
+    assert!(store.discard_index(&s, &revision).await?);
+    assert!(store.load_entities(&s, &revision).await?.is_empty());
+    assert!(store.load_evidence(&s, &revision).await?.is_empty());
+    assert_eq!(store.load_coverage(&s, &revision).await?, None);
+    let new = calls(&s, &revision, &[("a", "b", Verified)]);
+    store.commit_extraction(&s, &revision, &new).await?;
+    assert_eq!(store.load_entities(&s, &revision).await?.len(), 2);
+    let loaded = store.load_relationships(&s, &revision).await?;
+    assert_eq!(loaded, new.relationships);
+    // The other revision is untouched.
+    assert_eq!(store.load_relationships(&s, &other).await?.len(), 1);
+    assert_eq!(store.load_entities(&s, &other).await?.len(), 2);
     Ok(())
 }
 

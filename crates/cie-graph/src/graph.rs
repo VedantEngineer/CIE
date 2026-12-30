@@ -1,13 +1,14 @@
 //! Phase 2 graph persistence: entity, entity_version, relationship,
 //! relationship_version and evidence. Every operation takes `TenantScope`.
 
+use crate::state::{self, GRAPH_MODEL_VERSION};
 use crate::traversal::{Traversal, TraversalRequest};
 use async_trait::async_trait;
 use cie_core::ids::canonical_evidence_ref;
 use cie_core::{
     ArtifactId, CieError, Entity, EntityKey, EntityKind, Evidence, EvidenceGrade, EvidenceId,
-    EvidenceMethod, EvidenceRef, ExtractionBatch, Relationship, RelationshipId, RelationshipKind,
-    RevisionId, RevisionRange, RuntimeMode, SourceSpan, SymbolId, TenantScope,
+    EvidenceMethod, EvidenceRef, ExtractionBatch, IndexCoverage, Relationship, RelationshipId,
+    RelationshipKind, RevisionId, RevisionRange, RuntimeMode, SourceSpan, SymbolId, TenantScope,
 };
 use cie_entities::normalize_batch;
 use cie_evidence::ProducerRegistration;
@@ -22,6 +23,9 @@ pub enum GraphError {
     Storage(String),
     #[error(transparent)]
     Core(#[from] CieError),
+    /// Discard the index and index the revision again.
+    #[error("revision {0} was indexed with another graph model and must be indexed again")]
+    StaleIndex(RevisionId),
 }
 
 impl From<sqlx::Error> for GraphError {
@@ -91,6 +95,25 @@ pub trait GraphStore: Send + Sync {
         revision: &RevisionId,
         request: &TraversalRequest,
     ) -> Result<Traversal>;
+
+    /// Records what the semantic index of `revision` covers, replacing earlier values.
+    async fn commit_coverage(
+        &self,
+        scope: &TenantScope,
+        revision: &RevisionId,
+        coverage: &IndexCoverage,
+    ) -> Result<()>;
+
+    /// `None` when no coverage was recorded.
+    async fn load_coverage(
+        &self,
+        scope: &TenantScope,
+        revision: &RevisionId,
+    ) -> Result<Option<IndexCoverage>>;
+
+    /// Removes the facts of a stale revision, so that it can be indexed again. Keeps
+    /// its source snapshot. Returns `false` and changes nothing when it is not stale.
+    async fn discard_index(&self, scope: &TenantScope, revision: &RevisionId) -> Result<bool>;
 }
 
 /// A commit this large changes the data enough to need new planner statistics.
@@ -100,7 +123,7 @@ const ANALYZE_AFTER_ROWS: u64 = 1_000;
 const ROWS_PER_STATEMENT: usize = 5_000;
 
 /// One column of `rows`, to be sent as an array.
-fn column<'a, T, V>(rows: &'a [T], value: impl Fn(&'a T) -> V) -> Vec<V> {
+pub(crate) fn column<'a, T, V>(rows: &'a [T], value: impl Fn(&'a T) -> V) -> Vec<V> {
     rows.iter().map(value).collect()
 }
 
@@ -142,6 +165,11 @@ impl PostgresGraphStore {
 
     pub fn pool(&self) -> &PgPool {
         &self.pool
+    }
+
+    async fn ensure_current(&self, scope: &TenantScope, revision: &RevisionId) -> Result<()> {
+        let mut connection = self.pool.acquire().await?;
+        state::ensure_current(&mut connection, scope, revision).await
     }
 
     /// Without statistics for new rows, PostgreSQL plans traversal as a scan of the
@@ -292,6 +320,7 @@ impl GraphStore for PostgresGraphStore {
     ) -> Result<GraphCommitStats> {
         let mut tx = self.pool.begin().await?;
         ensure_scope(&mut tx, scope).await?;
+        state::ensure_current_for_change(&mut tx, scope, revision).await?;
 
         let (normalized, _) = normalize_batch(scope, batch)?;
         let known = load_known_entities(&mut tx, scope).await?;
@@ -487,13 +516,14 @@ impl GraphStore for PostgresGraphStore {
 
         // Syntax extraction advances pending -> syntax_ready; never downgrades.
         sqlx::query(
-            "UPDATE revision SET readiness = 'syntax_ready' \
+            "UPDATE revision SET readiness = 'syntax_ready', graph_model = $4 \
              WHERE tenant_id = $1 AND project_id = $2 AND revision_id = $3 \
                AND readiness = 'pending'",
         )
         .bind(tenant)
         .bind(project)
         .bind(rev)
+        .bind(GRAPH_MODEL_VERSION)
         .execute(&mut *tx)
         .await?;
 
@@ -509,6 +539,7 @@ impl GraphStore for PostgresGraphStore {
         scope: &TenantScope,
         revision: &RevisionId,
     ) -> Result<Vec<Entity>> {
+        self.ensure_current(scope, revision).await?;
         let rows = sqlx::query(
             "SELECT e.entity_key, e.kind, e.name, e.qualified_name, v.symbol, v.signature, \
                     v.artifact_id, v.start_byte, v.end_byte, v.start_line, v.start_col, \
@@ -579,6 +610,7 @@ impl GraphStore for PostgresGraphStore {
         scope: &TenantScope,
         revision: &RevisionId,
     ) -> Result<Vec<Relationship>> {
+        self.ensure_current(scope, revision).await?;
         let rows = sqlx::query(
             "SELECT r.relationship_id, r.kind, r.source_entity_key, r.target_entity_key, \
                     v.attrs, v.valid_from, v.valid_to \
@@ -650,6 +682,7 @@ impl GraphStore for PostgresGraphStore {
         scope: &TenantScope,
         revision: &RevisionId,
     ) -> Result<Vec<Evidence>> {
+        self.ensure_current(scope, revision).await?;
         let rows = sqlx::query(
             "SELECT evidence_id, method, static_grade, confidence, producer_name, \
                     producer_version, revision_id, reference_json \
@@ -690,6 +723,35 @@ impl GraphStore for PostgresGraphStore {
         request: &TraversalRequest,
     ) -> Result<Traversal> {
         crate::traversal::traverse(&self.pool, scope, revision, request).await
+    }
+
+    async fn commit_coverage(
+        &self,
+        scope: &TenantScope,
+        revision: &RevisionId,
+        coverage: &IndexCoverage,
+    ) -> Result<()> {
+        let mut tx = self.pool.begin().await?;
+        state::ensure_current_for_change(&mut tx, scope, revision).await?;
+        state::store_coverage(&mut tx, scope, revision, coverage).await?;
+        Ok(tx.commit().await?)
+    }
+
+    async fn load_coverage(
+        &self,
+        scope: &TenantScope,
+        revision: &RevisionId,
+    ) -> Result<Option<IndexCoverage>> {
+        let mut tx = self.pool.begin().await?;
+        state::ensure_current(&mut tx, scope, revision).await?;
+        state::load_coverage(&mut tx, scope, revision).await
+    }
+
+    async fn discard_index(&self, scope: &TenantScope, revision: &RevisionId) -> Result<bool> {
+        let mut tx = self.pool.begin().await?;
+        let discarded = state::discard(&mut tx, scope, revision).await?;
+        tx.commit().await?;
+        Ok(discarded)
     }
 }
 

@@ -6,14 +6,14 @@ pub mod db;
 use cie_core::ids::{derive_artifact_id, derive_project_id, derive_tenant_id};
 use cie_core::syntax::SyntaxFacts;
 use cie_core::{
-    ArtifactId, EntityKey, EvidenceGrade, ExtractionBatch, Language, ProducerRef, RevisionId,
-    TenantScope,
+    ArtifactId, EntityKey, EvidenceGrade, ExtractionBatch, IndexCoverage, Language, ProducerRef,
+    RevisionId, TenantScope,
 };
 use cie_evidence::ProducerRegistration;
 use cie_ingestion::content_hash;
 use cie_parsing::cargo_manifest::{ManifestFile, cargo_packages, extract_manifests};
 use cie_parsing::{ExtractionContext, LanguageAdapter, RustAdapter, SourceArtifact};
-use cie_semantic::{ProjectFile, SemanticFile, SemanticInput};
+use cie_semantic::{ProjectFile, SemanticFile, SemanticInput, SemanticStats, index_coverage};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
@@ -29,6 +29,8 @@ pub struct Project {
     pub problems: Vec<String>,
     /// Directory of every Cargo package.
     pub packages: Vec<String>,
+    /// Rust files that could not be parsed at all.
+    pub unreadable: Vec<String>,
 }
 
 impl Project {
@@ -72,6 +74,7 @@ impl Project {
         let mut problems = manifest.errors;
         let mut batch = manifest.batch;
         let mut sources = Vec::new();
+        let mut unreadable = Vec::new();
         for (path, bytes) in files.iter().filter(|(path, _)| path.ends_with(".rs")) {
             let artifact_id = id(path, bytes);
             let source = SourceArtifact {
@@ -85,6 +88,7 @@ impl Project {
                 Ok(out) => out,
                 Err(error) => {
                     problems.push(format!("{path}: {error}"));
+                    unreadable.push(path.clone());
                     continue;
                 }
             };
@@ -104,6 +108,7 @@ impl Project {
             batch,
             problems,
             packages,
+            unreadable,
         }
     }
 
@@ -135,6 +140,10 @@ impl Project {
             .iter()
             .map(|(path, bytes)| ProjectFile { path, bytes })
             .collect()
+    }
+
+    pub fn coverage(&self, stats: &SemanticStats) -> IndexCoverage {
+        self.with_input(|input| index_coverage(input, stats, &self.packages, &self.unreadable))
     }
 
     /// Calls `f` with the input for a semantic provider.
