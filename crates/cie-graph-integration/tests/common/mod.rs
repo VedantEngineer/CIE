@@ -55,8 +55,8 @@ impl Project {
             .filter(|(path, _)| path == "Cargo.toml" || path.ends_with("/Cargo.toml"))
             .map(manifest)
             .collect();
-        let lock = files.iter().find(|(path, _)| path == "Cargo.lock");
-        let lock = lock.map(manifest);
+        let is_lock = |(path, _): &&(String, _)| path.rsplit('/').next() == Some("Cargo.lock");
+        let locks: Vec<_> = files.iter().filter(is_lock).map(manifest).collect();
         let mut ctx = ExtractionContext::new(scope.clone(), revision.clone(), "root");
         let mut packages = Vec::new();
         for package in cargo_packages(&manifests) {
@@ -68,7 +68,7 @@ impl Project {
             }
         }
 
-        let manifest = extract_manifests(&manifests, lock.as_ref(), &ctx);
+        let manifest = extract_manifests(&manifests, &locks, &ctx);
         let mut problems = manifest.errors;
         let mut batch = manifest.batch;
         let mut sources = Vec::new();

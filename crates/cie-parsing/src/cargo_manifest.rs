@@ -131,6 +131,42 @@ fn dependencies(manifest: &Table) -> Vec<Dependency<'_>> {
     out
 }
 
+/// Whether `directory` is `base` or inside it.
+fn is_inside(directory: &str, base: &str) -> bool {
+    let rest = directory.strip_prefix(base);
+    base.is_empty() || rest.is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+}
+
+/// Directory of the workspace that the package in `directory` belongs to, found as
+/// Cargo does; its own when it is in none. `manifests` is keyed by directory.
+fn workspace_root<'a>(directory: &'a str, manifests: &BTreeMap<&'a str, &'a Table>) -> &'a str {
+    let named = (manifests.get(directory))
+        .and_then(|table| table.get("package")?.get("workspace")?.as_str())
+        .and_then(|path| join(directory, path));
+    if let Some((root, _)) = named.and_then(|root| manifests.get_key_value(root.as_str())) {
+        return root;
+    }
+    let above = manifests
+        .iter()
+        .filter(|(root, _)| is_inside(directory, root))
+        .filter_map(|(root, table)| Some((*root, table.get("workspace")?)))
+        .max_by_key(|(root, _)| root.len());
+    let Some((root, workspace)) = above else {
+        return directory;
+    };
+    let lists = |key: &str| {
+        let paths = workspace.get(key).and_then(Value::as_array);
+        let mut paths = paths.into_iter().flatten().filter_map(Value::as_str);
+        paths.any(|path| join(root, path).is_some_and(|path| is_inside(directory, &path)))
+    };
+    // A path listed in both is a member.
+    if directory != root && lists("exclude") && !lists("members") {
+        directory
+    } else {
+        root
+    }
+}
+
 /// One `[[package]]` of a lockfile.
 struct Locked {
     name: String,
@@ -194,13 +230,13 @@ fn without_credentials(url: &str) -> String {
     format!("{scheme}://{host}{path}")
 }
 
-#[derive(Default)]
-struct Lock {
+struct Lock<'a> {
+    file: &'a ManifestFile,
     packages: Vec<Locked>,
 }
 
-impl Lock {
-    fn parse(lock: &Table) -> Self {
+impl<'a> Lock<'a> {
+    fn new(file: &'a ManifestFile, lock: &Table) -> Self {
         let packages = lock.get("package").and_then(Value::as_array);
         let read = |package: &Value| {
             let field = |key| package.get(key).and_then(Value::as_str).map(str::to_owned);
@@ -217,6 +253,7 @@ impl Lock {
             })
         };
         Self {
+            file,
             packages: packages.into_iter().flatten().filter_map(read).collect(),
         }
     }
@@ -328,11 +365,11 @@ impl Output<'_> {
 /// Extracts packages and their direct dependencies.
 ///
 /// An external dependency becomes a declaration that leads to the locked version, or
-/// to the logical package when `lockfile` does not settle the version. The lockfile
-/// covers only the packages listed in it.
+/// to the logical package when the lockfile does not settle the version. Each package
+/// uses the lockfile of its own workspace; `lockfiles` may hold any number of them.
 pub fn extract_manifests(
     manifests: &[ManifestFile],
-    lockfile: Option<&ManifestFile>,
+    lockfiles: &[ManifestFile],
     ctx: &ExtractionContext,
 ) -> ManifestOutput {
     let mut errors = Vec::new();
@@ -344,25 +381,23 @@ pub fn extract_manifests(
         }
     }
     parsed.sort_by(|a, b| a.0.path.cmp(&b.0.path));
-    let lock = match lockfile.map(|file| parse(&file.path, &file.text)) {
-        Some(Ok(table)) => Lock::parse(&table),
-        Some(Err(error)) => {
-            errors.push(error);
-            Lock::default()
+    let mut locks: BTreeMap<&str, Lock> = BTreeMap::new();
+    for file in lockfiles {
+        match parse(&file.path, &file.text) {
+            Ok(table) => {
+                locks.insert(directory(&file.path), Lock::new(file, &table));
+            }
+            Err(error) => errors.push(error),
         }
-        None => Lock::default(),
-    };
+    }
     let packages: BTreeMap<String, CargoPackage> = parsed
         .iter()
         .filter_map(|(file, table)| package(&file.path, table))
         .map(|p| (p.directory.clone(), p))
         .collect();
-    let workspace: BTreeMap<&str, (&str, &Table)> = parsed
+    let by_directory: BTreeMap<&str, &Table> = parsed
         .iter()
-        .filter_map(|(file, table)| {
-            let deps = table.get("workspace")?.get("dependencies")?.as_table()?;
-            Some((directory(&file.path), (file.path.as_str(), deps)))
-        })
+        .map(|(file, table)| (directory(&file.path), table))
         .collect();
 
     let mut out = Output {
@@ -373,6 +408,8 @@ pub fn extract_manifests(
         let Some(package) = packages.get(directory(&file.path)) else {
             continue; // a virtual workspace manifest
         };
+        let root = workspace_root(directory(&file.path), &by_directory);
+        let lock = locks.get(root);
         let source = out
             .entity(EntityKind::Package, &package.name, &package.name)
             .key
@@ -383,18 +420,14 @@ pub fn extract_manifests(
                 .get("workspace")
                 .and_then(Value::as_bool)
                 .unwrap_or(false);
-            // `workspace = true` takes the rest from the nearest workspace root.
+            // `workspace = true` takes the rest from the workspace root.
             let (base, spec) = if inherits {
-                let root = workspace
-                    .iter()
-                    .filter(|(dir, _)| {
-                        dir.is_empty()
-                            || package.directory == **dir
-                            || package.directory.starts_with(&format!("{dir}/"))
-                    })
-                    .max_by_key(|(dir, _)| dir.len());
-                match root.and_then(|(dir, (_, deps))| Some((*dir, deps.get(dependency.alias)?))) {
-                    Some(found) => found,
+                let shared = by_directory.get(root).and_then(|table| {
+                    let shared = table.get("workspace")?.get("dependencies")?;
+                    shared.get(dependency.alias)
+                });
+                match shared {
+                    Some(found) => (root, found),
                     None => {
                         errors.push(format!(
                             "{}: {} is not declared by a workspace",
@@ -415,7 +448,10 @@ pub fn extract_manifests(
                 .and_then(|dir| packages.get(&dir));
             let requirement = spec.as_str().map(str::to_owned);
             let requirement = requirement.or_else(|| text(spec, "version"));
-            let locked = lock.resolve(&package.name, &name, requirement.as_deref());
+            let locked = lock.and_then(|lock| {
+                let locked = lock.resolve(&package.name, &name, requirement.as_deref())?;
+                Some((locked, lock.file))
+            });
             let locator = format!("{}.{}", dependency.section, dependency.alias);
 
             let target = if let Some(member) = member {
@@ -430,8 +466,8 @@ pub fn extract_manifests(
                     .clone();
                 let purl = format!("pkg:cargo/{name}");
                 let logical = out.entity(EntityKind::Package, &purl, &name).key.clone();
-                let resolved = match (locked, lockfile) {
-                    (Some(locked), Some(lockfile)) => {
+                let resolved = match locked {
+                    Some((locked, lockfile)) => {
                         let version = out
                             .entity(EntityKind::PackageVersion, &locked.purl(), &name)
                             .key
@@ -447,7 +483,7 @@ pub fn extract_manifests(
                         );
                         (version, evidence)
                     }
-                    _ => (logical, (&file.id, locator.clone())),
+                    None => (logical, (&file.id, locator.clone())),
                 };
                 out.relationship(
                     RelationshipKind::DependsOn,
@@ -561,7 +597,7 @@ mod tests {
              [[package]]\nname='m-er'\nversion='0.0.0'\ndependencies=['shared']\n\
              [[package]]\nname='root'\nversion='0.0.0'\ndependencies=['a 1.0.1']\n",
         );
-        let out = extract_manifests(&manifests, Some(&lock), &ctx());
+        let out = extract_manifests(&manifests, &[lock], &ctx());
         assert_eq!(
             edges(&out),
             [
@@ -607,7 +643,7 @@ mod tests {
     fn resolved(dependencies: &str, lock: &str) -> Vec<String> {
         let manifest = format!("[package]\nname='r'\n[dependencies]\n{dependencies}");
         let lock = file("Cargo.lock", lock);
-        let out = extract_manifests(&[file("Cargo.toml", &manifest)], Some(&lock), &ctx());
+        let out = extract_manifests(&[file("Cargo.toml", &manifest)], &[lock], &ctx());
         assert!(out.errors.is_empty(), "{:?}", out.errors);
         let from = "DEPENDS_ON Cargo.toml#dependencies.";
         let edges = edges(&out).into_iter();
@@ -628,7 +664,7 @@ mod tests {
             let owner = "[[package]]\nname='r'\nversion='0.0.0'\ndependencies=['a']\n";
             let lock = file("Cargo.lock", &(locked("a", version, REGISTRY) + owner));
             let manifest = "[package]\nname='r'\n[dependencies]\na='1'\n";
-            let out = extract_manifests(&[file("Cargo.toml", manifest)], Some(&lock), &ctx());
+            let out = extract_manifests(&[file("Cargo.toml", manifest)], &[lock], &ctx());
             let names = out.batch.entities.into_iter().map(|e| e.qualified_name);
             names.collect::<Vec<_>>()
         };
@@ -658,6 +694,64 @@ mod tests {
         // The lockfile does not know this package, so it says nothing about it.
         let other = locked("foo", "1.4.0", REGISTRY);
         assert_eq!(resolved("foo='1'\n", &other), ["foo -> pkg:cargo/foo"]);
+    }
+
+    #[test]
+    fn each_workspace_uses_its_own_lockfile() {
+        let package = |name: &str| format!("[package]\nname='{name}'\n[dependencies]\na='1'\n");
+        let lock = |dir: &str, owners: &[&str], version: &str| {
+            let owner = |n: &&str| {
+                format!("[[package]]\nname='{n}'\nversion='0.0.0'\ndependencies=['a']\n")
+            };
+            let owners: String = owners.iter().map(owner).collect();
+            let text = locked("a", version, REGISTRY) + &owners;
+            file(&format!("{dir}Cargo.lock"), &text)
+        };
+        let workspace = "[workspace]\nmembers=['m','out/in']\nexclude=['out']\n";
+        let manifests = [
+            file("Cargo.toml", &(package("root") + workspace)),
+            file("m/Cargo.toml", &package("m")),
+            file("out/Cargo.toml", &package("out")),
+            file("out/in/Cargo.toml", &package("in")),
+            file("own/Cargo.toml", &(package("own") + "[workspace]\n")),
+            file("own/sub/Cargo.toml", &package("sub")),
+            file(
+                "far/Cargo.toml",
+                "[package]\nname='far'\nworkspace='../own'\n[dependencies]\na='1'\n",
+            ),
+        ];
+        let locks = [
+            lock("", &["root", "m", "in", "own"], "1.0.0"),
+            lock("m/", &["m"], "1.6.6"), // Cargo ignores a member's lockfile
+            lock("out/", &["out"], "1.1.0"),
+            lock("own/", &["own", "sub", "far"], "1.2.0"),
+        ];
+        let out = extract_manifests(&manifests, &locks, &ctx());
+        assert!(out.errors.is_empty(), "{:?}", out.errors);
+        let found: Vec<_> = edges(&out)
+            .into_iter()
+            .filter_map(|e| {
+                let (from, to) = e.split_once(" -> pkg:cargo/a@")?;
+                let from = from.strip_prefix("DEPENDS_ON ")?;
+                Some(format!("{} {to}", from.split_once("Cargo.toml#")?.0))
+            })
+            .collect();
+        assert_eq!(
+            found,
+            [
+                " 1.0.0",
+                "far/ 1.2.0",
+                "m/ 1.0.0",
+                "out/ 1.1.0",
+                "out/in/ 1.0.0",
+                "own/ 1.2.0",
+                "own/sub/ 1.2.0"
+            ]
+        );
+        // Without its own lockfile, a project does not fall back to another one.
+        let out = extract_manifests(&manifests, &locks[..1], &ctx());
+        let own = "DEPENDS_ON own/Cargo.toml#dependencies.a -> pkg:cargo/a";
+        assert!(edges(&out).contains(&own.to_owned()));
     }
 
     #[test]
