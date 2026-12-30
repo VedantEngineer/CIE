@@ -13,7 +13,7 @@ use cie_graph::{
 };
 use cie_indexing::{
     EmbeddingProvider, MAX_CHUNK_BYTES, PostgresChunkStore, QueryVector, RevisionChunk,
-    RevisionSpace, SpaceId, VectorQuery, VectorStore, sparse_query,
+    RevisionSpace, SpaceId, VectorQuery, VectorStore, checked, sparse_query,
 };
 use cie_ingestion::BlobStore;
 use std::collections::BTreeMap;
@@ -168,8 +168,8 @@ impl Retriever {
         let mut lists = Vec::new();
         if sources.dense {
             match self.dense(scope, &id, request).await {
-                Ok(found) => {
-                    embedding = EmbeddingUse::Used;
+                Ok((found, question_truncated)) => {
+                    embedding = EmbeddingUse::Used { question_truncated };
                     lists.push((CandidateSource::Dense, found));
                 }
                 Err(reason) => {
@@ -183,6 +183,9 @@ impl Retriever {
             let found = self
                 .search(scope, &id, &SpaceId::words(), vector, &request.filter)
                 .await?;
+            if found.is_empty() && self.lost(scope, &id, &SpaceId::words()).await? {
+                return Err(RetrievalError::NotIndexed(id.to_string()));
+            }
             lists.push((CandidateSource::Sparse, found));
         }
         for (source, found) in lists {
@@ -256,14 +259,27 @@ impl Retriever {
         Ok(bundle)
     }
 
-    /// Best chunks of the revision by meaning, or why the model cannot tell. No failure
-    /// here may stop the other ways to search.
+    /// Whether the vector store lacks chunks that the database says it has, as after the
+    /// loss of its data. Only asked when nothing was found.
+    async fn lost(
+        &self,
+        scope: &TenantScope,
+        revision: &RevisionId,
+        space: &SpaceId,
+    ) -> Result<bool> {
+        let ids = self.chunks.chunk_ids(scope, revision).await?;
+        let missing = self.vectors.missing(scope, space, &ids).await?;
+        Ok(!missing.is_empty())
+    }
+
+    /// Best chunks of the revision by meaning and whether the question was cut off, or
+    /// why the model cannot tell. No failure here may stop the other ways to search.
     async fn dense(
         &self,
         scope: &TenantScope,
         revision: &RevisionId,
         request: &ContextRequest,
-    ) -> std::result::Result<Vec<RevisionChunk>, String> {
+    ) -> std::result::Result<(Vec<RevisionChunk>, bool), String> {
         let Some(embedder) = &self.embedder else {
             return Err("no embedding model is set up".into());
         };
@@ -278,11 +294,24 @@ impl Retriever {
                 return Err(format!("model {} is not active for this project", space.0));
             }
         }
-        let vector = embedder.embed_query(&request.text).await;
-        let vector = QueryVector::Dense(vector.map_err(|error| error.to_string())?);
-        self.search(scope, revision, &space, vector, &request.filter)
+        let text = |error: cie_indexing::IndexingError| error.to_string();
+        let question = embedder.embed_query(&request.text).await.map_err(text)?;
+        let question = checked(vec![question], 1, embedder.dimension()).map_err(text)?;
+        let truncated = question.iter().any(|embedding| embedding.truncated);
+        let vector = question.into_iter().flat_map(|e| e.vector).collect();
+        let vector = QueryVector::Dense(vector);
+        let found = self
+            .search(scope, revision, &space, vector, &request.filter)
             .await
-            .map_err(|error| error.to_string())
+            .map_err(|error| error.to_string())?;
+        let lost = found.is_empty() && {
+            let lost = self.lost(scope, revision, &space).await;
+            lost.map_err(|error| error.to_string())?
+        };
+        if lost {
+            return Err(format!("the vectors of model {} were lost", space.0));
+        }
+        Ok((found, truncated))
     }
 
     /// Best chunks of the revision for one vector.

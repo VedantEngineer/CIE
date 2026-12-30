@@ -10,7 +10,7 @@ mod store;
 mod vector;
 
 pub use chunk::{CHUNKER_VERSION, Chunk, MAX_CHUNK_BYTES, SourceFile, chunk_file};
-pub use embedding::{EmbeddingProvider, HashingEmbedding, SpaceId};
+pub use embedding::{Embedding, EmbeddingProvider, HashingEmbedding, SpaceId, checked};
 pub use memory::MemoryVectorStore;
 pub use sparse::{SparseVector, sparse_document, sparse_query, terms};
 pub use store::{

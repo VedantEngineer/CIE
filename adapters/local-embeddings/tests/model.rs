@@ -4,7 +4,7 @@
 #[path = "../../../crates/cie-graph-integration/tests/common/mod.rs"]
 mod common;
 
-use cie_indexing::EmbeddingProvider;
+use cie_indexing::{EmbeddingProvider, checked};
 use cie_local_embeddings::{BGE_QUERY_PREFIX, LocalEmbedding};
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -44,17 +44,20 @@ async fn vectors_carry_meaning_and_do_not_depend_on_the_batch() -> TestResult {
         "",
         &long,
     ];
-    let together = model.embed_documents(&texts).await?;
-    for (text, vector) in texts.iter().zip(&together) {
-        assert_eq!(vector.len(), model.dimension());
-        assert!((similarity(vector, vector) - 1.0).abs() < 1e-4);
-        let alone = &model.embed_documents(&[text]).await?[0];
-        assert!(similarity(vector, alone) > 0.999, "{text:.40}");
+    let size = model.dimension();
+    let together = checked(model.embed_documents(&texts).await?, texts.len(), size)?;
+    for (text, embedding) in texts.iter().zip(&together) {
+        assert_eq!(embedding.truncated, *text == long, "{text:.40}");
+        let alone = checked(model.embed_documents(&[text]).await?, 1, size)?;
+        let same = similarity(&embedding.vector, &alone[0].vector);
+        assert!(same > 0.999, "{text:.40}");
     }
     let question = model.embed_query("limit open directory handles").await?;
+    let question = &checked(vec![question], 1, size)?[0];
+    assert!(!question.truncated);
     let (right, wrong) = (
-        similarity(&question, &together[0]),
-        similarity(&question, &together[1]),
+        similarity(&question.vector, &together[0].vector),
+        similarity(&question.vector, &together[1].vector),
     );
     println!("right {right:.3}, wrong {wrong:.3}");
     assert!(right > wrong + 0.1);
@@ -75,6 +78,6 @@ async fn search_quality() -> TestResult {
     let Some(model) = load()? else {
         return Ok(());
     };
-    let about = model.about().clone();
+    let about = model.about();
     common::benchmark::search_quality(Arc::new(model), about).await
 }

@@ -1,6 +1,6 @@
 //! Which chunks exist, and which belong to a revision.
 
-use crate::embedding::{EmbeddingProvider, SpaceId};
+use crate::embedding::{EmbeddingProvider, SpaceId, checked};
 use crate::sparse::{SparseVector, sparse_document};
 use crate::vector::{ChunkPoint, VectorStore};
 use crate::{Chunk, IndexingError, Result};
@@ -32,6 +32,8 @@ pub struct SpaceStatus {
     pub active: bool,
     pub embedded_revisions: u64,
     pub searchable_revisions: u64,
+    /// Chunks that the model did not read to their end.
+    pub truncated_chunks: u64,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -46,9 +48,11 @@ pub enum RevisionSpace {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum EmbeddingOutcome {
     NoModel,
-    /// Every chunk has a vector; `embedded` of them are new.
+    /// Every chunk has a vector; `embedded` of them are new. The end of `truncated` of
+    /// all chunks is not in its vector, only in the words; see `truncated_chunks`.
     Complete {
         embedded: usize,
+        truncated: usize,
     },
     /// The revision can still be searched by words and names. Indexing it again goes on
     /// where this stopped.
@@ -239,7 +243,10 @@ impl PostgresChunkStore {
                        AND s.space_id = e.space_id), \
                     (SELECT count(*) FROM revision r \
                      WHERE r.tenant_id = e.tenant_id AND r.project_id = e.project_id \
-                       AND r.readiness = 'index_ready') \
+                       AND r.readiness = 'index_ready'), \
+                    (SELECT count(*) FROM truncated_chunk t \
+                     WHERE t.tenant_id = e.tenant_id AND t.project_id = e.project_id \
+                       AND t.space_id = e.space_id) \
              FROM embedding_space e WHERE e.tenant_id = $1 AND e.project_id = $2 \
              ORDER BY e.space_id",
         )
@@ -256,6 +263,7 @@ impl PostgresChunkStore {
                     active: row.try_get(3)?,
                     embedded_revisions: row.try_get::<i64, _>(4)? as u64,
                     searchable_revisions: row.try_get::<i64, _>(5)? as u64,
+                    truncated_chunks: row.try_get::<i64, _>(6)? as u64,
                 })
             })
             .collect()
@@ -299,6 +307,66 @@ impl PostgresChunkStore {
         self.enable_model(scope, embedder).await?;
         self.activate_space(scope, &space).await?;
         Ok(true)
+    }
+
+    async fn mark_truncated(
+        &self,
+        scope: &TenantScope,
+        space: &SpaceId,
+        ids: &[&str],
+    ) -> Result<()> {
+        sqlx::query(
+            "INSERT INTO truncated_chunk (tenant_id, project_id, space_id, chunk_id) \
+             SELECT $1, $2, $3, * FROM unnest($4::text[]) ON CONFLICT DO NOTHING",
+        )
+        .bind(scope.tenant_id.as_str())
+        .bind(scope.project_id.as_str())
+        .bind(&space.0)
+        .bind(ids)
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
+    /// Chunks of the revision that the model did not read to their end.
+    pub async fn truncated_chunks(
+        &self,
+        scope: &TenantScope,
+        revision: &RevisionId,
+        space: &SpaceId,
+    ) -> Result<Vec<ChunkId>> {
+        let ids: Vec<String> = sqlx::query_scalar(
+            "SELECT DISTINCT r.chunk_id FROM revision_chunk r \
+             JOIN truncated_chunk t ON t.tenant_id = r.tenant_id \
+                 AND t.project_id = r.project_id AND t.chunk_id = r.chunk_id \
+             WHERE r.tenant_id = $1 AND r.project_id = $2 AND r.revision_id = $3 \
+               AND t.space_id = $4 ORDER BY r.chunk_id",
+        )
+        .bind(scope.tenant_id.as_str())
+        .bind(scope.project_id.as_str())
+        .bind(revision.as_str())
+        .bind(&space.0)
+        .fetch_all(&self.pool)
+        .await?;
+        Ok(ids.into_iter().map(ChunkId::from_raw).collect())
+    }
+
+    /// Every chunk of the revision.
+    pub async fn chunk_ids(
+        &self,
+        scope: &TenantScope,
+        revision: &RevisionId,
+    ) -> Result<Vec<ChunkId>> {
+        let ids: Vec<String> = sqlx::query_scalar(
+            "SELECT DISTINCT chunk_id FROM revision_chunk \
+             WHERE tenant_id = $1 AND project_id = $2 AND revision_id = $3 ORDER BY chunk_id",
+        )
+        .bind(scope.tenant_id.as_str())
+        .bind(scope.project_id.as_str())
+        .bind(revision.as_str())
+        .fetch_all(&self.pool)
+        .await?;
+        Ok(ids.into_iter().map(ChunkId::from_raw).collect())
     }
 
     async fn mark_embedded(
@@ -398,7 +466,10 @@ pub async fn index_chunks(
         Some(embedder) => {
             let mut embedded = 0;
             match work.embed(embedder, revision, &mut embedded).await {
-                Ok(()) => EmbeddingOutcome::Complete { embedded },
+                Ok(truncated) => EmbeddingOutcome::Complete {
+                    embedded,
+                    truncated,
+                },
                 Err(error) => EmbeddingOutcome::Failed {
                     embedded,
                     reason: error.to_string(),
@@ -442,13 +513,14 @@ impl<'a> Work<'a> {
         }
     }
 
+    /// Returns how many chunks of the revision the model did not read to their end.
     /// Counts in `embedded` what is stored, also when it fails later.
     async fn embed(
         &self,
         embedder: &dyn EmbeddingProvider,
         revision: &RevisionId,
         embedded: &mut usize,
-    ) -> Result<()> {
+    ) -> Result<usize> {
         let space = embedder.space();
         if !self.store.accepts(self.scope, embedder).await? {
             let message = format!("model {} is not enabled for this project", space.0);
@@ -457,14 +529,13 @@ impl<'a> Work<'a> {
         for part in self.missing(&space).await?.chunks(TEXTS_PER_CALL) {
             let texts: Vec<&str> = part.iter().map(|c| c.indexed_text.as_str()).collect();
             let dense = embedder.embed_documents(&texts).await?;
-            let size = embedder.dimension();
-            if dense.len() != texts.len() || dense.iter().any(|v| v.len() != size) {
-                let message = "the model returned vectors of another number or size";
-                return Err(IndexingError::Embedding(message.into()));
-            }
+            let dense = checked(dense, texts.len(), embedder.dimension())?;
+            let cut = part.iter().zip(&dense).filter(|(_, e)| e.truncated);
+            let cut: Vec<&str> = cut.map(|(chunk, _)| chunk.id.as_str()).collect();
+            self.store.mark_truncated(self.scope, &space, &cut).await?;
             let points = part.iter().zip(dense).map(|(chunk, dense)| ChunkPoint {
                 id: chunk.id.clone(),
-                dense,
+                dense: dense.vector,
                 sparse: SparseVector(Vec::new()),
             });
             let points = points.collect();
@@ -472,6 +543,8 @@ impl<'a> Work<'a> {
             *embedded += part.len();
         }
         self.set_head(&space).await?;
-        self.store.mark_embedded(self.scope, revision, &space).await
+        let (store, scope) = (self.store, self.scope);
+        store.mark_embedded(scope, revision, &space).await?;
+        Ok(store.truncated_chunks(scope, revision, &space).await?.len())
     }
 }

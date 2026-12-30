@@ -134,8 +134,8 @@ struct Bench {
     scope: TenantScope,
     at: RevisionRef,
     project: Project,
-    /// Chunks and seconds to index them.
-    indexed: (usize, f64),
+    /// Chunks, how many the model did not read to the end, and seconds to index them.
+    indexed: (usize, usize, f64),
 }
 
 /// What the numbers depend on. Written to the file `CIE_BENCH_RECORD`.
@@ -244,11 +244,12 @@ impl Bench {
                 Some("main"),
             )
             .await?;
-            let complete = matches!(report.embedding, EmbeddingOutcome::Complete { .. });
-            assert!(complete, "{report:?}");
-            let indexed = (chunks.len(), started.elapsed().as_secs_f64());
+            let EmbeddingOutcome::Complete { truncated, .. } = report.embedding else {
+                panic!("{report:?}");
+            };
+            let indexed = (chunks.len(), truncated, started.elapsed().as_secs_f64());
             println!(
-                "docs={docs} files={} chunks={} indexed in {:.1?}",
+                "docs={docs} files={} chunks={} truncated={truncated} indexed in {:.1?}",
                 project.files.len(),
                 chunks.len(),
                 started.elapsed()
@@ -281,7 +282,10 @@ impl Bench {
             .context_for_task(&self.scope, &self.at, &request)
             .await?;
         // Otherwise words would answer in place of the model that is measured.
-        assert_eq!(sources.dense, found.embedding == EmbeddingUse::Used);
+        assert_eq!(
+            sources.dense,
+            matches!(found.embedding, EmbeddingUse::Used { .. })
+        );
         Ok(names(&found))
     }
 
@@ -376,7 +380,8 @@ impl Bench {
             "count": questions.len(),
             "questions_and_answers_hash": content_hash(texts.join("\n").as_bytes()),
             "chunks": self.indexed.0,
-            "indexing_seconds": self.indexed.1,
+            "truncated_chunks": self.indexed.1,
+            "indexing_seconds": self.indexed.2,
             "scores": rows,
         });
         Ok((out, set))

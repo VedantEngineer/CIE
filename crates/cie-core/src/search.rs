@@ -57,11 +57,12 @@ pub struct ContextItem {
 pub enum EmbeddingUse {
     #[default]
     NotRequested,
-    Used,
-    /// It was asked for but could not take part. Words and names answered instead.
-    Unavailable {
-        reason: String,
+    Used {
+        /// The model did not read the question to its end.
+        question_truncated: bool,
     },
+    /// It was asked for but could not take part. Words and names answered instead.
+    Unavailable { reason: String },
 }
 
 /// Best first.
