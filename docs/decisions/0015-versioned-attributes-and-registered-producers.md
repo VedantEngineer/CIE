@@ -1,6 +1,6 @@
 # ADR 0015: Per-revision attributes and registered producers in the graph store
 
-- Status: Proposed (implemented before Phase 3, awaiting review)
+- Status: Accepted (2026-12-30)
 - Date: 2026-12-30
 
 ## Context
