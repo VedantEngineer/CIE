@@ -221,6 +221,7 @@ fn parse_relationship_kind(value: &str) -> RelationshipKind {
         "DOCUMENTS" => RelationshipKind::Documents,
         "CONFIGURES" => RelationshipKind::Configures,
         "SUPERSEDES" => RelationshipKind::Supersedes,
+        "OVERRIDES" => RelationshipKind::Overrides,
         "OBSERVED_IN" => RelationshipKind::ObservedIn,
         "EXECUTED_AS" => RelationshipKind::ExecutedAs,
         "DEPLOYED_IN" => RelationshipKind::DeployedIn,
@@ -296,12 +297,13 @@ impl GraphStore for PostgresGraphStore {
             let span = entity.location.as_ref();
             let symbol = entity.symbol.as_ref().map(|s| s.0.as_str());
             let signature = entity.signature.as_deref();
+            let content_hash = entity.content_hash.as_deref();
             let inserted = sqlx::query(
                 "INSERT INTO entity_version \
                  (tenant_id, project_id, entity_key, revision_id, artifact_id, \
                   start_byte, end_byte, start_line, start_col, end_line, end_col, \
-                  valid_from, valid_to, symbol, signature) \
-                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15) \
+                  valid_from, valid_to, symbol, signature, content_hash) \
+                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16) \
                  ON CONFLICT (tenant_id, project_id, entity_key, revision_id) DO NOTHING",
             )
             .bind(tenant)
@@ -319,6 +321,7 @@ impl GraphStore for PostgresGraphStore {
             .bind(entity.valid.end.map(|v| v as i64))
             .bind(symbol)
             .bind(signature)
+            .bind(content_hash)
             .execute(&mut *tx)
             .await?
             .rows_affected();
@@ -328,11 +331,13 @@ impl GraphStore for PostgresGraphStore {
                 // could not know (e.g. the SCIP symbol). Known values are kept.
                 sqlx::query(
                     "UPDATE entity_version \
-                     SET symbol = COALESCE(symbol, $5), signature = COALESCE(signature, $6) \
+                     SET symbol = COALESCE(symbol, $5), signature = COALESCE(signature, $6), \
+                         content_hash = COALESCE(content_hash, $7) \
                      WHERE tenant_id = $1 AND project_id = $2 AND entity_key = $3 \
                        AND revision_id = $4 \
                        AND ((symbol IS NULL AND $5::text IS NOT NULL) \
-                         OR (signature IS NULL AND $6::text IS NOT NULL))",
+                         OR (signature IS NULL AND $6::text IS NOT NULL) \
+                         OR (content_hash IS NULL AND $7::text IS NOT NULL))",
                 )
                 .bind(tenant)
                 .bind(project)
@@ -340,6 +345,7 @@ impl GraphStore for PostgresGraphStore {
                 .bind(rev)
                 .bind(symbol)
                 .bind(signature)
+                .bind(content_hash)
                 .execute(&mut *tx)
                 .await?;
             }
@@ -426,7 +432,7 @@ impl GraphStore for PostgresGraphStore {
         let rows = sqlx::query(
             "SELECT e.entity_key, e.kind, e.name, e.qualified_name, v.symbol, v.signature, \
                     v.artifact_id, v.start_byte, v.end_byte, v.start_line, v.start_col, \
-                    v.end_line, v.end_col, v.valid_from, v.valid_to \
+                    v.end_line, v.end_col, v.valid_from, v.valid_to, v.content_hash \
              FROM entity e \
              JOIN entity_version v \
                ON e.tenant_id = v.tenant_id AND e.project_id = v.project_id \
@@ -480,6 +486,7 @@ impl GraphStore for PostgresGraphStore {
                 qualified_name: row.try_get(3)?,
                 symbol: row.try_get::<Option<String>, _>(4)?.map(SymbolId),
                 signature: row.try_get(5)?,
+                content_hash: row.try_get(15)?,
                 location,
                 valid: RevisionRange::new(valid_from as u64, valid_to.map(|v| v as u64))?,
             });

@@ -77,6 +77,7 @@ pub fn allowed_endpoints(
         R::References => Some((SEMANTIC_SOURCES, SEMANTIC_TARGETS)),
         R::Calls => Some((&[K::Function, K::Test], &[K::Function])),
         R::Implements => Some((&[K::Type], &[K::Type])),
+        R::Overrides => Some((&[K::Function], &[K::Function])),
         R::Extends => Some((&[K::Type, K::Module], &[K::Type, K::Module])),
         R::Imports => Some((
             &[K::Module, K::Package, K::Repository],
@@ -411,6 +412,7 @@ mod tests {
             symbol: None,
             location: None,
             signature: None,
+            content_hash: None,
             valid: RevisionRange::open_from(0),
         }
     }
@@ -490,6 +492,16 @@ mod tests {
             &RelationshipKind::Calls,
             &EntityKind::Type,
             &EntityKind::Function
+        ));
+        assert!(is_endpoint_allowed(
+            &RelationshipKind::Overrides,
+            &EntityKind::Function,
+            &EntityKind::Function
+        ));
+        assert!(!is_endpoint_allowed(
+            &RelationshipKind::Overrides,
+            &EntityKind::Type,
+            &EntityKind::Type
         ));
         assert!(is_endpoint_allowed(
             &RelationshipKind::Supersedes,

@@ -184,7 +184,7 @@
                      },
                      {
                          "kind":  "Function",
-                         "qualified_name":  "walkdir::WalkDir::into_iter",
+                         "qualified_name":  "walkdir::WalkDir::<IntoIterator>::into_iter",
                          "file":  "src/lib.rs",
                          "line":  540,
                          "symbol":  "rust-analyzer cargo walkdir 2.5.0 lib.rs/\u003cWalkDir as IntoIterator\u003e::into_iter().",
@@ -489,7 +489,7 @@
                      },
                      {
                          "notes":  "Trait impl method definition (Clone); cfg(windows).",
-                         "qualified_name":  "walkdir::dent::DirEntry::clone::windows",
+                         "qualified_name":  "walkdir::dent::DirEntry::<Clone>::clone::windows",
                          "line":  299,
                          "symbol":  null,
                          "kind":  "Function",
@@ -497,7 +497,7 @@
                      },
                      {
                          "notes":  "Trait impl method definition (Clone); cfg(unix).",
-                         "qualified_name":  "walkdir::dent::DirEntry::clone::unix",
+                         "qualified_name":  "walkdir::dent::DirEntry::<Clone>::clone::unix",
                          "line":  310,
                          "symbol":  null,
                          "kind":  "Function",
@@ -505,7 +505,7 @@
                      },
                      {
                          "notes":  "Trait impl method definition (Clone); cfg(not(any(unix, windows))).",
-                         "qualified_name":  "walkdir::dent::DirEntry::clone::other",
+                         "qualified_name":  "walkdir::dent::DirEntry::<Clone>::clone::other",
                          "line":  321,
                          "symbol":  null,
                          "kind":  "Function",
@@ -513,7 +513,7 @@
                      },
                      {
                          "notes":  "Trait impl method definition (Debug).",
-                         "qualified_name":  "walkdir::dent::DirEntry::fmt",
+                         "qualified_name":  "walkdir::dent::DirEntry::<Debug>::fmt",
                          "line":  332,
                          "symbol":  null,
                          "kind":  "Function",
@@ -521,7 +521,7 @@
                      },
                      {
                          "notes":  "Trait impl method definition (DirEntryExt for DirEntry).",
-                         "qualified_name":  "walkdir::dent::DirEntry::ino",
+                         "qualified_name":  "walkdir::dent::DirEntry::<DirEntryExt>::ino",
                          "line":  349,
                          "symbol":  null,
                          "kind":  "Function",

@@ -2,6 +2,7 @@
 
 - Status: Accepted (Phase 2)
 - Date: 2026-12-23
+- Amended by: RFC 0002: trait-impl methods are named `Type::<Trait>::method`
 
 ## Context
 Phase 2 requires a Tree-sitter Rust adapter producing `Module`, `Type`,

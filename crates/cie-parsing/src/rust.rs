@@ -197,20 +197,28 @@ impl<'a> Extractor<'a> {
         signature: Option<String>,
     ) -> EntityKey {
         let is_module = kind == EntityKind::Module;
+        // A module's content is its artifact, which already has a hash.
+        let content_hash = if is_module {
+            None
+        } else {
+            node.child_by_field_name("body")
+                .map(|body| body_hash(body, self.text))
+        };
         let key = self.entity_key(kind.clone(), qualified_name);
         self.emit_evidence(self.span(node));
         let entity = Entity {
             key: key.clone(),
             kind,
-            name: qualified_name
-                .rsplit("::")
-                .next()
+            // The declared name, not a `cfg` or occurrence suffix.
+            name: field_text(node, "name", self.text)
+                .or_else(|| qualified_name.rsplit("::").next())
                 .unwrap_or(qualified_name)
                 .to_owned(),
             qualified_name: qualified_name.to_owned(),
             symbol: None,
             location: Some(self.span(node)),
             signature,
+            content_hash,
             valid: RevisionRange::open_from(self.ctx.valid_from),
         };
         // Evidence is retained even if the entity key already exists (e.g. two
@@ -383,8 +391,8 @@ impl<'a> Extractor<'a> {
         }
 
         // Inherent and trait impl method definitions. Inherent methods are
-        // qualified `<module>::<SelfType>::<method>`. Trait-impl methods use the
-        // same form when the implementing type is declared in this module;
+        // qualified `module::SelfType::method`, trait-impl methods
+        // `module::SelfType::<Trait>::method` (RFC 0002). The type owns them when the implementing type is declared in this module;
         // otherwise the module owns the method and the full self-type path is
         // included in the qualified name so no dangling owner edge is emitted.
         let mut methods: Vec<(String, EntityKey, String, Option<String>, Node)> = Vec::new();
@@ -416,6 +424,13 @@ impl<'a> Extractor<'a> {
                 let path = type_text.split('<').next().unwrap_or(type_text).trim();
                 (format!("{module_qual}::{path}"), module_key.clone())
             };
+            // Trait methods are always qualified by their trait, not only when two
+            // clash, so adding another impl never renames an existing method.
+            let owner_qual = match field_text(child, "trait", self.text) {
+                Some(name) => format!("{owner_qual}::<{}>", trait_segment(name)),
+                None => owner_qual,
+            };
+            let impl_cfg = cfg_label(child, self.text);
             let mut body_cursor = body.walk();
             for member in body.named_children(&mut body_cursor) {
                 self.tick(depth + 1)?;
@@ -429,7 +444,7 @@ impl<'a> Extractor<'a> {
                             owner_qual.clone(),
                             owner_key.clone(),
                             name,
-                            cfg_label(member, self.text),
+                            cfg_label(member, self.text).or_else(|| impl_cfg.clone()),
                             member,
                         ));
                     }
@@ -443,7 +458,7 @@ impl<'a> Extractor<'a> {
                             owner_qual.clone(),
                             owner_key.clone(),
                             name,
-                            cfg_label(member, self.text),
+                            cfg_label(member, self.text).or_else(|| impl_cfg.clone()),
                             member,
                         ));
                     }
@@ -803,6 +818,55 @@ fn absolute_import_path(
     Some(base)
 }
 
+/// Trait name for a qualified name: the module path is dropped because it depends
+/// on imports, generic arguments are kept because `From<A>` and `From<B>` differ.
+fn trait_segment(text: &str) -> String {
+    let (path, args) = text.split_at(text.find('<').unwrap_or(text.len()));
+    let mut out = path.rsplit("::").next().unwrap_or(path).trim().to_owned();
+    let is_word = |c: char| c.is_alphanumeric() || c == '_';
+    let mut space = false;
+    for c in args.chars() {
+        if c.is_whitespace() {
+            space = true;
+            continue;
+        }
+        // Keep only the spaces that separate two words (`dyn Any`, `&'a str`).
+        if space && is_word(c) && out.ends_with(is_word) {
+            out.push(' ');
+        }
+        space = false;
+        out.push(c);
+    }
+    out
+}
+
+/// Hash of the tokens under `body`, so comments and re-indentation do not count.
+fn body_hash(body: Node, text: &str) -> String {
+    let mut hasher = blake3::Hasher::new();
+    let mut stack = vec![body];
+    while let Some(node) = stack.pop() {
+        if matches!(node.kind(), "line_comment" | "block_comment") {
+            continue;
+        }
+        // Literals are single tokens: whitespace inside them is significant.
+        if node.child_count() == 0 || node.kind().ends_with("literal") {
+            hasher.update(text[node.byte_range()].as_bytes());
+            hasher.update(&[0]);
+        } else {
+            let mut cursor = node.walk();
+            let start = stack.len();
+            stack.extend(node.children(&mut cursor));
+            stack[start..].reverse();
+        }
+    }
+    hasher.finalize().to_hex().to_string()
+}
+
+fn field_text<'a>(node: Node, field: &str, text: &'a str) -> Option<&'a str> {
+    node.child_by_field_name(field)
+        .map(|child| child_text(child, text))
+}
+
 fn child_text<'a>(node: Node, text: &'a str) -> &'a str {
     node.utf8_text(text.as_bytes()).unwrap_or("")
 }
@@ -1034,6 +1098,84 @@ mod tests {
         }
     }
 
+    fn functions(src: &str) -> BTreeMap<String, Entity> {
+        RustAdapter::default()
+            .extract(&artifact("src/a.rs", src), &ctx())
+            .expect("extract")
+            .batch
+            .entities
+            .into_iter()
+            .filter(|e| e.kind == EntityKind::Function)
+            .map(|e| (e.qualified_name.clone(), e))
+            .collect()
+    }
+
+    #[test]
+    fn trait_methods_are_identified_by_their_trait() {
+        let display = "impl fmt::Display for T { fn fmt(&self) {} }";
+        let debug = "impl Debug for T { fn fmt(&self) {} }";
+        let own = "impl T { fn fmt(&self) {} }";
+        let from = "impl From<io::Error> for T { fn from() {} } impl From< &'a  str > for T { fn from() {} }";
+        let all = functions(&format!("struct T; {display} {debug} {own} {from}"));
+        assert_eq!(
+            all.keys().map(String::as_str).collect::<Vec<_>>(),
+            [
+                "walkdir::a::T::<Debug>::fmt",
+                "walkdir::a::T::<Display>::fmt",
+                "walkdir::a::T::<From<&'a str>>::from",
+                "walkdir::a::T::<From<io::Error>>::from",
+                "walkdir::a::T::fmt",
+            ]
+        );
+        assert!(all.values().all(|e| e.name == "fmt" || e.name == "from"));
+        // Neither order nor the presence of siblings changes a key.
+        let reordered = functions(&format!("struct T; {own} {debug} {display}"));
+        let alone = functions(&format!("struct T; {display}"));
+        for other in [&reordered, &alone] {
+            for (name, entity) in other {
+                assert_eq!(entity.key, all[name].key);
+            }
+        }
+    }
+
+    #[test]
+    fn cfg_on_the_impl_distinguishes_methods() {
+        let all = functions(
+            "struct T; #[cfg(unix)] impl T { fn f() {} } #[cfg(windows)] impl T { fn f() {} }",
+        );
+        assert_eq!(
+            all.keys().map(String::as_str).collect::<Vec<_>>(),
+            ["walkdir::a::T::f::unix", "walkdir::a::T::f::windows"]
+        );
+        assert!(all.values().all(|e| e.name == "f"));
+    }
+
+    #[test]
+    fn content_hash_follows_the_body_only() {
+        let hash = |src: &str| {
+            let all = functions(src);
+            assert_eq!(all.len(), 1, "{src}");
+            all.into_values().next().expect("one").content_hash
+        };
+        let base = hash("fn f() { g(1); }");
+        assert!(base.is_some());
+        // Renamed, re-indented, moved and commented code keeps its hash.
+        assert_eq!(
+            base,
+            hash("fn renamed(x: u8) {\n    // why\n    g( 1 );\n}")
+        );
+        assert_eq!(base, hash("struct T; impl T { fn f() { g(1); } }"));
+        assert_ne!(base, hash("fn f() { g(2); }"));
+        assert_ne!(
+            hash(r#"fn f() { g("a b") }"#),
+            hash(r#"fn f() { g("ab") }"#)
+        );
+        assert_ne!(
+            hash(r#"fn f() { g("a  b") }"#),
+            hash(r#"fn f() { g("a b") }"#)
+        );
+    }
+
     fn imports(path: &str, src: &str) -> Vec<(String, String)> {
         let batch = RustAdapter::default()
             .extract(&artifact(path, src), &ctx())
@@ -1132,7 +1274,7 @@ fn works() { assert!(true); }
             "walkdir::Widget::helper",
             "walkdir::Widget::internal",
             "walkdir::Contract::provided",
-            "walkdir::Widget::required",
+            "walkdir::Widget::<Contract>::required",
             "walkdir::works",
         ] {
             assert!(names.contains(expected), "missing {expected}: {names:?}");

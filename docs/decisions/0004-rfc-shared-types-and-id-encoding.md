@@ -2,7 +2,7 @@
 
 - Status: Accepted (Phase 0 default, pending RFC approval)
 - Date: 2026-12-20
-- Amended by: RFC 0002 (proposed): `EntityKey` uses the qualified name only
+- Amended by: RFC 0002: `EntityKey` uses the qualified name only
 
 ## Context
 The Phase 0 brief requires the RFC to settle: where shared query/response types and the `CodeIntelligence` trait live; where `ExtractionBatch`, `HybridQuery`, `Hit`, `TenantScope` live; exact ID derivation encoding; allowed endpoint kinds per relationship.

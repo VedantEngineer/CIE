@@ -35,7 +35,7 @@
       "runtime": "Exclude",
       "relevant_entities": [
         "walkdir::WalkDir::new",
-        "walkdir::WalkDir::into_iter",
+        "walkdir::WalkDir::<IntoIterator>::into_iter",
         "walkdir::error::Error",
         "walkdir::IntoIter"
       ],
@@ -79,7 +79,7 @@
         "walkdir::docs::into_iter_section",
         "walkdir::docs::crate_overview",
         "walkdir::WalkDir",
-        "walkdir::WalkDir::into_iter"
+        "walkdir::WalkDir::<IntoIterator>::into_iter"
       ],
       "notes": "DOC SECTION REFERENCING CODE: explicit intra-doc links must produce DOCUMENTS edges at Declared grade."
     },

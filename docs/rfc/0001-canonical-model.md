@@ -3,7 +3,7 @@
 - Status: Proposed (awaiting approval)
 - Date: 2026-12-20
 - Phase: 0
-- Amended by: RFC 0002 (proposed) for `EntityKey` derivation in §2.2 and §5
+- Amended by: RFC 0002 for `EntityKey` derivation and `content_hash` (§2.2, §5) and `OVERRIDES` (§4)
 - Applies to: all CIE crates
 
 ## 1. Purpose

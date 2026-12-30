@@ -97,6 +97,7 @@ fn merge_entity(first: Entity, second: Entity) -> Entity {
         symbol: first.symbol.or(second.symbol),
         location: first.location.or(second.location),
         signature: first.signature.or(second.signature),
+        content_hash: first.content_hash.or(second.content_hash),
         valid: merge_range(&first.valid, &second.valid),
     }
 }
@@ -297,6 +298,7 @@ mod tests {
             symbol: None,
             location: None,
             signature: None,
+            content_hash: None,
             valid: RevisionRange::open_from(0),
         };
         e.key = stable_entity_key(s, &e);

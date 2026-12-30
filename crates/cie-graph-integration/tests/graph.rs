@@ -376,6 +376,13 @@ async fn facts_are_versioned_and_only_registered_verifiers_emit_verified()
             .cloned()
             .expect("entity")
     };
+    // `g` changed its body only; its key and signature are the same.
+    let g_first = find(&graph.load_entities(&s, &first).await?, "widget::g");
+    let g_second = find(&graph.load_entities(&s, &second).await?, "widget::g");
+    assert_eq!(g_first.key, g_second.key);
+    assert!(g_first.content_hash.is_some() && g_second.content_hash.is_some());
+    assert_ne!(g_first.content_hash, g_second.content_hash);
+
     // Each revision keeps its own signature.
     for (revision, signature) in [
         (&first, "fn f(a: u8) {}"),

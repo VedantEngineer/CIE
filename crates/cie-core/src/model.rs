@@ -69,6 +69,8 @@ pub enum RelationshipKind {
     Documents,
     Configures,
     Supersedes,
+    /// A method overrides or implements a trait/base-type method (RFC 0002).
+    Overrides,
     ObservedIn,
     ExecutedAs,
     DeployedIn,
@@ -91,6 +93,7 @@ impl RelationshipKind {
             Self::Documents => "DOCUMENTS",
             Self::Configures => "CONFIGURES",
             Self::Supersedes => "SUPERSEDES",
+            Self::Overrides => "OVERRIDES",
             Self::ObservedIn => "OBSERVED_IN",
             Self::ExecutedAs => "EXECUTED_AS",
             Self::DeployedIn => "DEPLOYED_IN",
@@ -252,6 +255,9 @@ pub struct Entity {
     pub symbol: Option<SymbolId>,
     pub location: Option<SourceSpan>,
     pub signature: Option<String>,
+    /// Hash of the body, ignoring comments and whitespace (RFC 0002). Shows that
+    /// an entity changed and supports rename detection; never part of identity.
+    pub content_hash: Option<String>,
     pub valid: RevisionRange,
 }
 

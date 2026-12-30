@@ -73,13 +73,13 @@ Everything CIE stores is an Artifact, Entity, Relationship or Evidence record, s
 | Abstraction | Meaning | Key fields |
 |---|---|---|
 | Artifact | A source file, document, configuration or external record | artifact ID, kind, URI, content hash, language or format, size |
-| Entity | A function, class, module, service, test or other identifiable object | entity key, kind, qualified name, symbol ID, source span, signature, validity range |
+| Entity | A function, class, module, service, test or other identifiable object | entity key, kind, qualified name, symbol ID, source span, signature, content hash, validity range |
 | Relationship | A typed, directed connection between two entities | kind, source, target, attributes, validity range, evidence references |
 | Evidence | The source and method that support a relationship or claim | method, grade, confidence, producer and version, revision, raw reference |
 
 ### Identity rules
 - Artifacts are identified by content hash plus project-relative path. Identical bytes at two paths are two artifacts sharing one stored blob.
-- Entities have a stable `EntityKey` derived from project, kind and qualified name. The SCIP symbol is an attribute, not part of the key (RFC 0002). Each revision range of an entity is a separate version row under the same key.
+- Entities have a stable `EntityKey` derived from project, kind and qualified name, which includes the owning type and trait. The SCIP symbol and content hash are attributes, not part of the key (RFC 0002). Each revision range of an entity is a separate version row under the same key.
 - Relationships are identified by kind, source key, target key and an optional qualifier such as a call-site span. Re-extraction merges evidence into the existing relationship rather than duplicating it.
 - Renames and moves create a new entity key linked to the old one by a `SUPERSEDES` relationship at inferred grade. Identity across renames is an open question (see Risks).
 - All IDs are typed newtypes in `cie-core` (`TenantId`, `ProjectId`, `RevisionId`, `ArtifactId`, `EntityKey`, `RelationshipId`, `EvidenceId`). Mixing them is a compile error.
@@ -99,6 +99,7 @@ pub struct Entity {
     pub symbol: Option<SymbolId>,
     pub location: Option<SourceSpan>,   // artifact + byte range
     pub signature: Option<String>,
+    pub content_hash: Option<String>,
     pub valid: RevisionRange,
 }
 
@@ -137,6 +138,7 @@ CIE keeps static, declared and runtime facts in separate relationship kinds, and
 | `DEFINES`, `REFERENCES` | Semantic | Where a symbol is defined and used | Semantic index |
 | `CALLS` | Semantic | Static call from one callable to another | Semantic index plus call-site syntax |
 | `IMPLEMENTS`, `EXTENDS` | Semantic | Type relationships | Semantic index |
+| `OVERRIDES` | Semantic | Method overrides or implements a trait or base-type method | Semantic index |
 | `IMPORTS` | Structural | Module-level import | Syntax tree, resolved by semantic index |
 | `DEPENDS_ON` | Architectural | Module, package or service dependency | Manifest, lockfile, semantic index, inference |
 | `TESTS` | Structural | Test to subject under test | Naming and call analysis, inference |
