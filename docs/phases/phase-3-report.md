@@ -1,6 +1,6 @@
 # Phase 3 Report: Semantic Relationships and Dependency Graph
 
-- Status: **Reviewed; the requested changes are made, awaiting approval**
+- Status: **Approved (2026-12-30)**
 - Date: 2026-12-30
 - Scope: Phase 3 only. No documents, search, incremental indexing, API or SDK.
 
@@ -181,4 +181,4 @@ Single runs on a laptop vary by up to a factor of two with its temperature, so s
 differences mean nothing. Nearly all remaining time is rust-analyzer itself, which always
 reads the whole project. Reusing work between revisions is Phase 5.
 
-Still open: ADR 0015.
+Phase 3 and ADR 0015 were approved after this review.

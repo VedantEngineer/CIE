@@ -47,8 +47,8 @@ its ID. A separate content hash shows that the body changed. See
 | 0 | Data model, evidence rules, dependency checks | Done |
 | 1 | Reading Git repositories and folders, versions, file storage | Done |
 | 2 | Parsing Rust, storing the graph in PostgreSQL | Done |
-| 3 | Calls, references, dependencies, test links, graph traversal | Built, measured and reviewed; awaiting approval |
-| 4 | Documents and search | Not started |
+| 3 | Calls, references, dependencies, test links, graph traversal | Done |
+| 4 | Documents and search | In progress |
 | 5 | Incremental indexing | Not started |
 | 6 | HTTP API, worker and Rust SDK | Not started |
 | 7–8 | Monitoring and coding-agent integrations | Not started |
