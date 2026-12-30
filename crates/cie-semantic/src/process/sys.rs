@@ -21,7 +21,7 @@ mod imp {
         if bytes == 0 {
             libc::RLIM_INFINITY
         } else {
-            bytes.min(libc::rlim_t::MAX)
+            bytes
         }
     }
 
@@ -30,7 +30,7 @@ mod imp {
         // the whole group, not just the immediate child.
         cmd.process_group(0);
 
-        let cpu_secs = limits.cpu_seconds.min(libc::rlim_t::MAX as u64) as libc::rlim_t;
+        let cpu_secs = limits.cpu_seconds;
         let mem_bytes = limit_bytes_or_infinity(limits.memory_bytes);
 
         // SAFETY: the closure only captures Copy integers and calls `setrlimit`,
