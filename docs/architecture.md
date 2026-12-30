@@ -86,7 +86,7 @@ Everything CIE stores is an Artifact, Entity, Relationship or Evidence record, s
 
 ### Entity kinds
 
-The core defines `Repository`, `Package`, `Module`, `Type`, `Function`, `Test`, `ConfigKey`, `Service`, `DocSection` and `ExternalDependency`. Domain extensions add namespaced kinds such as `monitoring.Operation`. The core treats extension kinds as opaque names with validated attributes.
+The core defines `Repository`, `Package`, `Module`, `Type`, `Function`, `Test`, `ConfigKey`, `Service`, `DocSection`, `ExternalDependency` and `PackageVersion`. Domain extensions add namespaced kinds such as `monitoring.Operation`. The core treats extension kinds as opaque names with validated attributes.
 
 ### Reference shape
 
@@ -167,7 +167,7 @@ Targets of operational relationships are external-record entities defined by a d
 
 1. A grade is never upgraded implicitly. Promotion requires a new evidence record from a stronger method.
 2. A relationship can hold several evidence records. Its effective grade is the strongest one valid at the queried revision.
-3. Every query states a minimum grade. Actions such as refactoring impact analysis default to verified or structural. Exploration may include inferred results.
+3. Every query has a minimum grade, by default structural. Inferred results are returned only when the caller asks for them (ADR 0018).
 4. Every returned edge carries its grade and evidence references.
 5. Operational evidence is time-bound. `EXECUTED_AS` requires an indexed Git revision that matches the deployment revision.
 6. Evidence becomes invalid when its source revision is superseded and it has not been re-derived.
@@ -309,7 +309,7 @@ Indexers run as sandboxed subprocesses launched by `cie-worker`, with CPU, memor
 - **CALLS.** SCIP records references, not call semantics. CIE combines a semantic reference to a callable symbol with a syntactic check that the occurrence sits in call position. The result is verified grade.
 - **REFERENCES, DEFINES, IMPLEMENTS, EXTENDS.** Taken directly from the semantic index at verified grade.
 - **CONTAINS, IMPORTS.** Taken from the syntax tree at structural grade, upgraded when the semantic index resolves the target.
-- **DEPENDS_ON.** Parsed from manifests and lockfiles (for example `Cargo.toml` and `package.json`) at declared grade. External packages become `ExternalDependency` entities identified by package URL, ecosystem and version, which also serves the future security consumer.
+- **DEPENDS_ON.** Parsed from manifests and lockfiles (for example `Cargo.toml` and `package.json`) at declared grade. The logical package, its resolved version and the declaration in a manifest are separate entities (`Package`, `PackageVersion`, `ExternalDependency`; see ADR 0018), which also serves the future security consumer.
 - **TESTS.** Derived from test-entity detection and call analysis, with name-based matches kept at inferred grade.
 
 ### When resolution fails
@@ -385,7 +385,7 @@ Each item in the returned `ContextBundle` carries the entity, artifact span, tex
 | `SymbolLookup`, `PathLookup` | Monitoring, ASES | Exact lookup through symbol and path indexes |
 | `Neighborhood` | Any | Bounded traversal from an entity over chosen kinds |
 | `ImpactOf` | ASES, security | Reverse traversal over `CALLS`, `REFERENCES` and `DEPENDS_ON` |
-| `DependentsOf` | Security | Reverse `DEPENDS_ON` from an `ExternalDependency` |
+| `DependentsOf` | Security | Reverse `DEPENDS_ON` from a `PackageVersion`, or from every version of a `Package` |
 | `ChangesBetween` | Monitoring, ASES | Entity and relationship difference between two revisions |
 
 The API stays domain-neutral. The monitoring adapter turns runtime attributes into `SymbolLookup` and `PathLookup` calls; CIE never sees the word incident.
@@ -546,7 +546,7 @@ Incident, alert and dashboard concepts remain in the monitoring system.
 
 ### Future consumers
 
-A security product would use `DependentsOf` over `ExternalDependency` entities. A second consumer such as monitoring is the test of whether the abstractions are truly reusable; any need that forces monitoring concepts into the core is a design defect to fix.
+A security product would use `DependentsOf` over `PackageVersion` entities. A second consumer such as monitoring is the test of whether the abstractions are truly reusable; any need that forces monitoring concepts into the core is a design defect to fix.
 
 ## API and SDK design
 

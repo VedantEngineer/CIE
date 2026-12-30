@@ -1,6 +1,7 @@
 # ADR 0017: Bounded graph traversal
 
-- Status: Proposed (implemented in Phase 3, awaiting review)
+- Status: Accepted (2026-12-30), on the condition that an incomplete result always says
+  so. ADR 0018 sets the default grade.
 - Date: 2026-12-30
 
 ## Context

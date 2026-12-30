@@ -1,6 +1,7 @@
 # ADR 0016: Semantic resolution from SCIP, and Cargo dependencies
 
-- Status: Proposed (implemented in Phase 3, awaiting review)
+- Status: Accepted (2026-12-30), on the condition that `Verified` and `Inferred` stay
+  strictly apart. Dependency identity is replaced by ADR 0018.
 - Date: 2026-12-30
 
 ## Context
@@ -34,20 +35,12 @@
 - A relationship proven at one place and guessed at another carries no guess marks.
 - **SCIP format.** The few fields needed are declared by hand with `prost`, so no
   protobuf compiler is needed. Only byte-based columns are accepted.
-- **Cargo.** `DEPENDS_ON` is read from `Cargo.toml` at `Declared` grade; the version
-  comes from `Cargo.lock`. The table it was declared in is the relationship's
-  qualifier, so a normal and a dev dependency stay apart.
-- **External dependencies** are identified by a package URL without a version, such as
-  `pkg:cargo/same-file`. The full URL with the version is stored as the symbol of each
-  revision.
+- **Cargo.** `DEPENDS_ON` is read from `Cargo.toml` and `Cargo.lock` at `Declared` grade.
+  ADR 0018 defines the entities.
 - Trait methods without a body are now entities, because calls resolve to them. This
   changes ADR 0010.
 
 ## Consequences
-- The architecture document says an external dependency is identified by URL,
-  ecosystem and version. Here the version is an attribute of the revision instead:
-  otherwise every upgrade would look like one dependency removed and another added.
-  **This needs a decision by the project owner.**
 - Only the workspace at the project root is indexed. Files of other workspaces inside
   the folder get guesses only; the statistics count them.
 - `Verified` means verified on at least one indexed target. Code for other targets, such

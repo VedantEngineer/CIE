@@ -1,6 +1,6 @@
 # Phase 3 Report: Semantic Relationships and Dependency Graph
 
-- Status: **Exit criterion measured, awaiting approval**
+- Status: **Reviewed; the requested changes are in progress**
 - Date: 2026-12-30
 - Scope: Phase 3 only. No documents, search, incremental indexing, API or SDK.
 
@@ -123,10 +123,16 @@ indexed a project this way.
 - Nothing joins the steps into a pipeline yet; the tests do it. The worker follows in
   Phase 6.
 
-## Open questions
+## Review (2026-12-30)
 
-1. Is an external dependency identified without its version, as implemented, or with it,
-   as the architecture document says?
-2. Are ADRs 0015, 0016 and 0017 accepted?
-3. `Inferred` calls are right in about 4 of 10 cases on walkdir. Is that useful enough to keep on by
-   default, or should queries start at `Structural`?
+Decisions of the project owner:
+
+1. The version is part of a dependency's identity, kept apart from the logical package
+   ([ADR 0018](../decisions/0018-dependency-identity-and-query-defaults.md)).
+2. ADR 0016 and ADR 0017 are accepted with conditions, stated in each.
+3. `Inferred` relationships are kept but returned only on request.
+
+Also requested: make the boundaries of projects that were not indexed visible, do not
+claim accuracy beyond the small labelled sample, and store faster.
+
+Still open: ADR 0015.

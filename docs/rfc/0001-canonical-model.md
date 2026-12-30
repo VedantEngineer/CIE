@@ -74,7 +74,8 @@ Required fields:
 ## 3. Entity Kinds
 
 Core kinds (v1):
-`Repository, Package, Module, Type, Function, Test, ConfigKey, Service, DocSection, ExternalDependency`.
+`Repository, Package, Module, Type, Function, Test, ConfigKey, Service, DocSection, ExternalDependency, PackageVersion`.
+`PackageVersion` was added by ADR 0018, which also defines how it relates to `Package` and `ExternalDependency`.
 
 Extension kinds are namespaced strings (e.g. `monitoring.Operation`) and treated as opaque by core; domain extensions register validators/semantics.
 
@@ -84,14 +85,14 @@ Validation rejects edges whose endpoints are not allowed for the kind, or that l
 
 | Kind | Class | Meaning | Allowed source kinds | Allowed target kinds | Typical evidence / grade |
 |---|---|---|---|---|---|
-| `CONTAINS` | Structural | Structural containment | Repository, Package, Module, Type, Function, Test, Service, Artifact-like container entities | Package, Module, Type, Function, Test, ConfigKey, DocSection, Service | Syntax tree / Structural |
+| `CONTAINS` | Structural | Structural containment | Repository, Package, Module, Type, Function, Test, Service, Artifact-like container entities | Package, Module, Type, Function, Test, ConfigKey, DocSection, Service; PackageVersion from Package only | Syntax tree / Structural; lockfile / Declared |
 | `DEFINES` | Semantic | Symbol definition | Module, Type, Function, Test, Service | Type, Function, Test, ConfigKey, Service, Module | Semantic index / Verified |
 | `REFERENCES` | Semantic | Symbol reference/use | Function, Type, Module, Test, Service, DocSection | Function, Type, Module, ConfigKey, Service, ExternalDependency | Semantic index / Verified |
 | `CALLS` | Semantic | Static call | Function, Test | Function | Semantic index + call-position syntax / Verified (ambiguous candidate: Inferred) |
 | `IMPLEMENTS` | Semantic | Type implements interface/trait | Type | Type | Semantic index / Verified |
 | `EXTENDS` | Semantic | Type/module extension/inheritance | Type, Module | Type, Module | Semantic index / Verified |
 | `IMPORTS` | Structural | Import/use dependency | Module, Package, Repository | Module, Package, ExternalDependency | Syntax / Structural (resolved upgrade allowed) |
-| `DEPENDS_ON` | Architectural | Declared or inferred dependency | Repository, Package, Module, Service | Package, ExternalDependency, Service, Module | Manifest-lockfile / Declared; inference / Inferred |
+| `DEPENDS_ON` | Architectural | Declared or inferred dependency | Repository, Package, Module, Service, ExternalDependency | Package, ExternalDependency, PackageVersion, Service, Module; ExternalDependency only to Package or PackageVersion | Manifest-lockfile / Declared; inference / Inferred |
 | `TESTS` | Structural | Test covers subject | Test, Function | Function, Type, Module, Service | Call/name analysis / Inferred (stronger when proven) |
 | `DOCUMENTS` | Document | Doc section describes code entity | DocSection | Any non-external core entity (Module, Type, Function, Service, ConfigKey, Package, Repository, Test) | Explicit ref / Declared; unresolved identifier or similarity / Inferred |
 | `CONFIGURES` | Declared | Config key affects entity | ConfigKey | Function, Type, Module, Service, Package, Repository | Parsed config + code ref / Declared |
@@ -155,6 +156,8 @@ Numeric/order semantics (static filtering only): `Inferred=0, Structural=1, Decl
 | Structural | Structural, Declared, Verified | Inferred |
 | Declared | Declared, Verified | Inferred, Structural |
 | Verified | Verified only | Inferred, Structural, Declared |
+
+A query that states no minimum grade uses `Structural`, so `Inferred` facts must be requested (ADR 0018).
 
 **Runtime selection (orthogonal to `min_grade`):** runtime relationships (`OBSERVED_IN`, `EXECUTED_AS`, `DEPLOYED_IN`) are selected by explicit query option `runtime = Exclude | Include | Only` (default `Exclude`).
 
