@@ -68,8 +68,26 @@ relates to a revision, and how the graph takes part in the ranking.
 - A second set needs no labels: the documentation of a function is the query, that function
   is the answer, and its documentation is left out of the index.
 
+## Embedding model: conditions (2026-12-30)
+
+Set by the project owner before any model was measured:
+
+- `bge-small-en-v1.5` is tried first. A larger model waits for its results, and Qdrant is
+  deferred.
+- Words, words with names, embeddings alone, and all three together are compared on the same
+  questions: the 27 labelled ones and the documentation sets, unchanged.
+- R@5, R@10, P@5, MRR, latency and memory are recorded.
+- The model is kept only if it improves retrieval meaningfully.
+- Graph expansion is opt-in for `ContextForTask` until a measurement justifies more.
+- The model runs locally. No source code or vector leaves the computer.
+- The model is one implementation of `EmbeddingProvider`, in an adapter crate. No other
+  crate knows it. Search must also work with no model at all.
+
+"Meaningfully" is fixed here, before measuring: words, names and embeddings together must
+beat words and names in R@10 by at least 0.05 on the labelled questions, and must not lose
+R@10 on the documentation questions of the three projects taken together.
+
 ## Not decided here
 
-The embedding model and the vector database. Both need a download, and the model is chosen
-by benchmark (ADR 0003). Until then dense retrieval runs only with a test stub that has no
+The vector database, and the embedding model until it is measured. Until then dense retrieval runs only with a test stub that has no
 understanding of meaning, and its results are not evidence for or against dense retrieval.
