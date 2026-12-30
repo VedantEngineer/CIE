@@ -5,6 +5,7 @@ use crate::resolve::{SemanticInput, SemanticOutput, resolve};
 use crate::scip::Index;
 use cie_core::ProducerRef;
 use prost::Message;
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 pub const RUST_ANALYZER_PRODUCER: &str = "cie-rust-analyzer-scip";
@@ -86,12 +87,18 @@ impl RustAnalyzerProvider {
     }
 
     /// One index for each target, in order. They run at the same time, each with its
-    /// own process limits.
+    /// own process limits. A project without a sign of platform-specific code is the
+    /// same on every target, so it is indexed only for the first.
     pub fn index(&self, project: &[ProjectFile]) -> Result<Vec<Index>, SemanticError> {
+        let needed = match names_a_platform(project) {
+            true => self.targets.len(),
+            false => 1,
+        };
         std::thread::scope(|scope| {
             let runs: Vec<_> = self
                 .targets
                 .iter()
+                .take(needed)
                 .map(|target| scope.spawn(|| self.index_target(project, target)))
                 .collect();
             runs.into_iter()
@@ -146,6 +153,22 @@ impl SemanticProvider for RustAnalyzerProvider {
     }
 }
 
+/// Whether any Rust file or manifest mentions a platform, in code or not. A false alarm
+/// costs time only, so the words are broad.
+fn names_a_platform(project: &[ProjectFile]) -> bool {
+    const WORDS: [&str; 15] = [
+        "target_", "[target", "::os::", "windows", "win32", "winapi", "unix", "linux", "libc",
+        "macos", "darwin", "apple", "android", "wasm", "bsd",
+    ];
+    project
+        .iter()
+        .filter(|file| file.path.ends_with(".rs") || file.path.ends_with("Cargo.toml"))
+        .any(|file| {
+            let text = String::from_utf8_lossy(file.bytes).to_ascii_lowercase();
+            WORDS.iter().any(|word| text.contains(word))
+        })
+}
+
 /// `rust-analyzer scip` builds and runs build scripts and procedural macros even
 /// when both are disabled in its configuration. Only replacing the build command
 /// stops it, so it is replaced by one that prints a version (ADR 0014).
@@ -190,13 +213,38 @@ fn is_safe_path(path: &str) -> bool {
             .all(|part| !part.is_empty() && part != "." && !part.ends_with(['.', ' ']))
 }
 
+fn is_code(path: &str) -> bool {
+    let file = path.rsplit('/').next().unwrap_or_default();
+    file.ends_with(".rs") || matches!(file, "Cargo.toml" | "Cargo.lock")
+}
+
+/// File names that Rust code or a manifest mentions, as in `include_str!("../a.md")`.
+fn mentioned_names<'a>(project: &[ProjectFile<'a>]) -> BTreeSet<&'a str> {
+    let others = project.iter().filter(|file| !is_code(file.path));
+    let names: BTreeSet<&str> = others
+        .filter_map(|file| file.path.rsplit('/').next())
+        .collect();
+    let mut found = BTreeSet::new();
+    for file in project.iter().filter(|file| is_code(file.path)) {
+        let text = String::from_utf8_lossy(file.bytes);
+        let words = text.split(['"', '\'', '/', '\\']);
+        found.extend(words.filter_map(|word| names.get(word)));
+    }
+    found
+}
+
+/// Writes what the indexer reads: code, and files that code mentions. A project can hold
+/// thousands of others, such as documents and images.
 fn write_project(root: &Path, project: &[ProjectFile]) -> Result<(), SemanticError> {
     std::fs::create_dir_all(root)?;
+    let mentioned = mentioned_names(project);
     for file in project {
         if !is_safe_path(file.path) {
             return Err(SemanticError::UnsafePath(file.path.to_owned()));
         }
-        if is_tool_config(file.path) {
+        let name = file.path.rsplit('/').next().unwrap_or_default();
+        let needed = is_code(file.path) || mentioned.contains(name);
+        if !needed || is_tool_config(file.path) {
             continue;
         }
         let path = root.join(file.path);
@@ -211,6 +259,49 @@ fn write_project(root: &Path, project: &[ProjectFile]) -> Result<(), SemanticErr
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_mention_of_a_platform_needs_every_target() {
+        let names = |path, text: &str| {
+            let bytes = text.as_bytes();
+            names_a_platform(&[ProjectFile { path, bytes }])
+        };
+        assert!(!names("src/lib.rs", "#[cfg(test)] mod tests {}"));
+        assert!(!names("README.md", "Runs on Windows."));
+        assert!(names("src/lib.rs", "#[cfg(windows)] fn f() {}"));
+        assert!(names("src/lib.rs", "use std::os::fd::AsFd;"));
+        assert!(names("src/lib.rs", "#[cfg(target_pointer_width = \"64\")]"));
+        assert!(names("a/Cargo.toml", "[target.'cfg(any())'.dependencies]"));
+    }
+
+    #[test]
+    fn the_copy_holds_code_and_what_code_mentions() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let files = [
+            (
+                "src/lib.rs",
+                "const A: &str = include_str!(\"../docs/used.md\");",
+            ),
+            ("docs/used.md", ""),
+            ("docs/other.md", ""),
+            ("Cargo.toml", "[lib]\npath = 'src/odd.in'"),
+            ("src/odd.in", ""),
+        ]
+        .map(|(path, text)| ProjectFile {
+            path,
+            bytes: text.as_bytes(),
+        });
+        write_project(temp.path(), &files).expect("write");
+        for file in &files {
+            let expected = file.path != "docs/other.md";
+            assert_eq!(
+                temp.path().join(file.path).exists(),
+                expected,
+                "{}",
+                file.path
+            );
+        }
+    }
 
     #[test]
     fn the_copy_stays_inside_and_leaves_out_tool_configuration() {
@@ -239,7 +330,11 @@ mod tests {
             "rust-toolchain.toml",
             "sub/rust-analyzer.toml",
         ]
-        .map(|path| ProjectFile { path, bytes: b"x" });
+        // Mentioned by the code, so that only the rule for tools can leave them out.
+        .map(|path| ProjectFile {
+            path,
+            bytes: br#""config.toml" "config" "rust-toolchain.toml" "rust-analyzer.toml""#,
+        });
         write_project(temp.path(), &files).expect("write");
         assert!(temp.path().join("src/lib.rs").exists());
         for file in &files[1..] {
