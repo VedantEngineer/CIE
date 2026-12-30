@@ -1,0 +1,256 @@
+{
+  "repo": "tests/benchmark/walkdir",
+  "evaluation": "Recall@5 and Recall@10 over relevant_entities; min_grade Structural; runtime Exclude",
+  "notes": "Written from the source before any search code existed (ADR 0020). Do not change a label to fit a result.",
+  "queries": [
+    {
+      "id": "t01",
+      "type": "ContextForTask",
+      "query": "Limit how many levels deep the walk descends",
+      "relevant_entities": [
+        "walkdir::WalkDir::max_depth",
+        "walkdir::IntoIter::skippable",
+        "walkdir::IntoIter::<Iterator>::next"
+      ]
+    },
+    {
+      "id": "t02",
+      "type": "ContextForTask",
+      "query": "Do not return entries that are too close to the root",
+      "relevant_entities": [
+        "walkdir::WalkDir::min_depth",
+        "walkdir::IntoIter::skippable"
+      ]
+    },
+    {
+      "id": "t03",
+      "type": "ContextForTask",
+      "query": "How is a symbolic link loop detected?",
+      "relevant_entities": [
+        "walkdir::IntoIter::check_loop",
+        "walkdir::Ancestor",
+        "walkdir::Ancestor::is_same::windows",
+        "walkdir::Ancestor::is_same::other",
+        "walkdir::error::Error::from_loop",
+        "walkdir::IntoIter::follow"
+      ]
+    },
+    {
+      "id": "t04",
+      "type": "ContextForTask",
+      "query": "Which ancestor directory caused a loop error?",
+      "relevant_entities": [
+        "walkdir::error::Error::loop_ancestor",
+        "walkdir::error::Error::from_loop",
+        "walkdir::error::ErrorInner"
+      ]
+    },
+    {
+      "id": "t05",
+      "type": "ContextForTask",
+      "query": "Follow symbolic links while walking",
+      "relevant_entities": [
+        "walkdir::WalkDir::follow_links",
+        "walkdir::IntoIter::follow",
+        "walkdir::IntoIter::handle_entry"
+      ]
+    },
+    {
+      "id": "t06",
+      "type": "ContextForTask",
+      "query": "What happens when the root path itself is a symbolic link?",
+      "relevant_entities": [
+        "walkdir::WalkDir::follow_root_links",
+        "walkdir::IntoIter::handle_entry"
+      ]
+    },
+    {
+      "id": "t07",
+      "type": "ContextForTask",
+      "query": "Stay on one device and do not cross mount points",
+      "relevant_entities": [
+        "walkdir::WalkDir::same_file_system",
+        "walkdir::IntoIter::is_same_file_system",
+        "walkdir::util::device_num::unix",
+        "walkdir::util::device_num::windows",
+        "walkdir::util::device_num::other"
+      ]
+    },
+    {
+      "id": "t08",
+      "type": "ContextForTask",
+      "query": "Return the contents of a directory before the directory itself",
+      "relevant_entities": [
+        "walkdir::WalkDir::contents_first",
+        "walkdir::IntoIter::get_deferred_dir",
+        "walkdir::IntoIter::handle_entry"
+      ]
+    },
+    {
+      "id": "t09",
+      "type": "ContextForTask",
+      "query": "Skip hidden files and do not descend into hidden directories",
+      "relevant_entities": [
+        "walkdir::IntoIter::filter_entry",
+        "walkdir::FilterEntry",
+        "walkdir::FilterEntry::<Iterator>::next",
+        "walkdir::FilterEntry::filter_entry"
+      ]
+    },
+    {
+      "id": "t10",
+      "type": "ContextForTask",
+      "query": "Stop reading the directory I am currently in",
+      "relevant_entities": [
+        "walkdir::IntoIter::skip_current_dir",
+        "walkdir::FilterEntry::skip_current_dir",
+        "walkdir::IntoIter::pop"
+      ]
+    },
+    {
+      "id": "t11",
+      "type": "ContextForTask",
+      "query": "What does the code do when too many directory handles are open?",
+      "relevant_entities": [
+        "walkdir::IntoIter::push",
+        "walkdir::DirList::close",
+        "walkdir::WalkDir::max_open",
+        "walkdir::DirList"
+      ]
+    },
+    {
+      "id": "t12",
+      "type": "ContextForTask",
+      "query": "Where are the entries of a directory sorted?",
+      "relevant_entities": [
+        "walkdir::IntoIter::push",
+        "walkdir::WalkDir::sort_by",
+        "walkdir::WalkDir::sort_by_key",
+        "walkdir::WalkDir::sort_by_file_name"
+      ]
+    },
+    {
+      "id": "t13",
+      "type": "ContextForTask",
+      "query": "Turn a walkdir error into a standard I/O error",
+      "relevant_entities": [
+        "walkdir::error::Error::into_io_error",
+        "walkdir::error::Error::<From<Error>>::from",
+        "walkdir::error::Error::io_error"
+      ]
+    },
+    {
+      "id": "t14",
+      "type": "ContextForTask",
+      "query": "Path of the entry that caused an error",
+      "relevant_entities": [
+        "walkdir::error::Error::path",
+        "walkdir::error::ErrorInner"
+      ]
+    },
+    {
+      "id": "t15",
+      "type": "ContextForTask",
+      "query": "Text shown to the user for an error",
+      "relevant_entities": [
+        "walkdir::error::Error::<Display>::fmt",
+        "walkdir::error::Error::<Error>::description"
+      ]
+    },
+    {
+      "id": "t16",
+      "type": "ContextForTask",
+      "query": "Read the inode number of an entry",
+      "relevant_entities": [
+        "walkdir::dent::DirEntryExt::ino",
+        "walkdir::dent::DirEntry::<DirEntryExt>::ino",
+        "walkdir::dent::DirEntryExt"
+      ]
+    },
+    {
+      "id": "t17",
+      "type": "ContextForTask",
+      "query": "Was this entry reached through a symbolic link?",
+      "relevant_entities": [
+        "walkdir::dent::DirEntry::path_is_symlink",
+        "walkdir::dent::DirEntry::file_type"
+      ]
+    },
+    {
+      "id": "t18",
+      "type": "ContextForTask",
+      "query": "File size and modification time of an entry",
+      "relevant_entities": [
+        "walkdir::dent::DirEntry::metadata",
+        "walkdir::dent::DirEntry::metadata_internal::windows",
+        "walkdir::dent::DirEntry::metadata_internal::other"
+      ]
+    },
+    {
+      "id": "t19",
+      "type": "ContextForTask",
+      "query": "Build an entry from a path instead of from a directory listing",
+      "relevant_entities": [
+        "walkdir::dent::DirEntry::from_path::unix",
+        "walkdir::dent::DirEntry::from_path::windows",
+        "walkdir::dent::DirEntry::from_path::other"
+      ]
+    },
+    {
+      "id": "t20",
+      "type": "ContextForTask",
+      "query": "Tests for symbolic link loops",
+      "relevant_entities": [
+        "walkdir::tests::recursive::sym_loop_detect",
+        "walkdir::tests::recursive::sym_self_loop_no_error",
+        "walkdir::tests::recursive::sym_file_self_loop_io_error",
+        "walkdir::tests::recursive::sym_dir_self_loop_io_error",
+        "walkdir::tests::recursive::sym_noloop"
+      ]
+    },
+    {
+      "id": "t21",
+      "type": "ContextForTask",
+      "query": "Tests for the depth limits",
+      "relevant_entities": [
+        "walkdir::tests::recursive::max_depth_0",
+        "walkdir::tests::recursive::max_depth_1",
+        "walkdir::tests::recursive::max_depth_2",
+        "walkdir::tests::recursive::min_depth_1",
+        "walkdir::tests::recursive::min_depth_2",
+        "walkdir::tests::recursive::min_max_depth_diff_nada",
+        "walkdir::tests::recursive::min_max_depth_diff_0",
+        "walkdir::tests::recursive::min_max_depth_diff_1"
+      ]
+    },
+    {
+      "id": "t22",
+      "type": "ContextForTask",
+      "query": "Create a temporary directory for a test and remove it afterwards",
+      "relevant_entities": [
+        "walkdir::tests::util::TempDir",
+        "walkdir::tests::util::TempDir::new",
+        "walkdir::tests::util::TempDir::<Drop>::drop",
+        "walkdir::tests::util::Dir::tmp"
+      ]
+    },
+    {
+      "id": "t23",
+      "type": "ContextForTask",
+      "query": "Create symbolic links in tests",
+      "relevant_entities": [
+        "walkdir::tests::util::Dir::symlink_file",
+        "walkdir::tests::util::Dir::symlink_dir"
+      ]
+    },
+    {
+      "id": "t24",
+      "type": "ContextForTask",
+      "query": "Print the results of a walk as a tree on the command line",
+      "relevant_entities": [
+        "walkdir_bin::main::print_paths_tree",
+        "walkdir_bin::main::try_main"
+      ]
+    }
+  ]
+}
