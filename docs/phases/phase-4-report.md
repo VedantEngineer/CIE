@@ -1,9 +1,8 @@
 # Phase 4 report: documents and search
 
-- Status: **In review.** The embedding adapter is approved, and ADR 0020 in principle. The amendments
-  asked for are made.
+- Status: **Approved** by the project owner on 2026-12-30.
 - Date: 2026-12-30
-- Decision record: [ADR 0020](../decisions/0020-documents-and-search.md), proposed
+- Decision record: [ADR 0020](../decisions/0020-documents-and-search.md), accepted
 
 ## Built
 

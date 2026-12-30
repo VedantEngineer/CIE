@@ -1,7 +1,6 @@
 # ADR 0020: Documents, chunks and search
 
-- Status: Proposed (Phase 4). Approved in principle on 2026-12-30; the amendments asked for
-  are in this text, which waits for final acceptance.
+- Status: Accepted (2026-12-30)
 - Date: 2026-12-30
 
 ## Context
