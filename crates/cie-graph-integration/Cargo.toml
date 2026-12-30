@@ -13,6 +13,7 @@ cie-parsing.workspace = true
 cie-graph.workspace = true
 cie-evidence.workspace = true
 cie-relationships.workspace = true
+cie-semantic.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 async-trait.workspace = true

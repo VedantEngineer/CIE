@@ -1,9 +1,15 @@
 ﻿#![deny(unsafe_code)]
 
-//! Semantic indexers and bounded graph traversal for CIE (Phase 3).
+//! Semantic indexers for CIE (Phase 3): runs them and grades what they report.
 //!
 //! ADR-0014: unsafe OS FFI (`pre_exec`/`setrlimit`/process groups on Unix, Job Objects
 //! on Windows) is confined to the single small module `process::sys`, which opts
 //! back into `unsafe_code` locally and is exercised by `process` tests.
 
 pub mod process;
+pub mod provider;
+pub mod resolve;
+pub mod scip;
+
+pub use provider::{ProjectFile, RustAnalyzerProvider, SemanticError, SemanticProvider};
+pub use resolve::{SemanticFile, SemanticInput, SemanticOutput, SemanticStats, resolve};

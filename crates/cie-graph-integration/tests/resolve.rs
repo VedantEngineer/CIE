@@ -1,0 +1,251 @@
+//! Resolver invariants, checked with indexes written by hand so that they hold
+//! without rust-analyzer.
+
+mod common;
+
+use cie_core::{EvidenceGrade, ProducerRef};
+use cie_relationships::{ValidationOptions, validate_batch};
+use cie_semantic::scip::{Document, Index, Occurrence};
+use cie_semantic::{SemanticOutput, resolve};
+use common::{Project, edges, registrations};
+use std::collections::BTreeMap;
+
+const PATH: &str = "src/lib.rs";
+use EvidenceGrade::{Inferred, Verified};
+
+fn indexer() -> ProducerRef {
+    ProducerRef::new("test-indexer", "1")
+}
+
+/// The `nth` whole-word `name` in `text`.
+fn occurrence(text: &str, name: &str, nth: usize, symbol: &str, definition: bool) -> Occurrence {
+    let word = |c: Option<char>| c.is_some_and(|c| c.is_alphanumeric() || c == '_');
+    let at = text
+        .match_indices(name)
+        .map(|(i, _)| i)
+        .filter(|i| {
+            !word(text[..*i].chars().last()) && !word(text[i + name.len()..].chars().next())
+        })
+        .nth(nth)
+        .unwrap_or_else(|| panic!("no {name} #{nth}"));
+    let line = text[..at].matches('\n').count() as i32;
+    let start = (at - text[..at].rfind('\n').map_or(0, |i| i + 1)) as i32;
+    Occurrence {
+        range: vec![line, start, start + name.len() as i32],
+        symbol: symbol.into(),
+        symbol_roles: definition.into(),
+    }
+}
+
+fn index(occurrences: Vec<Occurrence>) -> Index {
+    Index {
+        documents: vec![Document {
+            relative_path: PATH.into(),
+            occurrences,
+            position_encoding: 1,
+        }],
+    }
+}
+
+fn run(source: &str, index: &Index) -> SemanticOutput {
+    let project = Project::new(vec![(PATH.into(), source.as_bytes().to_vec())]);
+    let out = project.with_input(|input| resolve(input, index, &indexer()));
+    let combined = project.combined(&out.batch);
+    let known = BTreeMap::new();
+    let registrations = registrations(indexer());
+    let options = ValidationOptions::new(&project.revision, &known, &registrations);
+    validate_batch(&combined, &options).expect("output must be valid");
+    out
+}
+
+fn found(out: &SemanticOutput) -> Vec<(String, String, String, EvidenceGrade)> {
+    edges(&out.batch)
+        .into_iter()
+        .filter(|(kind, ..)| kind != "DEFINES")
+        .collect()
+}
+
+fn edge(
+    kind: &str,
+    source: &str,
+    target: &str,
+    grade: EvidenceGrade,
+) -> (String, String, String, EvidenceGrade) {
+    (kind.into(), source.into(), target.into(), grade)
+}
+
+#[test]
+fn calls_and_references_are_told_apart() {
+    let src =
+        "fn callee() {}\nfn caller() { callee(); callee(); }\nfn user() { let f = callee; }\n";
+    let out = run(
+        src,
+        &index(vec![
+            occurrence(src, "callee", 0, "s callee().", true),
+            occurrence(src, "callee", 1, "s callee().", false),
+            occurrence(src, "callee", 2, "s callee().", false),
+            occurrence(src, "callee", 3, "s callee().", false),
+        ]),
+    );
+    assert_eq!(
+        found(&out),
+        [
+            edge("CALLS", "root::caller", "root::callee", Verified),
+            edge("REFERENCES", "root::user", "root::callee", Verified),
+        ]
+    );
+    let call = out.batch.relationships.iter();
+    let call = call.filter(|r| r.kind.as_str() == "CALLS");
+    assert_eq!(call.map(|r| r.evidence.len()).collect::<Vec<_>>(), [2]);
+    let callee = out.batch.entities.iter().find(|e| e.name == "callee");
+    let symbol = callee.and_then(|e| e.symbol.as_ref()).expect("symbol");
+    assert_eq!(symbol.0, "s callee().");
+}
+
+#[test]
+fn unresolved_calls_are_never_verified() {
+    // The index knows nothing about code disabled by `cfg`.
+    let src = "struct A;\nimpl A { fn go(&self) {} }\nstruct B;\nimpl B { fn go(&self) {} }\nfn go() {}\n\
+               fn f(a: A) { a.go(); go(); A::go(&a); a.nothing(); }\n";
+    let out = run(src, &index(vec![]));
+    assert_eq!(
+        found(&out),
+        [
+            edge("CALLS", "root::f", "root::A::go", Inferred),
+            edge("CALLS", "root::f", "root::B::go", Inferred),
+            edge("CALLS", "root::f", "root::go", Inferred),
+        ]
+    );
+    assert_eq!(out.stats.unresolved_calls, 4);
+    assert_eq!(out.stats.calls_without_candidates, 1);
+    for call in &out.batch.relationships {
+        assert_eq!(call.attrs.get("ambiguous"), Some(&true.into()));
+    }
+}
+
+#[test]
+fn a_verified_call_suggests_the_alternatives_of_its_target() {
+    let src = "#[cfg(unix)]\nfn num() {}\n#[cfg(windows)]\nfn num() {}\nfn f() { num(); }\n";
+    let out = run(
+        src,
+        &index(vec![
+            occurrence(src, "num", 1, "s num().", true),
+            occurrence(src, "num", 2, "s num().", false),
+        ]),
+    );
+    assert_eq!(
+        found(&out),
+        [
+            edge("CALLS", "root::f", "root::num::unix", Inferred),
+            edge("CALLS", "root::f", "root::num::windows", Verified),
+        ]
+    );
+}
+
+#[test]
+fn a_symbol_with_two_definitions_does_not_verify_a_call() {
+    let src = "#[cfg(unix)]\nfn dup() {}\n#[cfg(windows)]\nfn dup() {}\nfn f() { dup(); }\n";
+    let out = run(
+        src,
+        &index(vec![
+            occurrence(src, "dup", 0, "s dup().", true),
+            occurrence(src, "dup", 1, "s dup().", true),
+            occurrence(src, "dup", 2, "s dup().", false),
+        ]),
+    );
+    assert_eq!(out.stats.ambiguous_symbols, 1);
+    let calls = found(&out);
+    assert_eq!(calls.len(), 2);
+    assert!(
+        calls
+            .iter()
+            .all(|(kind, _, _, g)| kind == "CALLS" && *g == Inferred)
+    );
+}
+
+#[test]
+fn traits_give_implements_overrides_and_extends() {
+    let src = "trait Base { fn a(&self); }\ntrait Sub: Base { fn b(&self) {} }\nstruct T;\n\
+               impl Base for T { fn a(&self) { fn a() {} } }\nimpl Sub for T {}\n";
+    let out = run(
+        src,
+        &index(vec![
+            occurrence(src, "Base", 0, "s Base#", true),
+            occurrence(src, "a", 0, "s Base#a().", true),
+            occurrence(src, "Sub", 0, "s Sub#", true),
+            occurrence(src, "Base", 1, "s Base#", false),
+            occurrence(src, "T", 0, "s T#", true),
+            occurrence(src, "Base", 2, "s Base#", false),
+            occurrence(src, "T", 1, "s T#", false),
+            occurrence(src, "a", 1, "s impl#[T][Base]a().", true),
+            occurrence(src, "Sub", 1, "s Sub#", false),
+            occurrence(src, "T", 2, "s T#", false),
+        ]),
+    );
+    let got: Vec<_> = found(&out)
+        .into_iter()
+        .filter(|(kind, ..)| kind != "REFERENCES")
+        .collect();
+    assert_eq!(
+        got,
+        [
+            edge("EXTENDS", "root::Sub", "root::Base", Verified),
+            edge("IMPLEMENTS", "root::T", "root::Base", Verified),
+            edge("IMPLEMENTS", "root::T", "root::Sub", Verified),
+            edge("OVERRIDES", "root::T::<Base>::a", "root::Base::a", Verified),
+        ]
+    );
+}
+
+#[test]
+fn tests_are_linked_by_call_and_by_name() {
+    let src = "struct W;\nimpl W { fn new() {} }\nfn max_open() {}\nfn go() {}\n\
+               #[test]\nfn small_max_open() { W::new(); }\n#[test]\nfn go_fast() {}\n";
+    let out = run(
+        src,
+        &index(vec![
+            occurrence(src, "W", 0, "s W#", true),
+            occurrence(src, "new", 0, "s W#new().", true),
+            occurrence(src, "new", 1, "s W#new().", false),
+        ]),
+    );
+    let tests: Vec<_> = found(&out)
+        .into_iter()
+        .filter(|(kind, ..)| kind == "TESTS")
+        .collect();
+    assert_eq!(
+        tests,
+        [
+            edge("TESTS", "root::small_max_open", "root::W", Inferred),
+            edge("TESTS", "root::small_max_open", "root::W::new", Inferred),
+            edge("TESTS", "root::small_max_open", "root::max_open", Inferred),
+        ]
+    );
+}
+
+#[test]
+fn hostile_or_foreign_documents_are_ignored() {
+    let src = "fn é() {}\n";
+    let bad = |range: Vec<i32>| Occurrence {
+        range,
+        symbol: "s x().".into(),
+        symbol_roles: 1,
+    };
+    let mut index = index(vec![
+        bad(vec![]),
+        bad(vec![0, 4, 5]), // inside a character
+        bad(vec![-1, 0, 1]),
+        bad(vec![0, 9, 1]),
+        bad(vec![i32::MAX, i32::MAX, i32::MAX]),
+        bad(vec![0, 0, 9, i32::MAX]),
+    ]);
+    let mut utf16 = index.documents[0].clone();
+    utf16.position_encoding = 2;
+    let mut foreign = index.documents[0].clone();
+    foreign.relative_path = "../elsewhere.rs".into();
+    index.documents.extend([utf16, foreign]);
+    let out = run(src, &index);
+    assert_eq!(out.stats.skipped_documents, 2);
+    assert_eq!(out.stats.mapped_symbols, 0);
+    assert!(out.batch.relationships.is_empty());
+}

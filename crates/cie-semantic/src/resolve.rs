@@ -1,0 +1,627 @@
+//! Turns a SCIP index into graded relationships between known entities.
+//!
+//! A symbol is mapped to an entity by where it is defined, never by its text
+//! (RFC 0002). Facts taken from the index are `Verified`. Calls the index does not
+//! resolve become `Inferred` candidates marked `ambiguous`, and links from tests
+//! are always `Inferred` (ADR 0016).
+
+use crate::scip::{Index, Occurrence, SymbolClass, symbol_class};
+use cie_core::ids::{canonical_evidence_ref, derive_evidence_id, derive_relationship_id};
+use cie_core::syntax::{CallForm, CallSite, SyntaxFacts};
+use cie_core::{
+    ArtifactId, Attributes, Entity, EntityKey, EntityKind, Evidence, EvidenceGrade, EvidenceId,
+    EvidenceMethod, EvidenceRef, ExtractionBatch, ProducerRef, Relationship, RelationshipId,
+    RelationshipKind, RevisionId, RevisionRange, SourceSpan, SymbolId,
+};
+use std::collections::{BTreeMap, BTreeSet};
+
+pub const HEURISTIC_PRODUCER: &str = "cie-semantic-heuristics";
+/// A name shared by more functions than this says nothing useful.
+const MAX_CANDIDATES: usize = 16;
+
+/// One source file with the result of its syntax pass.
+#[derive(Debug, Clone, Copy)]
+pub struct SemanticFile<'a> {
+    pub artifact_id: &'a ArtifactId,
+    /// Project-relative, `/`-separated.
+    pub path: &'a str,
+    pub text: &'a str,
+    pub syntax: &'a SyntaxFacts,
+}
+
+/// One revision as the syntax pass left it.
+#[derive(Debug, Clone, Copy)]
+pub struct SemanticInput<'a> {
+    pub revision: &'a RevisionId,
+    pub valid_from: u64,
+    pub files: &'a [SemanticFile<'a>],
+    pub entities: &'a [Entity],
+    /// Only `CONTAINS` is read.
+    pub relationships: &'a [Relationship],
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SemanticStats {
+    pub documents: usize,
+    /// Documents of unknown files or with an unsupported position encoding.
+    pub skipped_documents: usize,
+    pub mapped_symbols: usize,
+    /// Symbols defined by more than one entity; their uses are not `Verified`.
+    pub ambiguous_symbols: usize,
+    pub unresolved_calls: usize,
+    /// Unresolved calls with no candidate, or too many.
+    pub calls_without_candidates: usize,
+}
+
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct SemanticOutput {
+    /// The input entities, with symbols added, and the new relationships.
+    pub batch: ExtractionBatch,
+    pub stats: SemanticStats,
+}
+
+/// Producer of the `Inferred` facts. Separate from the indexer, so that trusting
+/// the indexer never extends to guesses.
+pub fn heuristic_producer() -> ProducerRef {
+    ProducerRef::new(HEURISTIC_PRODUCER, env!("CARGO_PKG_VERSION"))
+}
+
+struct Reference<'a> {
+    start: u32,
+    symbol: &'a str,
+    locator: String,
+}
+
+/// Whether an entity is test support code, by the usual module names.
+fn in_tests(entity: &Entity) -> bool {
+    let mut segments = entity.qualified_name.split("::");
+    segments.any(|s| s == "tests" || s == "test")
+}
+
+/// The shared name of `cfg` alternatives: `a::f` for `a::f::unix`. `None` for an
+/// entity that has no alternatives.
+fn alternatives_of(entity: &Entity) -> Option<&str> {
+    let (base, _) = entity.qualified_name.rsplit_once("::")?;
+    (base.rsplit("::").next() == Some(entity.name.as_str())).then_some(base)
+}
+
+/// Byte offset where each line starts.
+fn line_starts(text: &str) -> Vec<usize> {
+    std::iter::once(0)
+        .chain(text.match_indices('\n').map(|(i, _)| i + 1))
+        .collect()
+}
+
+/// Byte range of an occurrence, or `None` when it does not fit the text.
+fn byte_range(occurrence: &Occurrence, lines: &[usize], text: &str) -> Option<(usize, usize)> {
+    let (line, start, end_line, end) = match *occurrence.range.as_slice() {
+        [line, start, end] => (line, start, line, end),
+        [line, start, end_line, end] => (line, start, end_line, end),
+        _ => return None,
+    };
+    let offset = |line: i32, column: i32| {
+        let base = lines.get(usize::try_from(line).ok()?)?;
+        base.checked_add(usize::try_from(column).ok()?)
+    };
+    let range = (offset(line, start)?, offset(end_line, end)?);
+    text.get(range.0..range.1).map(|_| range)
+}
+
+struct Resolver<'a> {
+    input: &'a SemanticInput<'a>,
+    indexer: &'a ProducerRef,
+    heuristics: ProducerRef,
+    by_key: BTreeMap<&'a EntityKey, &'a Entity>,
+    parent: BTreeMap<&'a EntityKey, &'a EntityKey>,
+    /// Entities located in each artifact.
+    by_artifact: BTreeMap<&'a ArtifactId, Vec<&'a Entity>>,
+    relationships: BTreeMap<RelationshipId, Relationship>,
+    evidence: BTreeMap<EvidenceId, Evidence>,
+    stats: SemanticStats,
+}
+
+impl<'a> Resolver<'a> {
+    fn new(input: &'a SemanticInput<'a>, indexer: &'a ProducerRef) -> Self {
+        let mut by_artifact: BTreeMap<_, Vec<_>> = BTreeMap::new();
+        for entity in input.entities {
+            if let Some(span) = &entity.location {
+                by_artifact
+                    .entry(&span.artifact_id)
+                    .or_default()
+                    .push(entity);
+            }
+        }
+        Self {
+            input,
+            indexer,
+            heuristics: heuristic_producer(),
+            by_key: input.entities.iter().map(|e| (&e.key, e)).collect(),
+            parent: input
+                .relationships
+                .iter()
+                .filter(|r| r.kind == RelationshipKind::Contains)
+                .map(|r| (&r.target, &r.source))
+                .collect(),
+            by_artifact,
+            relationships: BTreeMap::new(),
+            evidence: BTreeMap::new(),
+            stats: SemanticStats::default(),
+        }
+    }
+
+    fn parent(&self, entity: &Entity) -> Option<&'a Entity> {
+        self.by_key.get(*self.parent.get(&entity.key)?).copied()
+    }
+
+    /// The smallest matching entity around `byte`.
+    fn innermost(
+        &self,
+        file: &SemanticFile,
+        byte: u32,
+        accept: impl Fn(&Entity) -> bool,
+    ) -> Option<&'a Entity> {
+        self.by_artifact
+            .get(file.artifact_id)?
+            .iter()
+            .filter(|e| accept(e))
+            .filter_map(|e| Some((e.location.as_ref()?, *e)))
+            .filter(|(s, _)| (s.start_byte..s.end_byte).contains(&byte))
+            .min_by_key(|(s, _)| s.end_byte - s.start_byte)
+            .map(|(_, e)| e)
+    }
+
+    /// The function, type or module whose code contains `byte`.
+    fn enclosing(&self, file: &SemanticFile, byte: u32) -> Option<&'a Entity> {
+        self.innermost(file, byte, |_| true).or_else(|| {
+            let module = file.syntax.module.as_ref()?;
+            self.by_key.get(module).copied()
+        })
+    }
+
+    /// The entity a definition occurrence introduces.
+    fn defined(
+        &self,
+        file: &SemanticFile,
+        occurrence: &Occurrence,
+        range: (usize, usize),
+    ) -> Option<&'a Entity> {
+        let class = symbol_class(&occurrence.symbol);
+        if class == SymbolClass::Namespace && range.0 == 0 {
+            // A file module is defined by the whole file.
+            return self.by_key.get(file.syntax.module.as_ref()?).copied();
+        }
+        let accepts = |kind: &EntityKind| match class {
+            SymbolClass::Namespace => *kind == EntityKind::Module,
+            SymbolClass::Type => *kind == EntityKind::Type,
+            SymbolClass::Callable => matches!(kind, EntityKind::Function | EntityKind::Test),
+            SymbolClass::Other => false,
+        };
+        // The innermost item of any kind must be the one named here; otherwise this
+        // is a part of it, such as a field or an enum variant.
+        let entity = self.innermost(file, range.0 as u32, |_| true)?;
+        let text = &file.text[range.0..range.1];
+        let same_name = text.trim_start_matches("r#") == entity.name.trim_start_matches("r#");
+        (accepts(&entity.kind) && same_name).then_some(entity)
+    }
+
+    fn emit(
+        &mut self,
+        kind: RelationshipKind,
+        source: &Entity,
+        target: &Entity,
+        attrs: Attributes,
+        verified: bool,
+        reference: EvidenceRef,
+    ) {
+        let (producer, method, grade) = if verified {
+            let method = EvidenceMethod::SemanticIndex;
+            (self.indexer, method, EvidenceGrade::Verified)
+        } else {
+            let method = EvidenceMethod::Heuristic;
+            (&self.heuristics, method, EvidenceGrade::Inferred)
+        };
+        let evidence_id = derive_evidence_id(
+            &producer.name,
+            &producer.version,
+            self.input.revision,
+            &canonical_evidence_ref(&reference),
+        );
+        self.evidence
+            .entry(evidence_id.clone())
+            .or_insert_with(|| Evidence {
+                id: evidence_id.clone(),
+                method,
+                static_grade: Some(grade),
+                confidence: None,
+                producer: producer.clone(),
+                revision: self.input.revision.clone(),
+                reference,
+            });
+        let id = derive_relationship_id(kind.as_str(), &source.key, &target.key, None);
+        let relationship = self
+            .relationships
+            .entry(id.clone())
+            .or_insert_with(|| Relationship {
+                id,
+                kind,
+                source: source.key.clone(),
+                target: target.key.clone(),
+                attrs: Attributes::new(),
+                valid: RevisionRange::open_from(self.input.valid_from),
+                evidence: Vec::new(),
+            });
+        relationship.attrs.extend(attrs);
+        if let Err(at) = relationship.evidence.binary_search(&evidence_id) {
+            relationship.evidence.insert(at, evidence_id);
+        }
+    }
+
+    fn verified(
+        &mut self,
+        kind: RelationshipKind,
+        source: &Entity,
+        target: &Entity,
+        locator: &str,
+    ) {
+        let locator = locator.to_owned();
+        let reference = EvidenceRef::IndexRecord { locator };
+        self.emit(kind, source, target, Attributes::new(), true, reference);
+    }
+
+    /// Functions a call of this form could mean, judged by name only.
+    fn candidates(&self, call: &CallSite, caller: &Entity) -> Vec<&'a Entity> {
+        let owner_of_caller = self.parent(caller).map(|p| p.name.as_str());
+        self.input
+            .entities
+            .iter()
+            .filter(|e| e.kind == EntityKind::Function && e.name == call.name)
+            // Library code does not call test helpers.
+            .filter(|e| !in_tests(e) || in_tests(caller) || caller.kind == EntityKind::Test)
+            .filter(|e| {
+                let Some(owner) = self.parent(e) else {
+                    return false;
+                };
+                let is_method = owner.kind == EntityKind::Type;
+                match &call.form {
+                    CallForm::Method => is_method,
+                    CallForm::Free => !is_method,
+                    CallForm::Path(path) => match path.as_str() {
+                        "Self" => Some(owner.name.as_str()) == owner_of_caller,
+                        "self" | "super" | "crate" => !is_method,
+                        path => owner.name == path,
+                    },
+                }
+            })
+            .collect()
+    }
+
+    fn infer_calls(&mut self, call: &CallSite, caller: &Entity, targets: &[&Entity]) {
+        self.stats.unresolved_calls += 1;
+        if targets.is_empty() || targets.len() > MAX_CANDIDATES {
+            self.stats.calls_without_candidates += 1;
+            return;
+        }
+        let Some(span) = self.call_span(call, caller) else {
+            return;
+        };
+        for target in targets {
+            let attrs = Attributes::from([
+                ("ambiguous".to_owned(), true.into()),
+                ("candidates".to_owned(), targets.len().into()),
+            ]);
+            let reference = EvidenceRef::SourceSpan { span: span.clone() };
+            self.emit(
+                RelationshipKind::Calls,
+                caller,
+                target,
+                attrs,
+                false,
+                reference,
+            );
+        }
+    }
+
+    /// A call resolved on this platform reaches the `cfg` alternatives of its target
+    /// on others, which the index cannot see.
+    fn infer_alternatives(&mut self, call: &CallSite, caller: &Entity, target: &Entity) {
+        // A caller that is itself an alternative exists on some platforms only.
+        let Some(base) = alternatives_of(target).filter(|_| alternatives_of(caller).is_none())
+        else {
+            return;
+        };
+        let input = self.input;
+        let others = input.entities.iter().filter(|e| {
+            e.kind == EntityKind::Function
+                && e.key != target.key
+                && alternatives_of(e) == Some(base)
+        });
+        let Some(span) = self.call_span(call, caller) else {
+            return;
+        };
+        for other in others {
+            let attrs = Attributes::from([("cfg_alternative".to_owned(), true.into())]);
+            let reference = EvidenceRef::SourceSpan { span: span.clone() };
+            let kind = RelationshipKind::Calls;
+            self.emit(kind, caller, other, attrs, false, reference);
+        }
+    }
+
+    fn call_span(&self, call: &CallSite, caller: &Entity) -> Option<SourceSpan> {
+        let artifact_id = &caller.location.as_ref()?.artifact_id;
+        let file = self
+            .input
+            .files
+            .iter()
+            .find(|f| f.artifact_id == artifact_id)?;
+        let before = &file.text[..call.start_byte as usize];
+        let line = before.matches('\n').count() as u32 + 1;
+        let column = (before.len() - before.rfind('\n').map_or(0, |i| i + 1)) as u32 + 1;
+        Some(SourceSpan {
+            artifact_id: artifact_id.clone(),
+            start_byte: call.start_byte,
+            end_byte: call.end_byte,
+            start_line: line,
+            start_col: column,
+            end_line: line,
+            end_col: column + (call.end_byte - call.start_byte),
+        })
+    }
+
+    /// Links tests to what they appear to cover: code they call, the type that owns
+    /// it, and functions whose name is part of the test's name.
+    fn infer_tests(&mut self) {
+        let subjects: Vec<&'a Entity> = (self.input.entities.iter())
+            .filter(|e| e.kind == EntityKind::Function && !in_tests(e))
+            .collect();
+        let mut links: BTreeMap<(&EntityKey, &EntityKey), &str> = BTreeMap::new();
+        for call in self.relationships.values() {
+            let (Some(source), Some(target)) =
+                (self.by_key.get(&call.source), self.by_key.get(&call.target))
+            else {
+                continue;
+            };
+            let guessed = ["ambiguous", "cfg_alternative"]
+                .iter()
+                .any(|key| call.attrs.contains_key(*key));
+            if call.kind != RelationshipKind::Calls
+                || source.kind != EntityKind::Test
+                || in_tests(target)
+                || guessed
+            {
+                continue;
+            }
+            links.insert((&source.key, &target.key), "call");
+            if let Some(owner) = self.parent(target).filter(|o| o.kind == EntityKind::Type) {
+                links.insert((&source.key, &owner.key), "call");
+            }
+        }
+        for test in self.input.entities {
+            if test.kind != EntityKind::Test {
+                continue;
+            }
+            let name = format!("_{}_", test.name);
+            for subject in &subjects {
+                // One-word names such as `new` match far too much.
+                if subject.name.contains('_') && name.contains(&format!("_{}_", subject.name)) {
+                    links.entry((&test.key, &subject.key)).or_insert("name");
+                }
+            }
+        }
+        for ((test, target), basis) in links {
+            let (test, target) = (self.by_key[test], self.by_key[target]);
+            let Some(span) = test.location.clone() else {
+                continue;
+            };
+            self.emit(
+                RelationshipKind::Tests,
+                test,
+                target,
+                Attributes::from([("basis".to_owned(), basis.into())]),
+                false,
+                EvidenceRef::SourceSpan { span },
+            );
+        }
+    }
+}
+
+/// Resolves `index` against one revision. Deterministic for equal input.
+pub fn resolve(input: &SemanticInput, index: &Index, indexer: &ProducerRef) -> SemanticOutput {
+    let mut r = Resolver::new(input, indexer);
+    let files: BTreeMap<&str, &SemanticFile> = input.files.iter().map(|f| (f.path, f)).collect();
+
+    // Definitions first: a use may come before the definition it refers to.
+    let mut symbols: BTreeMap<&str, BTreeSet<&EntityKey>> = BTreeMap::new();
+    let mut definitions: BTreeMap<&EntityKey, (&str, String)> = BTreeMap::new();
+    let mut references: BTreeMap<&str, Vec<Reference>> = BTreeMap::new();
+    for document in &index.documents {
+        let path = document.relative_path.replace('\\', "/");
+        let supported = matches!(document.position_encoding, 0 | 1);
+        let Some(file) = files.get(path.as_str()).filter(|_| supported) else {
+            r.stats.skipped_documents += 1;
+            continue;
+        };
+        r.stats.documents += 1;
+        let lines = line_starts(file.text);
+        let mut found: Vec<_> = document
+            .occurrences
+            .iter()
+            .filter_map(|o| Some((byte_range(o, &lines, file.text)?, o)))
+            .collect();
+        found.sort_by(|a, b| (a.0, &a.1.symbol).cmp(&(b.0, &b.1.symbol)));
+        for (range, occurrence) in found {
+            let locator = format!(
+                "{}:{}:{}",
+                file.path, occurrence.range[0], occurrence.range[1]
+            );
+            if !occurrence.is_definition() {
+                references.entry(file.path).or_default().push(Reference {
+                    start: range.0 as u32,
+                    symbol: &occurrence.symbol,
+                    locator,
+                });
+            } else if !occurrence.is_local() {
+                let Some(entity) = r.defined(file, occurrence, range) else {
+                    continue;
+                };
+                // The name comes first; a later match is a part named like the whole.
+                if !definitions.contains_key(&entity.key) {
+                    definitions.insert(&entity.key, (&occurrence.symbol, locator));
+                    symbols
+                        .entry(&occurrence.symbol)
+                        .or_default()
+                        .insert(&entity.key);
+                }
+            }
+        }
+    }
+    r.stats.mapped_symbols = symbols.len();
+    r.stats.ambiguous_symbols = symbols.values().filter(|s| s.len() > 1).count();
+    let targets = |symbol: &str| -> Vec<&Entity> {
+        let keys = symbols.get(symbol).into_iter().flatten();
+        keys.filter_map(|key| input.entities.iter().find(|e| &e.key == *key))
+            .collect()
+    };
+    let targets: BTreeMap<&str, Vec<&Entity>> = symbols.keys().map(|s| (*s, targets(s))).collect();
+
+    for (key, (_, locator)) in &definitions {
+        let entity = r.by_key[*key];
+        if let Some(parent) = r.parent(entity) {
+            r.verified(RelationshipKind::Defines, parent, entity, locator);
+        }
+    }
+
+    for file in input.files {
+        let references = references
+            .get(file.path)
+            .map(Vec::as_slice)
+            .unwrap_or_default();
+        let calls: BTreeMap<u32, &CallSite> = file
+            .syntax
+            .calls
+            .iter()
+            .map(|c| (c.start_byte, c))
+            .collect();
+        let mut resolved_at: BTreeSet<u32> = BTreeSet::new();
+        for reference in references {
+            let rest = &file.text[reference.start as usize..];
+            let word_end = rest
+                .find(|c: char| !c.is_alphanumeric() && c != '_')
+                .unwrap_or(rest.len());
+            // Path keywords name nothing themselves, and the index resolves the
+            // value `self` to the module in code disabled by `cfg`.
+            if matches!(&rest[..word_end], "self" | "Self" | "super" | "crate") {
+                continue;
+            }
+            resolved_at.insert(reference.start);
+            let Some(found) = targets.get(reference.symbol) else {
+                continue; // another crate, or not an entity
+            };
+            let Some(source) = r.enclosing(file, reference.start) else {
+                continue;
+            };
+            let call = calls.get(&reference.start).filter(|_| {
+                matches!(source.kind, EntityKind::Function | EntityKind::Test)
+                    && found.iter().all(|t| t.kind == EntityKind::Function)
+            });
+            match (found.as_slice(), call) {
+                ([target], Some(call)) => {
+                    r.verified(RelationshipKind::Calls, source, target, &reference.locator);
+                    r.infer_alternatives(call, source, target);
+                }
+                ([target], None) => {
+                    if target.key != source.key && target.kind != EntityKind::Test {
+                        let kind = RelationshipKind::References;
+                        r.verified(kind, source, target, &reference.locator);
+                    }
+                }
+                (several, Some(call)) => r.infer_calls(call, source, several),
+                _ => {}
+            }
+        }
+
+        for call in &file.syntax.calls {
+            if resolved_at.contains(&call.start_byte) {
+                continue;
+            }
+            let caller = r
+                .enclosing(file, call.start_byte)
+                .filter(|e| matches!(e.kind, EntityKind::Function | EntityKind::Test));
+            if let Some(caller) = caller {
+                let candidates = r.candidates(call, caller);
+                r.infer_calls(call, caller, &candidates);
+            }
+        }
+
+        // The single type named at a position, and the record that says so.
+        let type_at = |byte: u32| {
+            let reference = references.iter().find(|r| r.start == byte)?;
+            match targets.get(reference.symbol)?.as_slice() {
+                [target] if target.kind == EntityKind::Type => Some((*target, &reference.locator)),
+                _ => None,
+            }
+        };
+        for site in &file.syntax.impls {
+            let Some((of_trait, locator)) = type_at(site.trait_byte) else {
+                continue;
+            };
+            let self_type = type_at(site.type_byte).map(|(t, _)| t);
+            if let Some(self_type) = self_type.filter(|t| t.key != of_trait.key) {
+                r.verified(RelationshipKind::Implements, self_type, of_trait, locator);
+            }
+            let methods: Vec<&Entity> = r
+                .by_artifact
+                .get(file.artifact_id)
+                .into_iter()
+                .flatten()
+                .copied()
+                .filter(|e| e.kind == EntityKind::Function)
+                .filter(|e| {
+                    let span = e.location.as_ref();
+                    span.is_some_and(|s| {
+                        site.start_byte <= s.start_byte && s.end_byte <= site.end_byte
+                    })
+                })
+                // Not a function nested inside a method.
+                .filter(|e| r.parent(e).is_none_or(|p| p.kind != EntityKind::Function))
+                .collect();
+            for method in methods {
+                let declared: Vec<&Entity> = input
+                    .entities
+                    .iter()
+                    .filter(|e| e.kind == EntityKind::Function && e.name == method.name)
+                    .filter(|e| r.parent(e).is_some_and(|p| p.key == of_trait.key))
+                    .collect();
+                if let [declared] = declared.as_slice() {
+                    r.verified(RelationshipKind::Overrides, method, declared, locator);
+                }
+            }
+        }
+        for site in &file.syntax.supertraits {
+            let sub = r.innermost(file, site.sub_byte, |e| e.kind == EntityKind::Type);
+            if let (Some(sub), Some((base, locator))) = (sub, type_at(site.super_byte)) {
+                r.verified(RelationshipKind::Extends, sub, base, locator);
+            }
+        }
+    }
+    r.infer_tests();
+
+    let entities = input
+        .entities
+        .iter()
+        .cloned()
+        .map(|mut entity| {
+            if let Some((symbol, _)) = definitions.get(&entity.key) {
+                entity.symbol = Some(SymbolId::new(*symbol));
+            }
+            entity
+        })
+        .collect();
+    SemanticOutput {
+        batch: ExtractionBatch {
+            entities,
+            relationships: r.relationships.into_values().collect(),
+            evidence: r.evidence.into_values().collect(),
+        },
+        stats: r.stats,
+    }
+}

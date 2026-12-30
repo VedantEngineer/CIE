@@ -1,0 +1,201 @@
+//! Runs the syntax pass over a set of files, as an indexer would.
+#![allow(dead_code)] // each test binary uses a part of this
+
+use cie_core::ids::{derive_artifact_id, derive_project_id, derive_tenant_id};
+use cie_core::syntax::SyntaxFacts;
+use cie_core::{
+    ArtifactId, EntityKey, EvidenceGrade, ExtractionBatch, Language, ProducerRef, RevisionId,
+    TenantScope,
+};
+use cie_evidence::ProducerRegistration;
+use cie_ingestion::content_hash;
+use cie_parsing::cargo_manifest::{ManifestFile, cargo_packages, extract_manifests};
+use cie_parsing::{ExtractionContext, LanguageAdapter, RustAdapter, SourceArtifact};
+use cie_semantic::{ProjectFile, SemanticFile, SemanticInput};
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::Path;
+
+pub struct Project {
+    pub scope: TenantScope,
+    pub revision: RevisionId,
+    /// Every file: path and bytes.
+    pub files: Vec<(String, Vec<u8>)>,
+    pub sources: Vec<(ArtifactId, String, String, SyntaxFacts)>,
+    /// Syntax and manifest facts of all files.
+    pub batch: ExtractionBatch,
+}
+
+impl Project {
+    pub fn new(files: Vec<(String, Vec<u8>)>) -> Self {
+        let tenant = derive_tenant_id("semantic");
+        let project = derive_project_id(&tenant, "semantic");
+        let scope = TenantScope::new(tenant, project.clone());
+        let revision = RevisionId::from_raw("semantic-r1");
+        let id =
+            |path: &str, bytes: &[u8]| derive_artifact_id(&project, path, &content_hash(bytes));
+        let text = |bytes: &[u8]| String::from_utf8(bytes.to_vec()).expect("utf-8");
+
+        let manifests: Vec<ManifestFile> = files
+            .iter()
+            .filter(|(path, _)| path == "Cargo.toml" || path.ends_with("/Cargo.toml"))
+            .map(|(path, bytes)| ManifestFile {
+                id: id(path, bytes),
+                path: path.clone(),
+                text: text(bytes),
+            })
+            .collect();
+        let lock = files.iter().find(|(path, _)| path == "Cargo.lock");
+        let lock = lock.map(|(_, bytes)| text(bytes));
+        let mut ctx = ExtractionContext::new(scope.clone(), revision.clone(), "root");
+        for package in cargo_packages(&manifests) {
+            if package.directory.is_empty() {
+                ctx.crate_name = package.crate_name;
+            } else {
+                ctx = ctx.with_package(package.directory, package.crate_name);
+            }
+        }
+
+        let manifest = extract_manifests(&manifests, lock.as_deref(), &ctx);
+        assert!(manifest.errors.is_empty(), "{:?}", manifest.errors);
+        let mut batch = manifest.batch;
+        let mut sources = Vec::new();
+        for (path, bytes) in files.iter().filter(|(path, _)| path.ends_with(".rs")) {
+            let artifact_id = id(path, bytes);
+            let source = SourceArtifact {
+                id: artifact_id.clone(),
+                project_relative_path: path.clone(),
+                content_hash: content_hash(bytes),
+                bytes: bytes.clone(),
+                language: Language::rust(),
+            };
+            let out = RustAdapter::default()
+                .extract(&source, &ctx)
+                .expect("extract");
+            batch.entities.extend(out.batch.entities);
+            batch.relationships.extend(out.batch.relationships);
+            batch.evidence.extend(out.batch.evidence);
+            sources.push((artifact_id, path.clone(), text(bytes), out.syntax));
+        }
+        // A module appears in the file declaring it and in the file defining it.
+        batch.entities = merge_entities(batch.entities);
+        Self {
+            scope,
+            revision,
+            files,
+            sources,
+            batch,
+        }
+    }
+
+    pub fn from_dir(root: &Path) -> Self {
+        fn walk(root: &Path, dir: &Path, out: &mut Vec<(String, Vec<u8>)>) {
+            for entry in std::fs::read_dir(dir).expect("read dir") {
+                let path = entry.expect("entry").path();
+                if path.is_dir() {
+                    walk(root, &path, out);
+                } else {
+                    let relative = path.strip_prefix(root).expect("under root");
+                    let relative = relative.to_string_lossy().replace('\\', "/");
+                    out.push((relative, std::fs::read(&path).expect("read")));
+                }
+            }
+        }
+        let mut files = Vec::new();
+        for part in ["src", "walkdir-list"] {
+            walk(root, &root.join(part), &mut files);
+        }
+        let manifest = std::fs::read(root.join("Cargo.toml")).expect("manifest");
+        files.push(("Cargo.toml".into(), manifest));
+        files.sort();
+        Self::new(files)
+    }
+
+    pub fn project_files(&self) -> Vec<ProjectFile<'_>> {
+        self.files
+            .iter()
+            .map(|(path, bytes)| ProjectFile { path, bytes })
+            .collect()
+    }
+
+    /// Calls `f` with the input for a semantic provider.
+    pub fn with_input<T>(&self, f: impl FnOnce(&SemanticInput) -> T) -> T {
+        let files: Vec<SemanticFile> = self
+            .sources
+            .iter()
+            .map(|(artifact_id, path, text, syntax)| SemanticFile {
+                artifact_id,
+                path,
+                text,
+                syntax,
+            })
+            .collect();
+        f(&SemanticInput {
+            revision: &self.revision,
+            valid_from: 0,
+            files: &files,
+            entities: &self.batch.entities,
+            relationships: &self.batch.relationships,
+        })
+    }
+
+    /// The syntax facts together with the semantic ones.
+    pub fn combined(&self, semantic: &ExtractionBatch) -> ExtractionBatch {
+        let mut batch = self.batch.clone();
+        batch.entities = semantic.entities.clone();
+        batch
+            .relationships
+            .extend(semantic.relationships.iter().cloned());
+        batch.evidence.extend(semantic.evidence.iter().cloned());
+        let mut seen = BTreeSet::new();
+        batch.evidence.retain(|e| seen.insert(e.id.clone()));
+        batch
+    }
+}
+
+fn merge_entities(entities: Vec<cie_core::Entity>) -> Vec<cie_core::Entity> {
+    let mut merged: BTreeMap<EntityKey, cie_core::Entity> = BTreeMap::new();
+    for entity in entities {
+        merged.entry(entity.key.clone()).or_insert(entity);
+    }
+    merged.into_values().collect()
+}
+
+/// The indexer may verify; everything else keeps the ceiling of its method.
+pub fn registrations(indexer: ProducerRef) -> Vec<ProducerRegistration> {
+    vec![ProducerRegistration {
+        producer: indexer,
+        ceiling: EvidenceGrade::Verified,
+        is_verifier: true,
+    }]
+}
+
+/// `(kind, source, target, grade)`, sorted.
+pub type Edge = (String, String, String, EvidenceGrade);
+
+pub fn edges(batch: &ExtractionBatch) -> Vec<Edge> {
+    let names: BTreeMap<_, _> = batch
+        .entities
+        .iter()
+        .map(|e| (&e.key, &e.qualified_name))
+        .collect();
+    let grades: BTreeMap<_, _> = batch
+        .evidence
+        .iter()
+        .map(|e| (&e.id, e.static_grade))
+        .collect();
+    let mut out: Vec<Edge> = batch
+        .relationships
+        .iter()
+        .map(|r| {
+            let grade = r.evidence.iter().filter_map(|id| grades[id]).max();
+            (
+                r.kind.as_str().to_owned(),
+                names[&r.source].clone(),
+                names[&r.target].clone(),
+                grade.expect("static grade"),
+            )
+        })
+        .collect();
+    out.sort();
+    out
+}
