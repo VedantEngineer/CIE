@@ -1,6 +1,8 @@
 //! Runs the syntax pass over a set of files, as an indexer would.
 #![allow(dead_code)] // each test binary uses a part of this
 
+pub mod db;
+
 use cie_core::ids::{derive_artifact_id, derive_project_id, derive_tenant_id};
 use cie_core::syntax::SyntaxFacts;
 use cie_core::{
@@ -29,8 +31,12 @@ impl Project {
     pub fn new(files: Vec<(String, Vec<u8>)>) -> Self {
         let tenant = derive_tenant_id("semantic");
         let project = derive_project_id(&tenant, "semantic");
-        let scope = TenantScope::new(tenant, project.clone());
-        let revision = RevisionId::from_raw("semantic-r1");
+        let scope = TenantScope::new(tenant, project);
+        Self::at(scope, RevisionId::from_raw("semantic-r1"), files)
+    }
+
+    pub fn at(scope: TenantScope, revision: RevisionId, files: Vec<(String, Vec<u8>)>) -> Self {
+        let project = scope.project_id.clone();
         let id =
             |path: &str, bytes: &[u8]| derive_artifact_id(&project, path, &content_hash(bytes));
         let text = |bytes: &[u8]| String::from_utf8(bytes.to_vec()).expect("utf-8");

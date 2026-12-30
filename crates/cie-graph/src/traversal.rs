@@ -1,0 +1,348 @@
+//! Bounded breadth-first traversal of one revision's graph (ADR 0017).
+
+use crate::graph::{GraphError, Result, parse_relationship_kind};
+use cie_core::{
+    EntityKey, EvidenceGrade, RelationshipId, RelationshipKind, RevisionId, RuntimeMode,
+    TenantScope,
+};
+use sqlx::{Connection, PgConnection, PgPool, Row};
+use std::collections::{BTreeMap, BTreeSet};
+use std::time::{Duration, Instant};
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Direction {
+    /// From source to target: what an entity uses.
+    #[default]
+    Outgoing,
+    /// From target to source: what uses an entity.
+    Incoming,
+    Both,
+}
+
+/// Every limit is lowered to its maximum when it is above it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TraversalLimits {
+    pub max_depth: u32,
+    /// Relationships followed from one entity; the best graded come first.
+    pub max_fan_out: u32,
+    pub max_nodes: u32,
+    pub timeout: Duration,
+}
+
+impl TraversalLimits {
+    pub const MAX: Self = Self {
+        max_depth: 16,
+        max_fan_out: 1_000,
+        max_nodes: 10_000,
+        timeout: Duration::from_secs(30),
+    };
+
+    fn clamped(&self) -> Self {
+        Self {
+            max_depth: self.max_depth.min(Self::MAX.max_depth),
+            max_fan_out: self.max_fan_out.min(Self::MAX.max_fan_out),
+            max_nodes: self.max_nodes.min(Self::MAX.max_nodes),
+            timeout: self.timeout.min(Self::MAX.timeout),
+        }
+    }
+}
+
+impl Default for TraversalLimits {
+    fn default() -> Self {
+        Self {
+            max_depth: 3,
+            max_fan_out: 50,
+            max_nodes: 500,
+            timeout: Duration::from_secs(2),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct TraversalRequest {
+    pub start: Vec<EntityKey>,
+    pub direction: Direction,
+    /// Empty means every kind.
+    pub kinds: Vec<RelationshipKind>,
+    /// Applies to static relationships only, as everywhere (RFC 0001 §6).
+    pub min_grade: Option<EvidenceGrade>,
+    pub runtime: RuntimeMode,
+    pub limits: TraversalLimits,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TraversedNode {
+    pub key: EntityKey,
+    /// Shortest distance from a start entity.
+    pub depth: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TraversedEdge {
+    pub id: RelationshipId,
+    pub kind: RelationshipKind,
+    pub source: EntityKey,
+    pub target: EntityKey,
+    /// `None` for runtime relationships.
+    pub grade: Option<EvidenceGrade>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum TraversalLimit {
+    Depth,
+    FanOut,
+    Nodes,
+    Timeout,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Traversal {
+    /// Nearest first. Start entities absent from the revision are left out.
+    pub nodes: Vec<TraversedNode>,
+    /// Followed relationships; both ends are in `nodes`.
+    pub edges: Vec<TraversedEdge>,
+    /// Limits that left something out.
+    pub limits_hit: BTreeSet<TraversalLimit>,
+}
+
+impl Traversal {
+    /// Whether the graph holds more than was returned.
+    pub fn truncated(&self) -> bool {
+        !self.limits_hit.is_empty()
+    }
+}
+
+/// One level: relationships at the frontier, at most `$9` per entity, best graded
+/// first. Both ends must exist at the revision.
+const EXPAND: &str = "\
+WITH frontier AS (SELECT key, ord FROM unnest($4::text[]) WITH ORDINALITY AS f(key, ord))
+SELECT f.key, e.relationship_id, e.kind, e.source_entity_key, e.target_entity_key, e.rank, e.other
+FROM frontier f
+CROSS JOIN LATERAL (
+    SELECT c.*, g.rank
+    FROM (
+        SELECT r.relationship_id, r.kind, r.source_entity_key, r.target_entity_key,
+               r.target_entity_key AS other
+        FROM relationship r
+        WHERE $5 AND r.tenant_id = $1 AND r.project_id = $2 AND r.source_entity_key = f.key
+        UNION ALL
+        SELECT r.relationship_id, r.kind, r.source_entity_key, r.target_entity_key,
+               r.source_entity_key AS other
+        FROM relationship r
+        WHERE $6 AND r.tenant_id = $1 AND r.project_id = $2 AND r.target_entity_key = f.key
+          AND NOT ($5 AND r.source_entity_key = f.key)
+    ) c
+    JOIN relationship_version v
+      ON v.tenant_id = $1 AND v.project_id = $2
+     AND v.relationship_id = c.relationship_id AND v.revision_id = $3
+    JOIN entity_version n
+      ON n.tenant_id = $1 AND n.project_id = $2
+     AND n.entity_key = c.other AND n.revision_id = $3
+    CROSS JOIN LATERAL (
+        SELECT max(CASE ev.static_grade WHEN 'inferred' THEN 0 WHEN 'structural' THEN 1
+                                        WHEN 'declared' THEN 2 WHEN 'verified' THEN 3 END) AS rank
+        FROM relationship_evidence re
+        JOIN evidence ev
+          ON ev.tenant_id = $1 AND ev.project_id = $2
+         AND ev.evidence_id = re.evidence_id AND ev.revision_id = $3
+        WHERE re.tenant_id = $1 AND re.project_id = $2
+          AND re.relationship_id = c.relationship_id
+    ) g
+    WHERE (cardinality($7::text[]) = 0 OR c.kind = ANY($7))
+      AND CASE WHEN c.kind IN ('OBSERVED_IN', 'EXECUTED_AS', 'DEPLOYED_IN')
+               THEN $10 ELSE $11 AND g.rank >= $8 END
+    ORDER BY g.rank DESC NULLS LAST, c.relationship_id
+    LIMIT $9
+) e
+ORDER BY f.ord, e.rank DESC NULLS LAST, e.relationship_id";
+
+const GRADES: [EvidenceGrade; 4] = [
+    EvidenceGrade::Inferred,
+    EvidenceGrade::Structural,
+    EvidenceGrade::Declared,
+    EvidenceGrade::Verified,
+];
+
+struct Edge {
+    from: String,
+    other: String,
+    edge: TraversedEdge,
+}
+
+fn is_timeout(error: &sqlx::Error) -> bool {
+    let code = error.as_database_error().and_then(|e| e.code());
+    code.is_some_and(|code| code == "57014") // query_canceled
+}
+
+/// Lets the database stop a statement at the deadline. `false` when it has passed.
+async fn set_deadline(tx: &mut PgConnection, deadline: Instant) -> Result<bool> {
+    let left = deadline.saturating_duration_since(Instant::now());
+    if left.is_zero() {
+        return Ok(false);
+    }
+    // Zero would mean no limit.
+    let millis = left.as_millis().max(1);
+    sqlx::query("SELECT set_config('statement_timeout', $1, true)")
+        .bind(millis.to_string())
+        .execute(tx)
+        .await?;
+    Ok(true)
+}
+
+/// Relationships at `frontier`, or `None` when time ran out.
+async fn expand(
+    tx: &mut PgConnection,
+    scope: &TenantScope,
+    revision: &RevisionId,
+    request: &TraversalRequest,
+    frontier: &[String],
+    per_node: i64,
+    deadline: Instant,
+) -> Result<Option<Vec<Edge>>> {
+    if !set_deadline(tx, deadline).await? {
+        return Ok(None);
+    }
+    let kinds: Vec<&str> = request.kinds.iter().map(|k| k.as_str()).collect();
+    let min_grade = request.min_grade.unwrap_or(EvidenceGrade::Inferred);
+    let min_rank = GRADES.iter().position(|g| *g == min_grade).unwrap_or(0) as i32;
+    let rows = sqlx::query(EXPAND)
+        .bind(scope.tenant_id.as_str())
+        .bind(scope.project_id.as_str())
+        .bind(revision.as_str())
+        .bind(frontier)
+        .bind(request.direction != Direction::Incoming)
+        .bind(request.direction != Direction::Outgoing)
+        .bind(kinds)
+        .bind(min_rank)
+        .bind(per_node)
+        .bind(request.runtime != RuntimeMode::Exclude)
+        .bind(request.runtime != RuntimeMode::Only)
+        .fetch_all(tx)
+        .await;
+    let rows = match rows {
+        Ok(rows) => rows,
+        Err(error) if is_timeout(&error) => return Ok(None),
+        Err(error) => return Err(error.into()),
+    };
+    let mut out = Vec::with_capacity(rows.len());
+    for row in rows {
+        let rank: Option<i32> = row.try_get(5)?;
+        let kind = parse_relationship_kind(&row.try_get::<String, _>(2)?);
+        let grade = rank.and_then(|rank| GRADES.get(rank as usize).copied());
+        out.push(Edge {
+            from: row.try_get(0)?,
+            other: row.try_get(6)?,
+            edge: TraversedEdge {
+                id: RelationshipId::from_raw(row.try_get::<String, _>(1)?),
+                grade: grade.filter(|_| !kind.is_runtime()),
+                kind,
+                source: EntityKey::from_raw(row.try_get::<String, _>(3)?),
+                target: EntityKey::from_raw(row.try_get::<String, _>(4)?),
+            },
+        });
+    }
+    Ok(Some(out))
+}
+
+/// Running out of time is not an error: what was found so far is returned and
+/// `Timeout` is reported.
+pub(crate) async fn traverse(
+    pool: &PgPool,
+    scope: &TenantScope,
+    revision: &RevisionId,
+    request: &TraversalRequest,
+) -> Result<Traversal> {
+    let limits = request.limits.clamped();
+    let deadline = Instant::now() + limits.timeout;
+    let mut out = Traversal::default();
+    let Ok(connection) = tokio::time::timeout(limits.timeout, pool.acquire()).await else {
+        out.limits_hit.insert(TraversalLimit::Timeout);
+        return Ok(out);
+    };
+    let mut connection = connection?;
+    // One snapshot, so that all levels see the same graph.
+    let mut tx = connection
+        .begin_with("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY")
+        .await?;
+
+    let start: Vec<&str> = request.start.iter().map(|k| k.as_str()).collect();
+    let present: Vec<String> = sqlx::query_scalar(
+        "SELECT entity_key FROM entity_version \
+         WHERE tenant_id = $1 AND project_id = $2 AND revision_id = $3 AND entity_key = ANY($4) \
+         ORDER BY entity_key",
+    )
+    .bind(scope.tenant_id.as_str())
+    .bind(scope.project_id.as_str())
+    .bind(revision.as_str())
+    .bind(start)
+    .fetch_all(&mut *tx)
+    .await?;
+
+    let max_nodes = limits.max_nodes as usize;
+    if present.len() > max_nodes {
+        out.limits_hit.insert(TraversalLimit::Nodes);
+    }
+    let mut frontier: Vec<String> = present.into_iter().take(max_nodes).collect();
+    let mut seen: BTreeSet<String> = frontier.iter().cloned().collect();
+    let mut edges: BTreeSet<RelationshipId> = BTreeSet::new();
+    let node = |key: &String, depth| TraversedNode {
+        key: EntityKey::from_raw(key.clone()),
+        depth,
+    };
+    out.nodes.extend(frontier.iter().map(|key| node(key, 0)));
+
+    let mut depth = 0;
+    while !frontier.is_empty() {
+        // One more than allowed tells whether something was left out.
+        let per_node = i64::from(limits.max_fan_out) + 1;
+        let found = expand(
+            &mut tx, scope, revision, request, &frontier, per_node, deadline,
+        )
+        .await?;
+        let Some(found) = found else {
+            out.limits_hit.insert(TraversalLimit::Timeout);
+            break;
+        };
+        // The level after the last is read only to see whether anything is there.
+        let last = depth == limits.max_depth;
+        depth += 1;
+        let mut used: BTreeMap<String, u32> = BTreeMap::new();
+        let mut next = Vec::new();
+        for Edge { from, other, edge } in found {
+            if last {
+                if edges.contains(&edge.id) {
+                    continue;
+                }
+                out.limits_hit.insert(TraversalLimit::Depth);
+                break;
+            }
+            let used = used.entry(from).or_default();
+            *used += 1;
+            if *used > limits.max_fan_out {
+                out.limits_hit.insert(TraversalLimit::FanOut);
+                continue;
+            }
+            if !seen.contains(&other) {
+                if seen.len() >= max_nodes {
+                    out.limits_hit.insert(TraversalLimit::Nodes);
+                    continue;
+                }
+                seen.insert(other.clone());
+                out.nodes.push(node(&other, depth));
+                next.push(other);
+            }
+            if edges.insert(edge.id.clone()) {
+                out.edges.push(edge);
+            }
+        }
+        if last {
+            break;
+        }
+        frontier = next;
+    }
+    // Read only; nothing to commit.
+    match tx.rollback().await {
+        Err(error) if !is_timeout(&error) => Err(GraphError::from(error)),
+        _ => Ok(out),
+    }
+}

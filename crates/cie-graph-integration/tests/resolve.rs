@@ -143,6 +143,28 @@ fn a_verified_call_suggests_the_alternatives_of_its_target() {
 }
 
 #[test]
+fn a_proven_call_is_not_marked_as_a_guess() {
+    // The second call is unknown to the index, as in code disabled by `cfg`.
+    let src = "fn go() {}\nfn f() { go(); go(); }\n";
+    let out = run(
+        src,
+        &index(vec![
+            occurrence(src, "go", 0, "s go().", true),
+            occurrence(src, "go", 1, "s go().", false),
+        ]),
+    );
+    assert_eq!(
+        found(&out),
+        [edge("CALLS", "root::f", "root::go", Verified)]
+    );
+    let call = out.batch.relationships.iter();
+    let call = call.filter(|r| r.kind.as_str() == "CALLS");
+    let call = call.collect::<Vec<_>>();
+    assert_eq!(call[0].evidence.len(), 2);
+    assert!(call[0].attrs.is_empty());
+}
+
+#[test]
 fn a_symbol_with_two_definitions_does_not_verify_a_call() {
     let src = "#[cfg(unix)]\nfn dup() {}\n#[cfg(windows)]\nfn dup() {}\nfn f() { dup(); }\n";
     let out = run(

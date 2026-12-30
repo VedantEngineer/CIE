@@ -1,6 +1,7 @@
 //! Phase 2 graph persistence: entity, entity_version, relationship,
 //! relationship_version and evidence. Every operation takes `TenantScope`.
 
+use crate::traversal::{Traversal, TraversalRequest};
 use async_trait::async_trait;
 use cie_core::ids::canonical_evidence_ref;
 use cie_core::{
@@ -82,6 +83,14 @@ pub trait GraphStore: Send + Sync {
         scope: &TenantScope,
         revision: &RevisionId,
     ) -> Result<Vec<Evidence>>;
+
+    /// Bounded breadth-first traversal at one revision.
+    async fn traverse(
+        &self,
+        scope: &TenantScope,
+        revision: &RevisionId,
+        request: &TraversalRequest,
+    ) -> Result<Traversal>;
 }
 
 pub struct PostgresGraphStore {
@@ -207,7 +216,7 @@ fn parse_entity_kind(value: &str) -> EntityKind {
     }
 }
 
-fn parse_relationship_kind(value: &str) -> RelationshipKind {
+pub(crate) fn parse_relationship_kind(value: &str) -> RelationshipKind {
     match value {
         "CONTAINS" => RelationshipKind::Contains,
         "DEFINES" => RelationshipKind::Defines,
@@ -601,6 +610,15 @@ impl GraphStore for PostgresGraphStore {
             });
         }
         Ok(out)
+    }
+
+    async fn traverse(
+        &self,
+        scope: &TenantScope,
+        revision: &RevisionId,
+        request: &TraversalRequest,
+    ) -> Result<Traversal> {
+        crate::traversal::traverse(&self.pool, scope, revision, request).await
     }
 }
 

@@ -367,6 +367,20 @@ impl<'a> Resolver<'a> {
         })
     }
 
+    /// A call can be proven at one place and guessed at another. The relationship is
+    /// then proven, so it must not be described as a guess.
+    fn drop_guess_marks(&mut self) {
+        for relationship in self.relationships.values_mut() {
+            let proven = relationship
+                .evidence
+                .iter()
+                .any(|id| self.evidence[id].static_grade == Some(EvidenceGrade::Verified));
+            if proven {
+                relationship.attrs.clear();
+            }
+        }
+    }
+
     /// Links tests to what they appear to cover: code they call, the type that owns
     /// it, and functions whose name is part of the test's name.
     fn infer_tests(&mut self) {
@@ -603,6 +617,7 @@ pub fn resolve(input: &SemanticInput, index: &Index, indexer: &ProducerRef) -> S
             }
         }
     }
+    r.drop_guess_marks();
     r.infer_tests();
 
     let entities = input

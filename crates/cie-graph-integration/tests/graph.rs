@@ -1,154 +1,23 @@
 //! Phase 2 end-to-end PostgreSQL graph persistence integration test
 //! (dedicated integration-test crate; no production adapter depends on it).
 
+mod common;
+
 use cie_core::ids::{
-    canonical_evidence_ref, derive_artifact_id, derive_evidence_id, derive_project_id,
-    derive_relationship_id, derive_tenant_id,
+    canonical_evidence_ref, derive_artifact_id, derive_evidence_id, derive_relationship_id,
 };
 use cie_core::{
     EvidenceGrade, EvidenceRef, ExtractionBatch, ProducerRef, RelationshipKind, RuntimeMode,
     TenantScope,
 };
 use cie_evidence::ProducerRegistration;
-use cie_graph::{
-    GraphStore, PostgresGraphStore, PostgresIngestionStore, filter_relationships, migrate,
-};
-use cie_ingestion::{
-    BlobStore, BlobWrite, IngestionError, Ingestor, LocalFilesystemConnector, SourceConnector,
-    SourceRef, content_hash,
-};
+use cie_graph::{GraphStore, PostgresGraphStore, PostgresIngestionStore, filter_relationships};
+use cie_ingestion::{Ingestor, LocalFilesystemConnector, SourceConnector, SourceRef, content_hash};
 use cie_parsing::{ExtractionContext, LanguageAdapter, RustAdapter, SourceArtifact};
-use sqlx::PgPool;
+use common::db::{EphemeralPg, TestBlobStore, scope};
 use std::collections::BTreeMap;
 use std::path::PathBuf;
-use std::process::Command;
 use std::sync::Arc;
-use std::time::Duration;
-
-#[derive(Debug, Clone)]
-struct TestBlobStore {
-    root: PathBuf,
-}
-
-impl TestBlobStore {
-    fn new(root: impl Into<PathBuf>) -> Self {
-        Self { root: root.into() }
-    }
-    fn path_for(&self, scope: &TenantScope, hash: &str) -> PathBuf {
-        self.root
-            .join(scope.tenant_id.as_str())
-            .join(scope.project_id.as_str())
-            .join(hash)
-    }
-}
-
-#[async_trait::async_trait]
-impl BlobStore for TestBlobStore {
-    async fn put(
-        &self,
-        scope: &TenantScope,
-        hash: &str,
-        bytes: &[u8],
-    ) -> Result<BlobWrite, IngestionError> {
-        let path = self.path_for(scope, hash);
-        if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent).map_err(|e| IngestionError::Blob(e.to_string()))?;
-        }
-        if path.exists() {
-            return Ok(BlobWrite { created: false });
-        }
-        let tmp = path.with_extension("tmp");
-        std::fs::write(&tmp, bytes).map_err(|e| IngestionError::Blob(e.to_string()))?;
-        std::fs::rename(&tmp, &path).map_err(|e| IngestionError::Blob(e.to_string()))?;
-        Ok(BlobWrite { created: true })
-    }
-    async fn get(
-        &self,
-        scope: &TenantScope,
-        hash: &str,
-    ) -> Result<Option<Vec<u8>>, IngestionError> {
-        let path = self.path_for(scope, hash);
-        if !path.exists() {
-            return Ok(None);
-        }
-        std::fs::read(path)
-            .map(Some)
-            .map_err(|e| IngestionError::Blob(e.to_string()))
-    }
-}
-
-struct EphemeralPg {
-    pool: PgPool,
-    container: Option<String>,
-}
-
-impl EphemeralPg {
-    async fn start() -> Result<Self, Box<dyn std::error::Error>> {
-        if let Ok(url) = std::env::var("TEST_DATABASE_URL") {
-            let pool = PgPool::connect(&url).await?;
-            migrate(&pool).await?;
-            return Ok(Self {
-                pool,
-                container: None,
-            });
-        }
-        let run = Command::new("docker")
-            .args([
-                "run",
-                "--rm",
-                "-d",
-                "-P",
-                "-e",
-                "POSTGRES_PASSWORD=cie",
-                "postgres:16-alpine",
-            ])
-            .output()?;
-        if !run.status.success() {
-            return Err(format!(
-                "docker run failed: {}",
-                String::from_utf8_lossy(&run.stderr)
-            )
-            .into());
-        }
-        let container = String::from_utf8(run.stdout)?.trim().to_owned();
-        let port = Command::new("docker")
-            .args(["port", &container, "5432/tcp"])
-            .output()?;
-        let mapping = String::from_utf8(port.stdout)?
-            .lines()
-            .next()
-            .ok_or("docker port returned no mapping")?
-            .trim()
-            .to_owned();
-        let host_port = mapping.rsplit(':').next().ok_or("invalid port mapping")?;
-        let url = format!("postgres://postgres:cie@127.0.0.1:{host_port}/postgres");
-        for _ in 0..60 {
-            if let Ok(pool) = PgPool::connect(&url).await {
-                migrate(&pool).await?;
-                return Ok(Self {
-                    pool,
-                    container: Some(container),
-                });
-            }
-            tokio::time::sleep(Duration::from_millis(500)).await;
-        }
-        Err("postgres did not become ready in 30 seconds".into())
-    }
-}
-
-impl Drop for EphemeralPg {
-    fn drop(&mut self) {
-        if let Some(id) = &self.container {
-            let _ = Command::new("docker").args(["rm", "-f", id]).output();
-        }
-    }
-}
-
-fn scope(name: &str) -> TenantScope {
-    let tenant = derive_tenant_id(&format!("{name}-tenant"));
-    let project = derive_project_id(&tenant, &format!("{name}-project"));
-    TenantScope::new(tenant, project)
-}
 
 #[tokio::test]
 async fn phase2_graph_persistence_is_deterministic_and_idempotent()
