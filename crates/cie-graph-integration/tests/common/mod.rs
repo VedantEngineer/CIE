@@ -6,8 +6,12 @@ pub mod db;
 use cie_core::ids::{derive_artifact_id, derive_project_id, derive_tenant_id};
 use cie_core::syntax::SyntaxFacts;
 use cie_core::{
-    ArtifactId, EntityKey, EvidenceGrade, ExtractionBatch, IndexCoverage, Language, ProducerRef,
-    RevisionId, TenantScope,
+    ArtifactId, Entity, EntityKey, EvidenceGrade, ExtractionBatch, IndexCoverage, Language,
+    ProducerRef, RevisionId, TenantScope,
+};
+use cie_documents::{
+    CodeIndex, Document, DocumentAdapter, DocumentContext, MarkdownAdapter, PlainTextAdapter,
+    comment_sections, link,
 };
 use cie_evidence::ProducerRegistration;
 use cie_ingestion::content_hash;
@@ -25,6 +29,8 @@ pub struct Project {
     pub sources: Vec<(ArtifactId, String, String, SyntaxFacts)>,
     /// Syntax and manifest facts of all files.
     pub batch: ExtractionBatch,
+    /// Document sections and their links to code.
+    pub documents: ExtractionBatch,
     /// Files or items that could not be read, with the reason.
     pub problems: Vec<String>,
     /// Directory of every Cargo package.
@@ -100,12 +106,14 @@ impl Project {
         }
         // A module appears in the file declaring it and in the file defining it.
         batch.entities = merge_entities(batch.entities);
+        let documents = read_documents(&files, &sources, &batch.entities, &ctx);
         Self {
             scope,
             revision,
             files,
             sources,
             batch,
+            documents,
             problems,
             packages,
             unreadable,
@@ -131,6 +139,8 @@ impl Project {
         }
         let manifest = std::fs::read(root.join("Cargo.toml")).expect("manifest");
         files.push(("Cargo.toml".into(), manifest));
+        let readme = std::fs::read(root.join("README.md")).expect("readme");
+        files.push(("README.md".into(), readme));
         files.sort();
         Self::new(files)
     }
@@ -172,13 +182,64 @@ impl Project {
         let mut batch = self.batch.clone();
         batch.entities = semantic.entities.clone();
         batch
-            .relationships
-            .extend(semantic.relationships.iter().cloned());
-        batch.evidence.extend(semantic.evidence.iter().cloned());
+            .entities
+            .extend(self.documents.entities.iter().cloned());
+        for part in [semantic, &self.documents] {
+            batch
+                .relationships
+                .extend(part.relationships.iter().cloned());
+            batch.evidence.extend(part.evidence.iter().cloned());
+        }
         let mut seen = BTreeSet::new();
         batch.evidence.retain(|e| seen.insert(e.id.clone()));
         batch
     }
+}
+
+fn read_documents(
+    files: &[(String, Vec<u8>)],
+    sources: &[(ArtifactId, String, String, SyntaxFacts)],
+    entities: &[Entity],
+    ctx: &ExtractionContext,
+) -> ExtractionBatch {
+    let ctx = DocumentContext {
+        scope: ctx.scope.clone(),
+        revision: ctx.revision_id.clone(),
+        valid_from: ctx.valid_from,
+    };
+    let names: BTreeMap<_, _> = entities
+        .iter()
+        .map(|e| (&e.key, e.qualified_name.as_str()))
+        .collect();
+    let adapters: [&dyn DocumentAdapter; 2] = [&MarkdownAdapter, &PlainTextAdapter];
+    let mut sections = Vec::new();
+    for (path, bytes) in files {
+        let (Some(adapter), Ok(text)) = (
+            adapters.iter().find(|adapter| adapter.accepts(path)),
+            std::str::from_utf8(bytes),
+        ) else {
+            continue;
+        };
+        let id = derive_artifact_id(&ctx.scope.project_id, path, &content_hash(bytes));
+        let document = Document {
+            artifact_id: &id,
+            path,
+            text,
+        };
+        sections.extend(adapter.sections(&document, &ctx));
+    }
+    for (artifact_id, path, text, syntax) in sources {
+        let document = Document {
+            artifact_id,
+            path,
+            text,
+        };
+        sections.extend(comment_sections(&document, &syntax.docs, &names, &ctx));
+    }
+    let modules = sources
+        .iter()
+        .filter_map(|(_, path, _, syntax)| Some((path.as_str(), syntax.module.as_ref()?)));
+    link(&sections, &CodeIndex::new(entities, modules), &ctx)
 }
 
 fn merge_entities(entities: Vec<cie_core::Entity>) -> Vec<cie_core::Entity> {

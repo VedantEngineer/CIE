@@ -1,4 +1,5 @@
-//! Syntax facts handed from a language adapter to a semantic provider (ADR 0016).
+//! Syntax facts handed from a language adapter to a semantic provider (ADR 0016) and
+//! to the document reader (ADR 0020).
 //! They locate the places a semantic index does not classify, such as which
 //! reference is a call. They are transient and never persisted.
 
@@ -41,6 +42,15 @@ pub struct SupertraitSite {
     pub super_byte: u32,
 }
 
+/// The documentation comment of an entity, from its first to its last line. Attributes
+/// and ordinary comments may stand in between.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DocComment {
+    pub entity: EntityKey,
+    pub start_byte: u32,
+    pub end_byte: u32,
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct SyntaxFacts {
     /// The module the whole file defines.
@@ -49,4 +59,5 @@ pub struct SyntaxFacts {
     pub calls: Vec<CallSite>,
     pub impls: Vec<ImplSite>,
     pub supertraits: Vec<SupertraitSite>,
+    pub docs: Vec<DocComment>,
 }

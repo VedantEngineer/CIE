@@ -12,6 +12,7 @@ use crate::{
     SourceArtifact,
 };
 use cie_core::ids::{derive_entity_key, derive_evidence_id, derive_relationship_id};
+use cie_core::syntax::DocComment;
 use cie_core::{
     Attributes, Entity, EntityKey, EntityKind, Evidence, EvidenceGrade, EvidenceId, EvidenceMethod,
     EvidenceRef, ExtractionBatch, Language, ProducerRef, Relationship, RelationshipId,
@@ -105,6 +106,7 @@ struct Extractor<'a> {
     relationships: BTreeMap<RelationshipId, Relationship>,
     evidence: BTreeMap<EvidenceId, Evidence>,
     module_names: BTreeSet<String>,
+    docs: Vec<DocComment>,
     /// `(importing module path, imported path, evidence)`.
     pending_imports: Vec<(Vec<String>, String, EvidenceId)>,
 }
@@ -130,6 +132,7 @@ impl<'a> Extractor<'a> {
             relationships: BTreeMap::new(),
             evidence: BTreeMap::new(),
             module_names: BTreeSet::new(),
+            docs: Vec::new(),
             pending_imports: Vec::new(),
         }
     }
@@ -206,6 +209,7 @@ impl<'a> Extractor<'a> {
         };
         let key = self.entity_key(kind.clone(), qualified_name);
         self.emit_evidence(self.span(node));
+        self.docs.extend(doc_comment(node, self.text, &key));
         let entity = Entity {
             key: key.clone(),
             kind,
@@ -773,14 +777,18 @@ fn extract_rust(
     let mut extractor = Extractor::new(source, ctx, limits, text);
     let (package_path, crate_name) = ctx.package_for(&source.project_relative_path);
     let module_path = module_path_from_file(package_path, crate_name);
+    let mut docs = Vec::new();
     let mut out = match extractor.visit_module(root, &module_path, 0) {
         Ok(()) => {
             extractor.resolve_imports();
+            docs = std::mem::take(&mut extractor.docs);
             extractor.finish()
         }
         Err(err) => extractor.finish().with_error(err.to_string()),
     };
     out.syntax = crate::syntax_facts::collect(root, text);
+    docs.sort_by_key(|doc| doc.start_byte);
+    out.syntax.docs = docs;
     out.syntax.module = Some(derive_entity_key(
         &ctx.scope.project_id,
         EntityKind::Module.as_str(),
@@ -843,6 +851,54 @@ fn trait_segment(text: &str) -> String {
         out.push(c);
     }
     out
+}
+
+/// The comment that documents `node`: `///` or `/**` before an item, `//!` or `/*!` at
+/// the start of a module.
+fn doc_comment(node: Node, text: &str, entity: &EntityKey) -> Option<DocComment> {
+    let starts = |node: &Node, markers: [&str; 2], not: [&str; 3]| {
+        let text = child_text(*node, text);
+        markers.iter().any(|marker| text.starts_with(marker))
+            && !not.iter().any(|marker| text.starts_with(marker))
+    };
+    let (mut first, mut last) = (None, None);
+    if matches!(node.kind(), "source_file" | "declaration_list") {
+        let mut cursor = node.walk();
+        for child in node.named_children(&mut cursor) {
+            match child.kind() {
+                "line_comment" | "block_comment" => {
+                    if starts(&child, ["//!", "/*!"], ["\0"; 3]) {
+                        first.get_or_insert(child);
+                        last = Some(child);
+                    }
+                }
+                "inner_attribute_item" => {}
+                _ => break,
+            }
+        }
+    } else {
+        let mut previous = node.prev_named_sibling();
+        while let Some(sibling) = previous {
+            match sibling.kind() {
+                "line_comment" | "block_comment" => {
+                    if starts(&sibling, ["///", "/**"], ["////", "/***", "/**/"]) {
+                        last.get_or_insert(sibling);
+                        first = Some(sibling);
+                    }
+                }
+                "attribute_item" => {}
+                _ => break,
+            }
+            previous = sibling.prev_named_sibling();
+        }
+    }
+    let (first, last) = (first?, last?);
+    let end = first.start_byte() + text[first.start_byte()..last.end_byte()].trim_end().len();
+    Some(DocComment {
+        entity: entity.clone(),
+        start_byte: first.start_byte() as u32,
+        end_byte: end as u32,
+    })
 }
 
 /// Hash of the tokens under `body`, so comments and re-indentation do not count.

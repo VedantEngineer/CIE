@@ -42,6 +42,30 @@ fn active(cfg: Option<&str>) -> bool {
 
 type Pair = (String, String);
 
+/// The labels name sections by hand; the source position says which ones they are.
+fn documents_match_the_labels(edges: &[Edge], labels: &Labels) {
+    let section = |name: &str| match name {
+        "walkdir::docs::crate_overview" => "walkdir#docs",
+        "walkdir::docs::into_iter_section" => "walkdir::IntoIter#docs",
+        other => panic!("unknown section {other}"),
+    };
+    let expected: BTreeSet<Pair> = labels
+        .relationships
+        .iter()
+        .filter(|l| l.kind == "DOCUMENTS")
+        .map(|l| (section(&l.source).to_owned(), l.target.clone()))
+        .collect();
+    let declared = select(edges, "DOCUMENTS", Declared);
+    let missing: Vec<_> = expected.difference(&declared).collect();
+    println!(
+        "DOCUMENTS (declared): {}/{} labels found, {} in total",
+        expected.len() - missing.len(),
+        expected.len(),
+        declared.len()
+    );
+    assert!(missing.is_empty(), "{missing:?}");
+}
+
 fn select(edges: &[Edge], kind: &str, grade: EvidenceGrade) -> BTreeSet<Pair> {
     edges
         .iter()
@@ -142,6 +166,7 @@ fn walkdir_relationships_match_the_labels() {
         *counts.entry((*grade, kind)).or_default() += 1;
     }
     println!("counts={counts:?}");
+    documents_match_the_labels(&edges, &labels);
     if std::env::var_os("CIE_DUMP").is_some() {
         for (kind, source, target, grade) in &edges {
             println!("edge {grade} {kind} {source} -> {target}");
