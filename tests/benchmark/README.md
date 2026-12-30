@@ -45,7 +45,9 @@ Minimal before/after snapshots are vendored under
 `walkdir/renames/rename-1-tests/{before,after}/` and
 `walkdir/renames/rename-2-unix-metadata/{before,after}/`. They contain only the
 renamed files plus the immediately relevant `mod.rs` files, copied verbatim from
-the parent and child commits listed above. **Tests run entirely from these
+the parent and child commits listed above; a test checks their git blob IDs.
+The two copies of the old test file use the Rust 2015 `try!` macro and parse as
+degraded. **Tests run entirely from these
 local snapshots and never touch the network.**
 
 ### Exhaustive labeling and precision scope
@@ -63,6 +65,18 @@ Entities and relationships from all other files (`src/lib.rs`, `src/error.rs`,
 `src/tests/recursive.rs`, historical rename snapshots, and anything else) are
 labeled as a sample: they count toward **recall only** and are never penalised
 as false positives.
+
+### Exhaustive `CALLS` labels
+
+Every call from `src/dent.rs`, `src/error.rs`, `src/lib.rs` and `src/util.rs` to a
+function defined in walkdir is labeled, one edge per caller and callee. Calls to
+other crates, calls through closure parameters and calls written inside macro
+definitions are out of scope. A `cfg` field marks edges that exist only on some
+platforms; score only those active for the indexed target.
+
+The Windows edges were compared with a `rust-analyzer scip` index on 2026-12-30
+and matched exactly (50 of 50, ignoring `cfg` suffixes). The Unix and other
+edges come from reading the source only.
 
 ### Ground truth
 

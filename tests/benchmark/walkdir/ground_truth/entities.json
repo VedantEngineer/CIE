@@ -382,13 +382,6 @@
                      },
                      {
                          "kind":  "Module",
-                         "qualified_name":  "walkdir::tests_legacy",
-                         "file":  "src/tests.rs",
-                         "symbol":  null,
-                         "notes":  "HISTORICAL_RENAME: Historical path before rename commit 011973f170f581e897ce6753693240c32fd4b43a; not present at pinned commit."
-                     },
-                     {
-                         "kind":  "Module",
                          "qualified_name":  "walkdir::tests::old",
                          "file":  "src/tests/old.rs",
                          "symbol":  null,
@@ -396,8 +389,15 @@
                      },
                      {
                          "kind":  "Module",
-                         "qualified_name":  "walkdir::os::unix::metadata_legacy",
+                         "qualified_name":  "walkdir::os::unix::metadata",
                          "file":  "src/os/unix/metadata.rs",
+                         "symbol":  null,
+                         "notes":  "HISTORICAL_RENAME: Historical path before rename commit 220ce532fcd0d92e2e1031e6130c3ae494605998; not present at pinned commit."
+                     },
+                     {
+                         "kind":  "Module",
+                         "qualified_name":  "walkdir::os::unix::metadata::linux",
+                         "file":  "src/os/unix/metadata/linux.rs",
                          "symbol":  null,
                          "notes":  "HISTORICAL_RENAME: Historical path before rename commit 220ce532fcd0d92e2e1031e6130c3ae494605998; not present at pinned commit."
                      },

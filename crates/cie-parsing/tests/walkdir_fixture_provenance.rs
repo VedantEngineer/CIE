@@ -89,3 +89,68 @@ fn vendored_walkdir_blob_ids_match_pinned_commit() {
         );
     }
 }
+
+#[test]
+fn rename_snapshots_match_upstream_commits() {
+    // Blob IDs from the parent (before) and child (after) commits in the README.
+    let snapshots = [
+        (
+            "rename-1-tests/before/src/tests.rs",
+            "86f09f4db8a1afa30b8788e13c20f4fb262ef372",
+        ),
+        (
+            "rename-1-tests/after/src/tests/mod.rs",
+            "60b8de9bdd0d2098570a3c67783fee091179ccde",
+        ),
+        (
+            "rename-1-tests/after/src/tests/old.rs",
+            "72649ff7ee3a717c68eed87df8028fcbd56d45c3",
+        ),
+        (
+            "rename-2-unix-metadata/before/src/os/unix/mod.rs",
+            "e958e3e5e1673c877a948d9f7694077e5ed31121",
+        ),
+        (
+            "rename-2-unix-metadata/before/src/os/unix/metadata.rs",
+            "b65267b11daa47b81842616dab1eba583da7ea98",
+        ),
+        (
+            "rename-2-unix-metadata/before/src/os/unix/metadata/linux.rs",
+            "674e0d2a2454d9290b774a14cea02ca9717e7d26",
+        ),
+        (
+            "rename-2-unix-metadata/after/src/os/unix/mod.rs",
+            "e958e3e5e1673c877a948d9f7694077e5ed31121",
+        ),
+        (
+            "rename-2-unix-metadata/after/src/os/unix/metadata/mod.rs",
+            "2893e98f0bc1ae45a21c68dbd1ffc926f82a7c6c",
+        ),
+        (
+            "rename-2-unix-metadata/after/src/os/unix/metadata/common.rs",
+            "74ccc6e698fdc467108083fa4c233f0d6f23a4a0",
+        ),
+        (
+            "rename-2-unix-metadata/after/src/os/unix/metadata/statx.rs",
+            "674e0d2a2454d9290b774a14cea02ca9717e7d26",
+        ),
+    ];
+    let root = workspace_root().join("tests/benchmark/walkdir/renames");
+    let out = Command::new("git")
+        .args(["hash-object", "--"])
+        .args(snapshots.iter().map(|(path, _)| root.join(path)))
+        .output()
+        .expect("run git hash-object");
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let stdout = String::from_utf8(out.stdout).expect("utf-8");
+    let actual: Vec<_> = snapshots
+        .iter()
+        .map(|(path, _)| *path)
+        .zip(stdout.lines())
+        .collect();
+    assert_eq!(actual, snapshots);
+}

@@ -45,7 +45,7 @@
       "id": "q04",
       "type": "SymbolLookup",
       "query": "device_num",
-      "min_grade": "Declared",
+      "min_grade": "Structural",
       "runtime": "Exclude",
       "relevant_entities": [
         "walkdir::util::device_num::unix",
@@ -126,23 +126,24 @@
       "id": "q10",
       "type": "RenameLookup",
       "query": "Where did src/tests.rs move to?",
-      "min_grade": "Structural",
+      "min_grade": "Inferred",
       "runtime": "Exclude",
-      "relevant_entities": ["walkdir::tests::old", "walkdir::tests_legacy"],
-      "notes": "RENAME CASE 1: commit 011973f170f581e897ce6753693240c32fd4b43a. SUPERSEDES lineage must connect old and new paths."
+      "relevant_entities": ["walkdir::tests::old", "walkdir::tests"],
+      "notes": "SUPERSEDES is Inferred by RFC 0001, so lineage queries must opt in. RENAME CASE 1: commit 011973f170f581e897ce6753693240c32fd4b43a. SUPERSEDES lineage must connect old and new paths."
     },
     {
       "id": "q11",
       "type": "RenameLookup",
       "query": "Show the move of unix metadata.rs and linux.rs and any runtime observations",
-      "min_grade": "Structural",
+      "min_grade": "Inferred",
       "runtime": "Include",
       "relevant_entities": [
         "walkdir::os::unix::metadata::common",
         "walkdir::os::unix::metadata::statx",
-        "walkdir::os::unix::metadata_legacy"
+        "walkdir::os::unix::metadata",
+        "walkdir::os::unix::metadata::linux"
       ],
-      "notes": "RENAME CASE 2: commit 220ce532fcd0d92e2e1031e6130c3ae494605998. runtime=Include exercises opt-in selection; runtime edges must not affect static grades."
+      "notes": "SUPERSEDES is Inferred by RFC 0001, so lineage queries must opt in. RENAME CASE 2: commit 220ce532fcd0d92e2e1031e6130c3ae494605998. runtime=Include exercises opt-in selection; runtime edges must not affect static grades."
     },
     {
       "id": "q12",
