@@ -5,13 +5,13 @@ use crate::sparse::terms;
 use async_trait::async_trait;
 
 /// Identifies a model and its settings; vectors of different spaces are never compared.
+/// Words have a space of their own, so they do not depend on any model.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct SpaceId(pub String);
 
 impl SpaceId {
-    /// The space of an index with this model, or with none.
-    pub fn of(embedder: Option<&dyn EmbeddingProvider>) -> Self {
-        embedder.map_or_else(|| Self("no-model".into()), EmbeddingProvider::space)
+    pub fn words() -> Self {
+        Self("words".into())
     }
 }
 
@@ -19,7 +19,8 @@ impl SpaceId {
 /// tenant; none is by default.
 #[async_trait]
 pub trait EmbeddingProvider: Send + Sync {
-    /// Name and version of the model.
+    /// Names the model and everything that changes its vectors: weights, tokenizer and
+    /// settings. Two providers with the same name must give the same vectors.
     fn model(&self) -> &str;
 
     fn dimension(&self) -> usize;
@@ -28,7 +29,8 @@ pub trait EmbeddingProvider: Send + Sync {
         SpaceId(format!("{}:{}", self.model(), self.dimension()))
     }
 
-    /// One vector of length 1 for each text, in order.
+    /// One vector of length 1 for each text, in order. Must bound its own memory use,
+    /// however many texts there are. An error loses nothing that was stored before.
     async fn embed_documents(&self, texts: &[&str]) -> Result<Vec<Vec<f32>>>;
 
     /// Some models encode a question differently from a text.

@@ -4,16 +4,23 @@
 
 use super::db::{EphemeralPg, TestBlobStore, ingest_into, scope};
 use super::{Project, registrations};
-use cie_core::{ContextBundle, EntityKind, EvidenceGrade, RelationshipKind, RevisionRef};
+use cie_core::{
+    ContextBundle, EmbeddingUse, EntityKind, EvidenceGrade, RelationshipKind, RevisionRef,
+};
 use cie_core::{RuntimeMode, TenantScope};
 use cie_graph::{Direction, GraphStore, PostgresGraphStore};
-use cie_indexing::{EmbeddingProvider, MemoryVectorStore, PostgresChunkStore, index_chunks};
+use cie_indexing::{
+    CHUNKER_VERSION, EmbeddingOutcome, EmbeddingProvider, MAX_CHUNK_BYTES, MemoryVectorStore,
+    PostgresChunkStore, index_chunks,
+};
+use cie_ingestion::content_hash;
 use cie_retrieval::{
     ContextRequest, NeighborhoodRequest, Retriever, RevisionFilter, SearchSources, SubjectRequest,
 };
 use cie_semantic::process::ProcessLimits;
 use cie_semantic::{RustAnalyzerProvider, SemanticProvider};
 use serde::Deserialize;
+use serde_json::{Value, json};
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -42,6 +49,13 @@ struct Question {
     min_grade: EvidenceGrade,
     relevant: BTreeSet<String>,
 }
+
+const WITHOUT_GRAPH: SearchSources = SearchSources {
+    dense: true,
+    sparse: true,
+    name: true,
+    graph: false,
+};
 
 const NONE: SearchSources = SearchSources {
     dense: false,
@@ -120,6 +134,53 @@ struct Bench {
     scope: TenantScope,
     at: RevisionRef,
     project: Project,
+    /// Chunks and seconds to index them.
+    indexed: (usize, f64),
+}
+
+/// What the numbers depend on. Written to the file `CIE_BENCH_RECORD`.
+fn record(model: &Value, dataset: Value, provider: &str, sets: Vec<Value>) -> AnyResult<()> {
+    let run = |program: &str, args: &[&str]| {
+        let output = std::process::Command::new(program).args(args).output();
+        let text = output
+            .ok()
+            .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_owned());
+        text.unwrap_or_default()
+    };
+    let processor = if cfg!(windows) {
+        let command = "(Get-CimInstance Win32_Processor).Name";
+        run("powershell", &["-NoProfile", "-Command", command])
+    } else {
+        run(
+            "sh",
+            &["-c", "grep -m1 'model name' /proc/cpuinfo | cut -d: -f2"],
+        )
+    };
+    let changed = run("git", &["status", "--porcelain", "--untracked-files=no"]);
+    let (now, highest) = memory().unwrap_or_default();
+    let record = json!({
+        "model": model,
+        "chunking": { "version": CHUNKER_VERSION, "max_chunk_bytes": MAX_CHUNK_BYTES },
+        "code": {
+            "commit": run("git", &["rev-parse", "HEAD"]),
+            "changed_files": changed.lines().count(),
+            "optimised": !cfg!(debug_assertions),
+        },
+        "hardware": {
+            "processor": processor,
+            "threads": std::thread::available_parallelism().map_or(0, |n| n.get()),
+            "system": format!("{} {}", std::env::consts::OS, std::env::consts::ARCH),
+        },
+        "indexer": provider,
+        "dataset": dataset,
+        "memory_mb": { "at_end": now, "highest": highest },
+        "results": sets,
+    });
+    println!("memory: {now} MB now, {highest} MB at most");
+    if let Some(path) = std::env::var_os("CIE_BENCH_RECORD") {
+        std::fs::write(path, serde_json::to_string_pretty(&record)? + "\n")?;
+    }
+    Ok(())
 }
 
 impl Bench {
@@ -173,7 +234,7 @@ impl Bench {
                 }
             }
             let started = Instant::now();
-            index_chunks(
+            let report = index_chunks(
                 &retriever.chunks,
                 retriever.vectors.as_ref(),
                 retriever.embedder.as_deref(),
@@ -183,6 +244,9 @@ impl Bench {
                 Some("main"),
             )
             .await?;
+            let complete = matches!(report.embedding, EmbeddingOutcome::Complete { .. });
+            assert!(complete, "{report:?}");
+            let indexed = (chunks.len(), started.elapsed().as_secs_f64());
             println!(
                 "docs={docs} files={} chunks={} indexed in {:.1?}",
                 project.files.len(),
@@ -196,6 +260,7 @@ impl Bench {
                     id: "project".into(),
                 },
                 project,
+                indexed,
             });
         }
         Ok(out)
@@ -215,12 +280,18 @@ impl Bench {
             .retriever
             .context_for_task(&self.scope, &self.at, &request)
             .await?;
+        // Otherwise words would answer in place of the model that is measured.
+        assert_eq!(sources.dense, found.embedding == EmbeddingUse::Used);
         Ok(names(&found))
     }
 
     /// One result for each entry of `CONFIGURATIONS`. The configurations take turns on
     /// each question, so that a slow moment of the computer does not hit only one.
-    async fn measure(&self, title: &str, questions: &[Question]) -> AnyResult<Vec<Scores>> {
+    async fn measure(
+        &self,
+        title: &str,
+        questions: &[Question],
+    ) -> AnyResult<(Vec<Scores>, Value)> {
         println!("--- {title}: {} questions", questions.len());
         println!(
             "sources                    R@5   R@10  P@5   MRR   better/worse than words, names   \
@@ -251,6 +322,7 @@ impl Bench {
         let base = CONFIGURATIONS.iter().position(|(_, list)| *list == "sn");
         let base = each[base.expect("listed")].clone();
         let mut out = Vec::new();
+        let mut rows = Vec::new();
         for (((label, _), each), times) in CONFIGURATIONS.iter().zip(&each).zip(&mut times) {
             let mean =
                 |f: fn(&Scores) -> f64| each.iter().map(f).sum::<f64>() / each.len().max(1) as f64;
@@ -282,9 +354,32 @@ impl Bench {
                 time(0.5),
                 time(0.95)
             );
+            rows.push(json!({
+                "sources": label,
+                "recall_5": mean.recall_5,
+                "recall_10": mean.recall_10,
+                "precision_5": mean.precision_5,
+                "mrr": mean.first,
+                "better": better,
+                "worse": worse,
+                "median_ms": time(0.5),
+                "p95_ms": time(0.95),
+            }));
             out.push(mean);
         }
-        Ok(out)
+        let texts: Vec<String> = questions
+            .iter()
+            .map(|q| format!("{} {:?}", q.text, q.relevant))
+            .collect();
+        let set = json!({
+            "questions": title,
+            "count": questions.len(),
+            "questions_and_answers_hash": content_hash(texts.join("\n").as_bytes()),
+            "chunks": self.indexed.0,
+            "indexing_seconds": self.indexed.1,
+            "scores": rows,
+        });
+        Ok((out, set))
     }
 }
 
@@ -351,8 +446,24 @@ fn copy(from: &Path, to: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
-/// Measures search with this model.
-pub async fn search_quality(embedder: Arc<dyn EmbeddingProvider>) -> AnyResult<()> {
+/// Hash of the paths and contents of a project.
+fn revision_of(project: &Project) -> String {
+    let mut files: Vec<String> = project
+        .files
+        .iter()
+        .map(|(path, bytes)| format!("{path} {}", content_hash(bytes)))
+        .collect();
+    files.sort();
+    content_hash(files.join("\n").as_bytes())
+}
+
+/// Measures search with this model; `about` describes its files and settings.
+pub async fn search_quality(embedder: Arc<dyn EmbeddingProvider>, about: Value) -> AnyResult<()> {
+    let model = json!({
+        "space": embedder.space().0,
+        "dimension": embedder.dimension(),
+        "about": about,
+    });
     println!("model: {}", embedder.space().0);
     let program = std::env::var("CIE_RUST_ANALYZER").unwrap_or_else(|_| "rust-analyzer".into());
     let provider = match RustAnalyzerProvider::detect(program, ProcessLimits::default()) {
@@ -371,13 +482,14 @@ pub async fn search_quality(embedder: Arc<dyn EmbeddingProvider>) -> AnyResult<(
         let folder = PathBuf::from(folder);
         let bench = Bench::new(&db, &provider, &folder, &blobs, &[false], &embedder).await?;
         let bench = &bench[0];
-        bench
-            .measure("documentation", &bench.project.documentation_questions())
-            .await?;
-        if let Some((now, highest)) = memory() {
-            println!("memory: {now} MB now, {highest} MB at most");
-        }
-        return Ok(());
+        let questions = bench.project.documentation_questions();
+        let (_, set) = bench.measure("documentation", &questions).await?;
+        let name = folder.file_name().unwrap_or_default().to_string_lossy();
+        let dataset = json!({
+            "project": name,
+            "content_hash": revision_of(&bench.project),
+        });
+        return record(&model, dataset, &provider.id().to_string(), vec![set]);
     }
 
     let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/benchmark/walkdir");
@@ -458,9 +570,9 @@ pub async fn search_quality(embedder: Arc<dyn EmbeddingProvider>) -> AnyResult<(
             );
         }
     }
-    let labelled = full.measure("labelled tasks", &questions).await?;
+    let (labelled, tasks) = full.measure("labelled tasks", &questions).await?;
     let documentation = plain.project.documentation_questions();
-    plain.measure("documentation", &documentation).await?;
+    let (_, documentation) = plain.measure("documentation", &documentation).await?;
 
     if std::env::var_os("CIE_DUMP").is_some() {
         for question in &questions {
@@ -494,8 +606,7 @@ pub async fn search_quality(embedder: Arc<dyn EmbeddingProvider>) -> AnyResult<(
     ] {
         let started = Instant::now();
         for question in &questions {
-            full.ask(question, SearchSources::default(), filter.clone())
-                .await?;
+            full.ask(question, WITHOUT_GRAPH, filter.clone()).await?;
         }
         println!(
             "{filter:?}: {:.1?} for each question",
@@ -503,16 +614,19 @@ pub async fn search_quality(embedder: Arc<dyn EmbeddingProvider>) -> AnyResult<(
         );
     }
     for question in &questions {
-        let all = SearchSources::default();
+        let all = WITHOUT_GRAPH;
         let one = full.ask(question, all, RevisionFilter::OverFetch).await?;
         let other = full
             .ask(question, all, RevisionFilter::Head("main".into()))
             .await?;
         assert_eq!(one, other, "{}", question.text);
     }
-    if let Some((now, highest)) = memory() {
-        println!("memory: {now} MB now, {highest} MB at most");
-    }
+    let dataset = json!({
+        "project": "walkdir",
+        "content_hash": revision_of(&full.project),
+    });
+    let provider = provider.id().to_string();
+    record(&model, dataset, &provider, vec![tasks, documentation])?;
     // The first baseline was 0.351; word search has no reason to get worse.
     assert!(labelled[0].recall_10 > 0.34, "{:?}", labelled[0]);
     Ok(())

@@ -3,16 +3,17 @@
 use crate::rank::{Candidate, Candidates, add_graph, add_list, around, best};
 use crate::{Result, RetrievalError};
 use cie_core::{
-    CandidateSource, ChunkId, ContextBundle, ContextItem, EntityKey, EvidenceGrade, ReadinessLevel,
-    RelationshipKind, RevisionId, RevisionRef, RuntimeMode, SemanticCoverage, TenantScope,
+    CandidateSource, ChunkId, ContextBundle, ContextItem, EmbeddingUse, EntityKey, EvidenceGrade,
+    ReadinessLevel, RelationshipKind, RevisionId, RevisionRef, RuntimeMode, SemanticCoverage,
+    TenantScope,
 };
 use cie_graph::{
     Direction, EntityInfo, GraphStore, NameMatch, PathInfo, PostgresGraphStore, TraversalLimits,
     TraversalRequest,
 };
 use cie_indexing::{
-    EmbeddingProvider, MAX_CHUNK_BYTES, PostgresChunkStore, QueryVector, RevisionChunk, SpaceId,
-    VectorQuery, VectorStore, sparse_query,
+    EmbeddingProvider, MAX_CHUNK_BYTES, PostgresChunkStore, QueryVector, RevisionChunk,
+    RevisionSpace, SpaceId, VectorQuery, VectorStore, sparse_query,
 };
 use cie_ingestion::BlobStore;
 use std::collections::BTreeMap;
@@ -24,11 +25,11 @@ const CANDIDATES: usize = 50;
 const SEEDS: usize = 10;
 const HOPS: u32 = 2;
 
-/// Which candidate sources take part. The graph must be asked for, because it made the
-/// measured results worse (ADR 0020).
+/// Which candidate sources take part. By default only the embedding model does, because
+/// adding any other source made the measured results worse (ADR 0020). Words and names
+/// take its place when it cannot answer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SearchSources {
-    /// Has no effect without an embedding model.
     pub dense: bool,
     pub sparse: bool,
     pub name: bool,
@@ -39,8 +40,8 @@ impl Default for SearchSources {
     fn default() -> Self {
         Self {
             dense: true,
-            sparse: true,
-            name: true,
+            sparse: false,
+            name: false,
             graph: false,
         }
     }
@@ -157,28 +158,34 @@ impl Retriever {
         request: &ContextRequest,
     ) -> Result<ContextBundle> {
         let (id, readiness) = self.resolve(scope, revision).await?;
-        let space = SpaceId::of(self.embedder.as_deref());
-        if readiness != ReadinessLevel::IndexReady
-            || self.chunks.active_space(scope).await?.as_ref() != Some(&space)
-        {
+        if readiness != ReadinessLevel::IndexReady {
             return Err(RetrievalError::NotIndexed(id.to_string()));
         }
         let mut candidates = Candidates::new();
         let mut matched: BTreeMap<EntityKey, RevisionChunk> = BTreeMap::new();
-        let sources = request.sources;
-        let mut searches = Vec::new();
-        if let Some(embedder) = self.embedder.as_ref().filter(|_| sources.dense) {
-            let vector = embedder.embed_query(&request.text).await?;
-            searches.push((CandidateSource::Dense, QueryVector::Dense(vector)));
+        let mut sources = request.sources;
+        let mut embedding = EmbeddingUse::NotRequested;
+        let mut lists = Vec::new();
+        if sources.dense {
+            match self.dense(scope, &id, request).await {
+                Ok(found) => {
+                    embedding = EmbeddingUse::Used;
+                    lists.push((CandidateSource::Dense, found));
+                }
+                Err(reason) => {
+                    embedding = EmbeddingUse::Unavailable { reason };
+                    (sources.sparse, sources.name) = (true, true);
+                }
+            }
         }
         if sources.sparse {
-            let vector = sparse_query(&request.text);
-            searches.push((CandidateSource::Sparse, QueryVector::Sparse(vector)));
-        }
-        for (source, vector) in searches {
+            let vector = QueryVector::Sparse(sparse_query(&request.text));
             let found = self
-                .search(scope, &id, &space, vector, &request.filter)
+                .search(scope, &id, &SpaceId::words(), vector, &request.filter)
                 .await?;
+            lists.push((CandidateSource::Sparse, found));
+        }
+        for (source, found) in lists {
             let keys: Vec<EntityKey> = found.iter().map(|c| c.entity.clone()).collect();
             add_list(&mut candidates, source, &keys);
             for chunk in found {
@@ -241,11 +248,41 @@ impl Retriever {
             items: Vec::new(),
             truncated,
             coverage,
+            embedding,
         };
         let budget = (request.max_items, request.max_bytes);
         self.fill(scope, &mut bundle, order, &matched, budget)
             .await?;
         Ok(bundle)
+    }
+
+    /// Best chunks of the revision by meaning, or why the model cannot tell. No failure
+    /// here may stop the other ways to search.
+    async fn dense(
+        &self,
+        scope: &TenantScope,
+        revision: &RevisionId,
+        request: &ContextRequest,
+    ) -> std::result::Result<Vec<RevisionChunk>, String> {
+        let Some(embedder) = &self.embedder else {
+            return Err("no embedding model is set up".into());
+        };
+        let space = embedder.space();
+        let state = self.chunks.space_of_revision(scope, revision, &space);
+        match state.await.map_err(|error| error.to_string())? {
+            RevisionSpace::Ready => {}
+            RevisionSpace::NotEmbedded => {
+                return Err(format!("the revision has no vectors of model {}", space.0));
+            }
+            RevisionSpace::NotActive => {
+                return Err(format!("model {} is not active for this project", space.0));
+            }
+        }
+        let vector = embedder.embed_query(&request.text).await;
+        let vector = QueryVector::Dense(vector.map_err(|error| error.to_string())?);
+        self.search(scope, revision, &space, vector, &request.filter)
+            .await
+            .map_err(|error| error.to_string())
     }
 
     /// Best chunks of the revision for one vector.
@@ -407,6 +444,7 @@ impl Retriever {
             items: Vec::new(),
             truncated: graph.truncated(),
             coverage: graph.coverage,
+            embedding: EmbeddingUse::NotRequested,
         };
         // An unknown subject gives an empty answer.
         if graph.nodes.is_empty() {

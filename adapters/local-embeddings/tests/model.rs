@@ -75,5 +75,6 @@ async fn search_quality() -> TestResult {
     let Some(model) = load()? else {
         return Ok(());
     };
-    common::benchmark::search_quality(Arc::new(model)).await
+    let about = model.about().clone();
+    common::benchmark::search_quality(Arc::new(model), about).await
 }

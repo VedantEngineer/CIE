@@ -1,7 +1,7 @@
 //! Which chunks exist, and which belong to a revision.
 
 use crate::embedding::{EmbeddingProvider, SpaceId};
-use crate::sparse::sparse_document;
+use crate::sparse::{SparseVector, sparse_document};
 use crate::vector::{ChunkPoint, VectorStore};
 use crate::{Chunk, IndexingError, Result};
 use cie_core::{ArtifactId, ChunkId, EntityKey, RevisionId, TenantScope};
@@ -22,6 +22,49 @@ pub struct RevisionChunk {
     pub end_byte: u32,
 }
 
+/// A model of a project. The migration to it is complete when both counts are equal.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SpaceStatus {
+    pub space: SpaceId,
+    pub model: String,
+    pub dimension: usize,
+    /// Answers queries.
+    pub active: bool,
+    pub embedded_revisions: u64,
+    pub searchable_revisions: u64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RevisionSpace {
+    Ready,
+    /// The model is active, but this revision has no vectors, or not all, from it.
+    NotEmbedded,
+    /// Another model answers queries, or none.
+    NotActive,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum EmbeddingOutcome {
+    NoModel,
+    /// Every chunk has a vector; `embedded` of them are new.
+    Complete {
+        embedded: usize,
+    },
+    /// The revision can still be searched by words and names. Indexing it again goes on
+    /// where this stopped.
+    Failed {
+        embedded: usize,
+        reason: String,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct IndexReport {
+    /// Chunks whose words were not stored before.
+    pub new_chunks: usize,
+    pub embedding: EmbeddingOutcome,
+}
+
 pub struct PostgresChunkStore {
     pool: PgPool,
 }
@@ -32,7 +75,7 @@ impl PostgresChunkStore {
     }
 
     /// Stores the chunks of a revision that already has its entities, replacing those
-    /// stored for it before.
+    /// stored for it before. The same chunks again change nothing.
     pub async fn commit_chunks(
         &self,
         scope: &TenantScope,
@@ -41,8 +84,38 @@ impl PostgresChunkStore {
     ) -> Result<()> {
         let (tenant, project) = (scope.tenant_id.as_str(), scope.project_id.as_str());
         let mut tx = self.pool.begin().await?;
+        let stored: Vec<(String, String, String)> = sqlx::query_as(
+            "SELECT chunk_id, artifact_id, entity_key FROM revision_chunk \
+             WHERE tenant_id = $1 AND project_id = $2 AND revision_id = $3",
+        )
+        .bind(tenant)
+        .bind(project)
+        .bind(revision.as_str())
+        .fetch_all(&mut *tx)
+        .await?;
+        let stored: BTreeSet<(&str, &str, &str)> = stored
+            .iter()
+            .map(|(chunk, artifact, entity)| (&chunk[..], &artifact[..], &entity[..]))
+            .collect();
+        let new: BTreeSet<(&str, &str, &str)> = chunks
+            .iter()
+            .map(|c| (c.id.as_str(), c.artifact_id.as_str(), c.entity.as_str()))
+            .collect();
+        if stored == new {
+            return Ok(());
+        }
         sqlx::query(
             "DELETE FROM revision_chunk \
+             WHERE tenant_id = $1 AND project_id = $2 AND revision_id = $3",
+        )
+        .bind(tenant)
+        .bind(project)
+        .bind(revision.as_str())
+        .execute(&mut *tx)
+        .await?;
+        // Its vectors are complete again only once the new chunks are embedded.
+        sqlx::query(
+            "DELETE FROM revision_space \
              WHERE tenant_id = $1 AND project_id = $2 AND revision_id = $3",
         )
         .bind(tenant)
@@ -88,65 +161,163 @@ impl PostgresChunkStore {
         Ok(tx.commit().await?)
     }
 
-    /// Makes `space` the one that answers queries, and the revision searchable.
-    async fn finish(
-        &self,
-        scope: &TenantScope,
-        revision: &RevisionId,
-        embedder: Option<&dyn EmbeddingProvider>,
-    ) -> Result<()> {
-        let space = SpaceId::of(embedder);
-        let (tenant, project) = (scope.tenant_id.as_str(), scope.project_id.as_str());
-        let mut tx = self.pool.begin().await?;
-        sqlx::query(
-            "UPDATE embedding_space SET active = FALSE \
-             WHERE tenant_id = $1 AND project_id = $2 AND active AND space_id <> $3",
-        )
-        .bind(tenant)
-        .bind(project)
-        .bind(&space.0)
-        .execute(&mut *tx)
-        .await?;
-        sqlx::query(
-            "INSERT INTO embedding_space \
-             (tenant_id, project_id, space_id, model, dimension, active) \
-             VALUES ($1, $2, $3, $4, $5, TRUE) \
-             ON CONFLICT (tenant_id, project_id, space_id) DO UPDATE SET active = TRUE",
-        )
-        .bind(tenant)
-        .bind(project)
-        .bind(&space.0)
-        .bind(embedder.map_or("none", |e| e.model()))
-        .bind(embedder.map_or(0, |e| e.dimension()) as i32)
-        .execute(&mut *tx)
-        .await?;
+    async fn mark_searchable(&self, scope: &TenantScope, revision: &RevisionId) -> Result<()> {
         let updated = sqlx::query(
             "UPDATE revision SET readiness = 'index_ready' \
              WHERE tenant_id = $1 AND project_id = $2 AND revision_id = $3 \
                AND readiness <> 'pending'",
         )
-        .bind(tenant)
-        .bind(project)
+        .bind(scope.tenant_id.as_str())
+        .bind(scope.project_id.as_str())
         .bind(revision.as_str())
-        .execute(&mut *tx)
+        .execute(&self.pool)
         .await?;
         if updated.rows_affected() == 0 {
             let message = format!("revision {revision} has no entities yet");
             return Err(IndexingError::Storage(message));
         }
-        Ok(tx.commit().await?)
+        Ok(())
     }
 
-    pub async fn active_space(&self, scope: &TenantScope) -> Result<Option<SpaceId>> {
-        let space: Option<String> = sqlx::query_scalar(
-            "SELECT space_id FROM embedding_space \
+    /// Allows this model for the project. Indexing then fills its space, but queries use
+    /// it only after `activate_space`. The first model of a project needs neither call.
+    pub async fn enable_model(
+        &self,
+        scope: &TenantScope,
+        embedder: &dyn EmbeddingProvider,
+    ) -> Result<()> {
+        sqlx::query(
+            "INSERT INTO embedding_space \
+             (tenant_id, project_id, space_id, model, dimension) \
+             VALUES ($1, $2, $3, $4, $5) ON CONFLICT DO NOTHING",
+        )
+        .bind(scope.tenant_id.as_str())
+        .bind(scope.project_id.as_str())
+        .bind(embedder.space().0)
+        .bind(embedder.model())
+        .bind(embedder.dimension() as i32)
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
+    /// Makes an enabled model the one that answers queries, in place of the one before.
+    /// Revisions without vectors of it are then searched by words until they are indexed
+    /// again; see `spaces` for how many have them.
+    pub async fn activate_space(&self, scope: &TenantScope, space: &SpaceId) -> Result<()> {
+        let mut tx = self.pool.begin().await?;
+        sqlx::query(
+            "UPDATE embedding_space SET active = FALSE \
              WHERE tenant_id = $1 AND project_id = $2 AND active",
         )
         .bind(scope.tenant_id.as_str())
         .bind(scope.project_id.as_str())
+        .execute(&mut *tx)
+        .await?;
+        let updated = sqlx::query(
+            "UPDATE embedding_space SET active = TRUE \
+             WHERE tenant_id = $1 AND project_id = $2 AND space_id = $3",
+        )
+        .bind(scope.tenant_id.as_str())
+        .bind(scope.project_id.as_str())
+        .bind(&space.0)
+        .execute(&mut *tx)
+        .await?;
+        if updated.rows_affected() == 0 {
+            let message = format!("model {} is not enabled for this project", space.0);
+            return Err(IndexingError::Embedding(message));
+        }
+        Ok(tx.commit().await?)
+    }
+
+    /// Every model of the project, with how far its index has come.
+    pub async fn spaces(&self, scope: &TenantScope) -> Result<Vec<SpaceStatus>> {
+        let rows = sqlx::query(
+            "SELECT e.space_id, e.model, e.dimension, e.active, \
+                    (SELECT count(*) FROM revision_space s \
+                     WHERE s.tenant_id = e.tenant_id AND s.project_id = e.project_id \
+                       AND s.space_id = e.space_id), \
+                    (SELECT count(*) FROM revision r \
+                     WHERE r.tenant_id = e.tenant_id AND r.project_id = e.project_id \
+                       AND r.readiness = 'index_ready') \
+             FROM embedding_space e WHERE e.tenant_id = $1 AND e.project_id = $2 \
+             ORDER BY e.space_id",
+        )
+        .bind(scope.tenant_id.as_str())
+        .bind(scope.project_id.as_str())
+        .fetch_all(&self.pool)
+        .await?;
+        rows.iter()
+            .map(|row| {
+                Ok(SpaceStatus {
+                    space: SpaceId(row.try_get(0)?),
+                    model: row.try_get(1)?,
+                    dimension: row.try_get::<i32, _>(2)? as usize,
+                    active: row.try_get(3)?,
+                    embedded_revisions: row.try_get::<i64, _>(4)? as u64,
+                    searchable_revisions: row.try_get::<i64, _>(5)? as u64,
+                })
+            })
+            .collect()
+    }
+
+    /// Whether vectors of this space can answer for the revision.
+    pub async fn space_of_revision(
+        &self,
+        scope: &TenantScope,
+        revision: &RevisionId,
+        space: &SpaceId,
+    ) -> Result<RevisionSpace> {
+        let row: Option<(bool, bool)> = sqlx::query_as(
+            "SELECT e.active, EXISTS (SELECT 1 FROM revision_space s \
+                 WHERE s.tenant_id = e.tenant_id AND s.project_id = e.project_id \
+                   AND s.space_id = e.space_id AND s.revision_id = $4) \
+             FROM embedding_space e \
+             WHERE e.tenant_id = $1 AND e.project_id = $2 AND e.space_id = $3",
+        )
+        .bind(scope.tenant_id.as_str())
+        .bind(scope.project_id.as_str())
+        .bind(&space.0)
+        .bind(revision.as_str())
         .fetch_optional(&self.pool)
         .await?;
-        Ok(space.map(SpaceId))
+        Ok(match row {
+            Some((true, true)) => RevisionSpace::Ready,
+            Some((true, false)) => RevisionSpace::NotEmbedded,
+            Some((false, _)) | None => RevisionSpace::NotActive,
+        })
+    }
+
+    /// Whether the project may be embedded with this model. A project without an active
+    /// model takes this one; another model must have been enabled before.
+    async fn accepts(&self, scope: &TenantScope, embedder: &dyn EmbeddingProvider) -> Result<bool> {
+        let space = embedder.space();
+        let spaces = self.spaces(scope).await?;
+        if spaces.iter().any(|status| status.active) {
+            return Ok(spaces.iter().any(|status| status.space == space));
+        }
+        self.enable_model(scope, embedder).await?;
+        self.activate_space(scope, &space).await?;
+        Ok(true)
+    }
+
+    async fn mark_embedded(
+        &self,
+        scope: &TenantScope,
+        revision: &RevisionId,
+        space: &SpaceId,
+    ) -> Result<()> {
+        sqlx::query(
+            "INSERT INTO revision_space (tenant_id, project_id, revision_id, space_id) \
+             VALUES ($1, $2, $3, $4) ON CONFLICT DO NOTHING",
+        )
+        .bind(scope.tenant_id.as_str())
+        .bind(scope.project_id.as_str())
+        .bind(revision.as_str())
+        .bind(&space.0)
+        .execute(&self.pool)
+        .await?;
+        Ok(())
     }
 
     /// Those of `ids` that belong to the revision. Generated and vendored files are
@@ -189,9 +360,9 @@ impl PostgresChunkStore {
     }
 }
 
-/// Stores the chunks of a revision and the vectors that do not exist yet, and points
-/// `head` to them. Without a model only the words are indexed. Returns how many chunks
-/// were new.
+/// Stores the chunks of a revision and points `head` to them. The words come first and
+/// make the revision searchable; a failing model is reported, but takes nothing away.
+/// Only chunks that were not there before are embedded.
 pub async fn index_chunks(
     store: &PostgresChunkStore,
     vectors: &dyn VectorStore,
@@ -200,41 +371,107 @@ pub async fn index_chunks(
     revision: &RevisionId,
     chunks: &[Chunk],
     head: Option<&str>,
-) -> Result<usize> {
+) -> Result<IndexReport> {
     store.commit_chunks(scope, revision, chunks).await?;
-    let space = SpaceId::of(embedder);
-    let by_id: BTreeMap<&ChunkId, &Chunk> = chunks.iter().map(|c| (&c.id, c)).collect();
-    let ids: Vec<ChunkId> = by_id.keys().map(|id| (*id).clone()).collect();
-    let missing: BTreeSet<ChunkId> = vectors
-        .missing(scope, &space, &ids)
-        .await?
-        .into_iter()
-        .collect();
-    let missing: Vec<&Chunk> = missing
-        .iter()
-        .filter_map(|id| by_id.get(id).copied())
-        .collect();
-    for part in missing.chunks(TEXTS_PER_CALL) {
-        let texts: Vec<&str> = part.iter().map(|c| c.indexed_text.as_str()).collect();
-        let dense = match embedder {
-            Some(embedder) => embedder.embed_documents(&texts).await?,
-            None => vec![Vec::new(); texts.len()],
-        };
-        let size = embedder.map_or(0, |e| e.dimension());
-        if dense.len() != texts.len() || dense.iter().any(|v| v.len() != size) {
-            let message = "the model returned vectors of another number or size";
-            return Err(IndexingError::Embedding(message.into()));
-        }
-        let points = part.iter().zip(dense).map(|(chunk, dense)| ChunkPoint {
+    let work = Work {
+        store,
+        vectors,
+        scope,
+        chunks: chunks.iter().map(|c| (&c.id, c)).collect(),
+        head,
+    };
+    let words = SpaceId::words();
+    let new = work.missing(&words).await?;
+    for part in new.chunks(ROWS_PER_STATEMENT) {
+        let points = part.iter().map(|chunk| ChunkPoint {
             id: chunk.id.clone(),
-            dense,
+            dense: Vec::new(),
             sparse: sparse_document(&chunk.indexed_text),
         });
-        vectors.upsert(scope, &space, points.collect()).await?;
+        vectors.upsert(scope, &words, points.collect()).await?;
     }
-    if let Some(head) = head {
-        vectors.set_head(scope, &space, head, &ids).await?;
+    work.set_head(&words).await?;
+    store.mark_searchable(scope, revision).await?;
+
+    let embedding = match embedder {
+        None => EmbeddingOutcome::NoModel,
+        Some(embedder) => {
+            let mut embedded = 0;
+            match work.embed(embedder, revision, &mut embedded).await {
+                Ok(()) => EmbeddingOutcome::Complete { embedded },
+                Err(error) => EmbeddingOutcome::Failed {
+                    embedded,
+                    reason: error.to_string(),
+                },
+            }
+        }
+    };
+    Ok(IndexReport {
+        new_chunks: new.len(),
+        embedding,
+    })
+}
+
+struct Work<'a> {
+    store: &'a PostgresChunkStore,
+    vectors: &'a dyn VectorStore,
+    scope: &'a TenantScope,
+    chunks: BTreeMap<&'a ChunkId, &'a Chunk>,
+    head: Option<&'a str>,
+}
+
+impl<'a> Work<'a> {
+    fn ids(&self) -> Vec<ChunkId> {
+        self.chunks.keys().map(|id| (*id).clone()).collect()
     }
-    store.finish(scope, revision, embedder).await?;
-    Ok(missing.len())
+
+    async fn missing(&self, space: &SpaceId) -> Result<Vec<&'a Chunk>> {
+        let missing = self.vectors.missing(self.scope, space, &self.ids()).await?;
+        let missing: BTreeSet<ChunkId> = missing.into_iter().collect();
+        let chunks = missing.iter().filter_map(|id| self.chunks.get(id).copied());
+        Ok(chunks.collect())
+    }
+
+    async fn set_head(&self, space: &SpaceId) -> Result<()> {
+        match self.head {
+            Some(head) => {
+                let ids = self.ids();
+                self.vectors.set_head(self.scope, space, head, &ids).await
+            }
+            None => Ok(()),
+        }
+    }
+
+    /// Counts in `embedded` what is stored, also when it fails later.
+    async fn embed(
+        &self,
+        embedder: &dyn EmbeddingProvider,
+        revision: &RevisionId,
+        embedded: &mut usize,
+    ) -> Result<()> {
+        let space = embedder.space();
+        if !self.store.accepts(self.scope, embedder).await? {
+            let message = format!("model {} is not enabled for this project", space.0);
+            return Err(IndexingError::Embedding(message));
+        }
+        for part in self.missing(&space).await?.chunks(TEXTS_PER_CALL) {
+            let texts: Vec<&str> = part.iter().map(|c| c.indexed_text.as_str()).collect();
+            let dense = embedder.embed_documents(&texts).await?;
+            let size = embedder.dimension();
+            if dense.len() != texts.len() || dense.iter().any(|v| v.len() != size) {
+                let message = "the model returned vectors of another number or size";
+                return Err(IndexingError::Embedding(message.into()));
+            }
+            let points = part.iter().zip(dense).map(|(chunk, dense)| ChunkPoint {
+                id: chunk.id.clone(),
+                dense,
+                sparse: SparseVector(Vec::new()),
+            });
+            let points = points.collect();
+            self.vectors.upsert(self.scope, &space, points).await?;
+            *embedded += part.len();
+        }
+        self.set_head(&space).await?;
+        self.store.mark_embedded(self.scope, revision, &space).await
+    }
 }

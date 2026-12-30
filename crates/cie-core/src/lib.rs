@@ -19,4 +19,4 @@ pub use model::{
     RelationshipKind, RuntimeMode, SourceSpan, SymbolId,
 };
 pub use revision::{ReadinessLevel, RevisionKind, RevisionRange, RevisionRef, TenantScope};
-pub use search::{CandidateSource, ContextBundle, ContextItem, InclusionReason};
+pub use search::{CandidateSource, ContextBundle, ContextItem, EmbeddingUse, InclusionReason};

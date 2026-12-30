@@ -3,13 +3,13 @@
 mod common;
 
 use cie_core::{
-    CandidateSource, EntityKind, EvidenceGrade, InclusionReason, RelationshipKind, RevisionId,
-    RevisionRef, RuntimeMode, SemanticCoverage, TenantScope,
+    CandidateSource, EmbeddingUse, EntityKind, EvidenceGrade, InclusionReason, RelationshipKind,
+    RevisionId, RevisionRef, RuntimeMode, SemanticCoverage, TenantScope,
 };
 use cie_graph::{Direction, GraphStore, NameMatch, PostgresGraphStore};
 use cie_indexing::{
-    EmbeddingProvider, HashingEmbedding, MemoryVectorStore, PostgresChunkStore, SpaceId,
-    index_chunks,
+    EmbeddingOutcome, EmbeddingProvider, HashingEmbedding, IndexReport, IndexingError,
+    MemoryVectorStore, PostgresChunkStore, index_chunks,
 };
 use cie_retrieval::{
     ContextRequest, NeighborhoodRequest, RetrievalError, Retriever, RevisionFilter, SubjectRequest,
@@ -17,7 +17,7 @@ use cie_retrieval::{
 use common::Project;
 use common::db::{EphemeralPg, TestBlobStore, ingest_into, scope};
 use std::path::Path;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
@@ -50,12 +50,12 @@ impl Setup {
         })
     }
 
-    /// Indexes the files and returns the revision and how many chunks were embedded.
+    /// Indexes the files.
     async fn index(
         &self,
         s: &TenantScope,
         files: &[(&str, &str)],
-    ) -> Result<(RevisionId, usize), Box<dyn std::error::Error>> {
+    ) -> Result<(RevisionId, IndexReport), Box<dyn std::error::Error>> {
         let root = tempfile::tempdir()?;
         for (path, text) in files {
             let path = root.path().join(path);
@@ -67,7 +67,7 @@ impl Setup {
         let batch = project.combined(&project.batch);
         let r = &self.retriever;
         r.graph.commit_extraction(s, &revision, &batch).await?;
-        let embedded = index_chunks(
+        let report = index_chunks(
             &r.chunks,
             r.vectors.as_ref(),
             r.embedder.as_deref(),
@@ -77,7 +77,54 @@ impl Setup {
             Some(HEAD),
         )
         .await?;
-        Ok((revision, embedded))
+        Ok((revision, report))
+    }
+}
+
+fn complete(embedded: usize) -> EmbeddingOutcome {
+    EmbeddingOutcome::Complete { embedded }
+}
+
+fn unavailable(bundle: &cie_core::ContextBundle, part: &str) -> bool {
+    matches!(&bundle.embedding, EmbeddingUse::Unavailable { reason } if reason.contains(part))
+}
+
+/// The stub under another name, which can stop working.
+struct Fragile {
+    name: &'static str,
+    /// Texts it still embeds before every call fails.
+    left: Mutex<usize>,
+}
+
+impl Fragile {
+    fn new(name: &'static str, left: usize) -> Arc<Self> {
+        let left = Mutex::new(left);
+        Arc::new(Self { name, left })
+    }
+
+    fn take(&self, texts: usize) -> Result<(), IndexingError> {
+        let mut left = self.left.lock().expect("lock");
+        let rest = left.checked_sub(texts);
+        *left = rest.ok_or_else(|| IndexingError::Embedding("the model broke".into()))?;
+        Ok(())
+    }
+}
+
+#[async_trait::async_trait]
+impl EmbeddingProvider for Fragile {
+    fn model(&self) -> &str {
+        self.name
+    }
+    fn dimension(&self) -> usize {
+        HashingEmbedding.dimension()
+    }
+    async fn embed_documents(&self, texts: &[&str]) -> Result<Vec<Vec<f32>>, IndexingError> {
+        self.take(texts.len())?;
+        HashingEmbedding.embed_documents(texts).await
+    }
+    async fn embed_query(&self, text: &str) -> Result<Vec<f32>, IndexingError> {
+        self.take(1)?;
+        HashingEmbedding.embed_query(text).await
     }
 }
 
@@ -105,9 +152,15 @@ async fn answers_come_from_the_requested_revision_and_say_why() -> TestResult {
         ("src/farm.rs", FARM),
         ("docs/guide.md", GUIDE),
     ];
-    let (_, embedded) = setup.index(&s, &files).await?;
-    assert!(embedded >= 6, "{embedded}");
-    let ask = |text: &str| ContextRequest::new(text);
+    let (_, report) = setup.index(&s, &files).await?;
+    assert!(report.new_chunks >= 6, "{report:?}");
+    assert_eq!(report.embedding, complete(report.new_chunks));
+    let ask = |text: &str| {
+        let mut request = ContextRequest::new(text);
+        request.sources.sparse = true;
+        request.sources.name = true;
+        request
+    };
     let names = |bundle: &cie_core::ContextBundle| -> Vec<String> {
         let names = bundle.items.iter().map(|i| i.qualified_name.clone());
         names.collect()
@@ -182,8 +235,8 @@ async fn answers_come_from_the_requested_revision_and_say_why() -> TestResult {
     let new_farm = "pub fn comb_wool() -> u8 { 3 }\n";
     let mut files = files;
     files[2].1 = new_farm;
-    let (second, embedded) = setup.index(&s, &files).await?;
-    assert_eq!(embedded, 1);
+    let (second, report) = setup.index(&s, &files).await?;
+    assert_eq!((report.new_chunks, report.embedding), (1, complete(1)));
     for filter in [RevisionFilter::OverFetch, RevisionFilter::Head(HEAD.into())] {
         let mut request = ask("shear comb wool");
         request.filter = filter;
@@ -204,8 +257,8 @@ async fn answers_come_from_the_requested_revision_and_say_why() -> TestResult {
     let other = scope("search-other");
     let error = r.context_for_task(&other, &workspace(), &ask("gate")).await;
     assert!(matches!(error, Err(RetrievalError::UnknownRevision(_))));
-    let (_, embedded) = setup.index(&other, &[("src/lib.rs", "fn a() {}")]).await?;
-    assert_eq!(embedded, 1);
+    let (_, report) = setup.index(&other, &[("src/lib.rs", "fn a() {}")]).await?;
+    assert_eq!(report.embedding, complete(1));
     let found = r
         .context_for_task(&other, &workspace(), &ask("gate wool a"))
         .await?;
@@ -216,35 +269,141 @@ async fn answers_come_from_the_requested_revision_and_say_why() -> TestResult {
         .await?;
     let error = r.context_for_task(&other, &workspace(), &ask("gate")).await;
     assert!(matches!(error, Err(RetrievalError::NotIndexed(_))));
-    let space = r.chunks.active_space(&s).await?;
-    assert_eq!(space, Some(HashingEmbedding.space()));
-    assert_ne!(space, Some(SpaceId("other".into())));
     Ok(())
 }
 
 #[tokio::test]
-async fn search_works_without_a_model() -> TestResult {
+async fn a_missing_or_failing_model_leaves_the_other_searches_working() -> TestResult {
     let mut setup = Setup::new().await?;
-    let s = scope("no-model");
-    let files = [("Cargo.toml", MANIFEST), ("src/lib.rs", LIB)];
-    setup.index(&s, &files).await?;
-    let ask = ContextRequest::new("open the gate");
+    let s = scope("fragile");
     let at = workspace();
-    let with = setup.retriever.context_for_task(&s, &at, &ask).await?;
+    let files = [("Cargo.toml", MANIFEST), ("src/lib.rs", LIB)];
+    let ask = ContextRequest::new("open the gate");
 
-    // An index made with a model does not answer for one without, and the other way round.
+    // No model.
     setup.retriever.embedder = None;
-    let error = setup.retriever.context_for_task(&s, &at, &ask).await;
-    assert!(matches!(error, Err(RetrievalError::NotIndexed(_))));
-    let (_, new) = setup.index(&s, &files).await?;
-    assert!(new > 0);
+    let (_, report) = setup.index(&s, &files).await?;
+    let all = report.new_chunks;
+    assert!(all > 0 && report.embedding == EmbeddingOutcome::NoModel);
+    let found = setup.retriever.context_for_task(&s, &at, &ask).await?;
+    assert_eq!(found.items[0].qualified_name, "k::open_gate");
+    assert!(unavailable(&found, "no embedding model"));
+
+    // It fails while indexing.
+    let model = Fragile::new("fragile", 0);
+    setup.retriever.embedder = Some(model.clone());
+    let (_, report) = setup.index(&s, &files).await?;
+    assert_eq!(report.new_chunks, 0);
+    let EmbeddingOutcome::Failed { embedded, reason } = &report.embedding else {
+        panic!("{report:?}");
+    };
+    assert!(*embedded == 0 && reason.contains("the model broke"));
+    let found = setup.retriever.context_for_task(&s, &at, &ask).await?;
+    assert_eq!(found.items[0].qualified_name, "k::open_gate");
+    assert!(unavailable(&found, "has no vectors"));
+
+    // It works again, and then fails on a question.
+    *model.left.lock().expect("lock") = all + 1;
+    let (_, report) = setup.index(&s, &files).await?;
+    assert_eq!(report.embedding, complete(all));
     let r = &setup.retriever;
     let found = r.context_for_task(&s, &at, &ask).await?;
-    assert_eq!(found.items[0].entity, with.items[0].entity);
-    assert_eq!(found.items[0].reasons.len(), 1);
-    assert_eq!(r.chunks.active_space(&s).await?, Some(SpaceId::of(None)));
-    let (_, new) = setup.index(&s, &files).await?;
-    assert_eq!(new, 0);
+    assert_eq!(found.embedding, EmbeddingUse::Used);
+    let only_dense = |reason: &InclusionReason| {
+        let source = CandidateSource::Dense;
+        matches!(reason, InclusionReason::Match { source: s, .. } if *s == source)
+    };
+    let mut reasons = found.items.iter().flat_map(|item| &item.reasons);
+    assert!(reasons.all(only_dense));
+    let found = r.context_for_task(&s, &at, &ask).await?;
+    assert_eq!(found.items[0].qualified_name, "k::open_gate");
+    assert!(unavailable(&found, "the model broke"));
+
+    // Names and the graph never needed it.
+    let gate = r.symbol_lookup(&s, &at, "open_gate", 1).await?;
+    let request = SubjectRequest::new(gate[0].1.key.clone());
+    let found = r.impact_of(&s, &at, &request).await?;
+    assert_eq!(found.embedding, EmbeddingUse::NotRequested);
+    Ok(())
+}
+
+#[tokio::test]
+async fn indexing_goes_on_where_the_model_stopped() -> TestResult {
+    let mut setup = Setup::new().await?;
+    let s = scope("resume");
+    let code: String = (0..100).map(|i| format!("fn f{i}() {{}}\n")).collect();
+    let files = [("src/lib.rs", code.as_str())];
+    let model = Fragile::new("fragile", 70);
+    setup.retriever.embedder = Some(model.clone());
+    let (_, report) = setup.index(&s, &files).await?;
+    let EmbeddingOutcome::Failed { embedded, .. } = report.embedding else {
+        panic!("{report:?}");
+    };
+    assert!(embedded > 0 && embedded < report.new_chunks);
+    *model.left.lock().expect("lock") = 1_000;
+    let (_, again) = setup.index(&s, &files).await?;
+    assert_eq!(again.embedding, complete(report.new_chunks - embedded));
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_model_is_changed_only_on_purpose() -> TestResult {
+    let mut setup = Setup::new().await?;
+    let s = scope("change");
+    let at = workspace();
+    let ask = ContextRequest::new("open the gate");
+    let mut files = [("Cargo.toml", MANIFEST), ("src/lib.rs", LIB)];
+    let old = Fragile::new("old", 1_000);
+    let new = Fragile::new("new", 1_000);
+    setup.retriever.embedder = Some(old.clone());
+    setup.index(&s, &files).await?;
+
+    // Another model in the settings embeds nothing by itself.
+    files[1].1 = "/// Opens the gate.\npub fn open_gate() {}\n";
+    setup.retriever.embedder = Some(new.clone());
+    let (_, report) = setup.index(&s, &files).await?;
+    assert!(
+        matches!(&report.embedding, EmbeddingOutcome::Failed { reason, .. }
+            if reason.contains("not enabled"))
+    );
+    assert_eq!(*new.left.lock().expect("lock"), 1_000);
+    let chunks = setup.retriever.chunks.clone();
+    let error = chunks.activate_space(&s, &new.space()).await;
+    assert!(error.is_err());
+    let spaces = chunks.spaces(&s).await?;
+    assert!(spaces.len() == 1 && spaces[0].active);
+    assert_eq!(
+        (spaces[0].embedded_revisions, spaces[0].searchable_revisions),
+        (1, 2)
+    );
+
+    // Once enabled it fills its own space, while the old one still answers.
+    chunks.enable_model(&s, new.as_ref()).await?;
+    let (_, report) = setup.index(&s, &files).await?;
+    assert!(matches!(report.embedding, EmbeddingOutcome::Complete { embedded } if embedded > 0));
+    let found = setup.retriever.context_for_task(&s, &at, &ask).await?;
+    assert!(unavailable(&found, "not active"));
+    assert_eq!(found.items[0].qualified_name, "k::open_gate");
+    setup.retriever.embedder = Some(old.clone());
+    setup.index(&s, &files).await?;
+    let found = setup.retriever.context_for_task(&s, &at, &ask).await?;
+    assert_eq!(found.embedding, EmbeddingUse::Used);
+
+    chunks.activate_space(&s, &new.space()).await?;
+    let found = setup.retriever.context_for_task(&s, &at, &ask).await?;
+    assert!(unavailable(&found, "not active"));
+    setup.retriever.embedder = Some(new.clone());
+    let found = setup.retriever.context_for_task(&s, &at, &ask).await?;
+    assert_eq!(found.embedding, EmbeddingUse::Used);
+
+    // The status shows the revision that was left behind.
+    let spaces = chunks.spaces(&s).await?;
+    let status = spaces.iter().find(|status| status.active).expect("active");
+    assert_eq!(status.space, new.space());
+    assert_eq!(
+        (status.embedded_revisions, status.searchable_revisions),
+        (1, 2)
+    );
     Ok(())
 }
 

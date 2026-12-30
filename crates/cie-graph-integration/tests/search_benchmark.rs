@@ -7,5 +7,5 @@ use std::sync::Arc;
 
 #[tokio::test]
 async fn search_quality() -> Result<(), Box<dyn std::error::Error>> {
-    common::benchmark::search_quality(Arc::new(HashingEmbedding)).await
+    common::benchmark::search_quality(Arc::new(HashingEmbedding), "test stub".into()).await
 }

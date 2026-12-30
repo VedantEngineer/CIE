@@ -51,6 +51,19 @@ pub struct ContextItem {
     pub reasons: Vec<InclusionReason>,
 }
 
+/// Whether an embedding model took part in an answer.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum EmbeddingUse {
+    #[default]
+    NotRequested,
+    Used,
+    /// It was asked for but could not take part. Words and names answered instead.
+    Unavailable {
+        reason: String,
+    },
+}
+
 /// Best first.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ContextBundle {
@@ -60,4 +73,5 @@ pub struct ContextBundle {
     /// A limit left something out.
     pub truncated: bool,
     pub coverage: SemanticCoverage,
+    pub embedding: EmbeddingUse,
 }

@@ -21,7 +21,7 @@ pub enum RetrievalError {
     Content(#[from] cie_ingestion::IngestionError),
     #[error("unknown revision {0}")]
     UnknownRevision(String),
-    /// The revision has no chunks yet, or the vectors come from another model.
+    /// The revision has no chunks yet.
     #[error("revision {0} is not ready for search")]
     NotIndexed(String),
 }

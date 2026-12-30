@@ -13,7 +13,10 @@ pub use chunk::{CHUNKER_VERSION, Chunk, MAX_CHUNK_BYTES, SourceFile, chunk_file}
 pub use embedding::{EmbeddingProvider, HashingEmbedding, SpaceId};
 pub use memory::MemoryVectorStore;
 pub use sparse::{SparseVector, sparse_document, sparse_query, terms};
-pub use store::{PostgresChunkStore, RevisionChunk, index_chunks};
+pub use store::{
+    EmbeddingOutcome, IndexReport, PostgresChunkStore, RevisionChunk, RevisionSpace, SpaceStatus,
+    index_chunks,
+};
 pub use vector::{ChunkPoint, QueryVector, ScoredChunk, VectorQuery, VectorStore};
 
 use thiserror::Error;
