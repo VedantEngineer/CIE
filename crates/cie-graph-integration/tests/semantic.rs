@@ -3,7 +3,7 @@
 
 mod common;
 
-use cie_core::EvidenceGrade::{self, Declared, Inferred, Verified};
+use cie_core::EvidenceGrade::{self, Declared, Inferred, Structural, Verified};
 use cie_relationships::{ValidationOptions, validate_batch};
 use cie_semantic::process::ProcessLimits;
 use cie_semantic::{ProjectFile, RustAnalyzerProvider, SemanticProvider};
@@ -101,7 +101,7 @@ fn indexing_never_runs_project_code() {
     assert!(!mark("build").exists(), "the build script ran");
     assert!(!mark("macro").exists(), "the procedural macro ran");
     let symbols = index.documents.iter().flat_map(|d| &d.occurrences);
-    let g = symbols.filter(|o| o.symbol.ends_with("/g().")).count();
+    let g = symbols.filter(|o| o.symbol.ends_with("g().")).count();
     assert_eq!(g, 2, "ordinary code is still resolved");
 }
 
@@ -203,13 +203,55 @@ fn walkdir_relationships_match_the_labels() {
         println!("  not guessed: {source} -> {target}");
     }
 
-    for (kind, grade) in [
-        ("DEFINES", Verified),
-        ("IMPLEMENTS", Verified),
-        ("OVERRIDES", Verified),
-        ("DEPENDS_ON", Declared),
-        ("TESTS", Inferred),
-    ] {
+    // CONTAINS is labeled completely for some files. A DEFINES edge states the same
+    // ownership from the index, so the same labels judge it.
+    #[derive(Deserialize)]
+    struct EntityLabels {
+        exhaustively_labeled_files: Vec<String>,
+    }
+    let text = std::fs::read_to_string(root.join("ground_truth/entities.json"));
+    let files: EntityLabels = serde_json::from_str(&text.expect("labels")).expect("parse");
+    let files: BTreeSet<_> = project
+        .sources
+        .iter()
+        .filter(|(_, path, ..)| files.exhaustively_labeled_files.contains(path))
+        .map(|(id, ..)| id)
+        .collect();
+    let owned: BTreeSet<&str> = batch
+        .entities
+        .iter()
+        .filter(|e| (e.location.as_ref()).is_some_and(|l| files.contains(&l.artifact_id)))
+        .map(|e| e.qualified_name.as_str())
+        .collect();
+    let contains = labeled("CONTAINS", true);
+    for (kind, grade) in [("CONTAINS", Structural), ("DEFINES", Verified)] {
+        let found: BTreeSet<Pair> = select(&edges, kind, grade)
+            .into_iter()
+            .filter(|(_, target)| owned.contains(target.as_str()))
+            .collect();
+        let wrong: Vec<_> = found.difference(&contains).collect();
+        println!(
+            "{kind} ({grade}): {}/{} correct",
+            found.len() - wrong.len(),
+            found.len()
+        );
+        assert!(!found.is_empty() && wrong.is_empty(), "{kind}: {wrong:?}");
+    }
+    // The labels cover every dependency of this package.
+    let declared: BTreeSet<Pair> = select(&edges, "DEPENDS_ON", Declared)
+        .into_iter()
+        .filter(|(source, _)| source == "walkdir")
+        .collect();
+    assert_eq!(declared, labeled("DEPENDS_ON", true));
+    println!("DEPENDS_ON (declared): {0}/{0} correct", declared.len());
+    // The only trait implementation and override inside the project.
+    for kind in ["IMPLEMENTS", "OVERRIDES"] {
+        let found = select(&edges, kind, Verified);
+        assert_eq!(found, labeled(kind, true), "{kind}");
+        println!("{kind} (verified): {0}/{0} correct", found.len());
+    }
+
+    for (kind, grade) in [("DEFINES", Verified), ("TESTS", Inferred)] {
         let expected = labeled(kind, true);
         let found = select(&edges, kind, grade);
         let missing: Vec<_> = expected.difference(&found).collect();

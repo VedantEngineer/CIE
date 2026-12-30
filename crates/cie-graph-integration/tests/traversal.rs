@@ -53,7 +53,7 @@ fn calls(
             location: None,
             signature: None,
             content_hash: None,
-            valid: valid.clone(),
+            valid,
         })
         .collect();
     for (source, target, grade) in edges {
@@ -78,7 +78,7 @@ fn calls(
             source: from,
             target: to,
             attrs: Attributes::new(),
-            valid: valid.clone(),
+            valid,
             evidence: vec![evidence.clone()],
         });
         batch.evidence.push(Evidence {
