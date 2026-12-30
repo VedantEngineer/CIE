@@ -47,7 +47,7 @@ its ID. A separate content hash shows that the body changed. See
 | 0 | Data model, evidence rules, dependency checks | Done |
 | 1 | Reading Git repositories and folders, versions, file storage | Done |
 | 2 | Parsing Rust, storing the graph in PostgreSQL | Done |
-| 3 | Calls, references, dependencies, test links, graph traversal | Built and measured, in review |
+| 3 | Calls, references, dependencies, test links, graph traversal | Built, measured and reviewed; awaiting approval |
 | 4 | Documents and search | Not started |
 | 5 | Incremental indexing | Not started |
 | 6 | HTTP API, worker and Rust SDK | Not started |
@@ -62,10 +62,12 @@ its ID. A separate content hash shows that the body changed. See
 - Extracts "contains" relationships, and imports between modules in the same file.
 - Resolves calls, references, trait implementations and overrides with `rust-analyzer`,
   graded `Verified`. Calls it cannot resolve are kept as marked guesses.
-- Reads dependencies from `Cargo.toml` and `Cargo.lock`.
+- Reads dependencies from `Cargo.toml` and `Cargo.lock`, keeping the package, its resolved
+  version and each declaration apart.
 - Links tests to the code they appear to cover, graded `Inferred`.
 - Follows relationships from any entity, for example to see what a change may affect,
-  with limits on depth, size and time.
+  with limits on depth, size and time. It says when a limit left something out, and
+  returns guesses only on request.
 - Stores entities, relationships and evidence per version. Saving the same data twice
   adds nothing.
 - Accepts `Verified` evidence only from producers that were explicitly registered.
@@ -84,8 +86,9 @@ its ID. A separate content hash shows that the body changed. See
   ([walkdir](https://github.com/BurntSushi/walkdir) 2.5.0). There, all 61 labelled
   entities and all 62 labelled calls for Linux, Windows and macOS were found, with no
   false ones, and the result was the same on a Windows and a Linux computer.
-  Guessed calls were right in about 4 of 10 cases. CIE has also indexed its own 19,000
-  lines in about a minute; larger projects are untested. See the
+  This sample is too small to promise the same accuracy on other code.
+  Guessed calls were right in about 4 of 10 cases, so queries leave them out by default. CIE has also indexed its own 19,000
+  lines in under a minute; larger projects are untested. See the
   [Phase 3 report](docs/phases/phase-3-report.md).
 - Calls are verified for Linux, Windows and macOS on x86-64, whichever of them CIE runs
   on. Code for other platforms gets guesses. CIE itself is tested on Linux and Windows,

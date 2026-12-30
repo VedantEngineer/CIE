@@ -1,6 +1,6 @@
 # Phase 3 Report: Semantic Relationships and Dependency Graph
 
-- Status: **Reviewed; the requested changes are in progress**
+- Status: **Reviewed; the requested changes are made, awaiting approval**
 - Date: 2026-12-30
 - Scope: Phase 3 only. No documents, search, incremental indexing, API or SDK.
 
@@ -8,8 +8,8 @@
 
 - **Syntax facts** (`cie-parsing`): positions of calls, trait implementations and
   supertraits. Trait methods without a body are now entities.
-- **Cargo dependencies** (`cie-parsing::cargo_manifest`): packages, external
-  dependencies and `DEPENDS_ON`, including renamed, optional, target-specific, path and
+- **Cargo dependencies** (`cie-parsing::cargo_manifest`): packages, resolved versions,
+  dependency declarations and `DEPENDS_ON`, including renamed, optional, target-specific, path and
   workspace-inherited dependencies.
 - **Semantic pass** (`cie-semantic`): the `SemanticProvider` trait, a `rust-analyzer`
   provider that indexes a private copy of the project, a SCIP reader, and the resolver
@@ -28,7 +28,7 @@ wrong one is detected.
 
 The project is indexed as Linux, Windows and macOS (x86-64) on every computer. The test
 ran on a Windows host with rust-analyzer 1.101 and a Linux host with 1.100. Both gave the
-same 1,540 relationships.
+same 1,546 relationships.
 
 | Grade | Relationship | Correct | Basis |
 |---|---|---|---|
@@ -37,7 +37,7 @@ same 1,540 relationships.
 | `Verified` | `IMPLEMENTS` | 1 / 1 | Labelled, whole project |
 | `Verified` | `OVERRIDES` | 1 / 1 | Labelled, whole project |
 | `Structural` | `CONTAINS` | 30 / 30 | Labelled, 3 files |
-| `Declared` | `DEPENDS_ON` | 3 / 3 | Labelled, `walkdir` package |
+| `Declared` | `DEPENDS_ON` | 6 / 6 | Labelled, `walkdir` package |
 | `Inferred` | `CALLS` | 7 / 17 (41%) | Labelled, 4 files |
 | `Inferred` | `TESTS` | not measured | 2 labels, both found |
 
@@ -51,47 +51,55 @@ disabled on all three platforms.
 **Not labelled:** 260 `REFERENCES` and the calls made from tests. A separate script
 found that all 616 `Verified` calls are named in the calling function's own text. This
 shows plausibility, not precision.
+
+**What these numbers do not show.** The labelled sample is 62 calls from one small
+library. It gives no accuracy for other code. `Verified` means that a compiler-grade
+tool resolved the relationship, not that it can never be wrong.
+
 `EXTENDS` does not occur in walkdir and is covered by a unit test only.
 
 ## Traversal latency
 
 PostgreSQL 16 in Docker on Windows, unoptimised build, both directions, 50 start
-entities, default fan-out (50) and entity limit (500).
+entities, default grade (no guesses), fan-out (50) and entity limit (500).
 
 | Depth | walkdir p50 / p95 | 20,000 functions, 100,000 calls p50 / p95 |
 |---|---|---|
-| 1 | 13 / 35 ms | 15 / 18 ms |
-| 2 | 58 / 94 ms | 46 / 55 ms |
-| 3 | 102 / 118 ms | 224 / 255 ms |
-| 4 | 107 / 119 ms | 238 / 284 ms |
+| 1 | 11 / 28 ms | 14 / 16 ms |
+| 2 | 40 / 76 ms | 40 / 45 ms |
+| 3 | 77 / 92 ms | 188 / 233 ms |
+| 4 | 87 / 92 ms | 192 / 203 ms |
 
 The larger graph is generated, and at depth 3 and 4 it reaches the entity limit.
 Indexing walkdir for three platforms takes about 14 s on Linux and longer on Windows,
-resolving under 0.2 s and storing about 6 s.
+resolving under 0.2 s and storing about 1.3 s.
 
 ## Test on real code
 
-CIE indexed its own repository (158 files, 19,052 lines of Rust, 18 crates) with
+CIE indexed its own repository (160 files, 19,909 lines of Rust, 18 crates) with
 `crates/cie-graph-integration/examples/index_project.rs`, on Windows, optimised build.
 
 | Step | Time |
 |---|---|
 | Read files | 1 s |
 | Parse | 0.5 s |
-| Index with rust-analyzer, three platforms | 35 to 40 s |
+| Index with rust-analyzer, three platforms | 29 to 40 s |
 | Resolve | 0.1 s |
-| Store 34,000 rows | 37 s |
+| Store 36,000 rows | 3.2 s (37 s before the review) |
 
-- rust-analyzer covered 60 of 82 Rust files. The other 22 belong to separate projects
-  inside the repository: the walkdir fixture and the fuzz crate.
-- In the 60 covered files, 37 of the calls stayed unresolved, and 836 `Verified` call
+- rust-analyzer covered 61 of 83 Rust files (73%). The other 22 belong to separate
+  projects inside the repository and have guesses only: `fuzz` (1 file), the walkdir
+  fixture (18) and `tests/benchmark/repo` (3). `package_coverage` now reports this for
+  every package, and `SemanticStats` lists the files.
+- In the covered files, 48 calls stayed unresolved, and 915 `Verified` call
   relationships were found.
-- On a Linux host with rust-analyzer 1.100 the result differed slightly: 849 `Verified`
-  calls. The difference comes from how the two versions name code in test programs
+- Before the review, a Linux host with rust-analyzer 1.100 gave a slightly different
+  result, 849 `Verified` calls instead of 836. The difference comes from how the two versions name code in test programs
   (ADR 0016). No difference was a wrong `Verified` call, and no call verified on Linux
   is missing on Windows; those are kept there as guesses.
 - 30 `Verified` calls, spread evenly, were compared with their source lines. All matched.
-- "What calls this function, directly or not?" took 24 ms for a function with 53 callers.
+- "What calls this function, directly or not?" took 22 ms and found
+  55 callers, with a note that the depth limit left some out.
 
 Problems it exposed, all fixed: traversal could time out right after indexing (ADR 0017);
 `&raw.id` was taken for a syntax error by the old grammar; guesses linked unrelated
@@ -118,8 +126,10 @@ indexed a project this way.
 - Exact accuracy is measured on one small library. Workspaces much larger than CIE, and projects that rely on
   procedural macros or generated code, are untested.
 - Indexing has resource limits but no network isolation, as planned for Phase 6.
-- Storing writes one row at a time, about 1 ms each. It is the slowest step on a real
-  project.
+- Coverage is reported when a project is indexed but not stored, so a later query cannot
+  tell that a file was not covered. The worker should store it.
+- Only the `Cargo.lock` at the project root is read. Packages it does not list lead to
+  the logical package, without a version.
 - Nothing joins the steps into a pipeline yet; the tests do it. The worker follows in
   Phase 6.
 
@@ -132,7 +142,17 @@ Decisions of the project owner:
 2. ADR 0016 and ADR 0017 are accepted with conditions, stated in each.
 3. `Inferred` relationships are kept but returned only on request.
 
-Also requested: make the boundaries of projects that were not indexed visible, do not
-claim accuracy beyond the small labelled sample, and store faster.
+Also requested, and done:
+
+- **Coverage.** The boundaries of projects that were not indexed are visible.
+- **Claims.** No accuracy is claimed beyond the small labelled sample.
+- **Storing** takes 3.2 s instead of 37 s for the same relationships. Rows are sent in
+  groups (12.7 s). The rest was a hidden problem: on a new database PostgreSQL had no
+  statistics and read the whole project for each foreign key check, so the time grew
+  with the square of the project's size. Statistics are now gathered first.
+
+Found while making these changes: when a project used two versions of one package under
+different names, both could get the same version. Each declaration is now matched by its
+own version requirement.
 
 Still open: ADR 0015.
