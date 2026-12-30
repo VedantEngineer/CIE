@@ -43,14 +43,14 @@ pub fn normalize_qualified_name(name: &str) -> Result<String, CieError> {
     Ok(trimmed.to_owned())
 }
 
-/// Compute the canonical `EntityKey` for an entity under `scope` (RFC 0001 §5).
+/// Compute the canonical `EntityKey` for an entity under `scope`. The symbol is
+/// an attribute and does not take part in identity (RFC 0002).
 pub fn stable_entity_key(scope: &TenantScope, entity: &Entity) -> EntityKey {
-    let identifier = entity
-        .symbol
-        .as_ref()
-        .map(|s| s.0.as_str())
-        .unwrap_or(entity.qualified_name.as_str());
-    derive_entity_key(&scope.project_id, entity.kind.as_str(), identifier)
+    derive_entity_key(
+        &scope.project_id,
+        entity.kind.as_str(),
+        &entity.qualified_name,
+    )
 }
 
 fn validate_range(range: &RevisionRange) -> Result<(), CieError> {
@@ -348,6 +348,32 @@ mod tests {
         assert_eq!(first.relationships.len(), 1);
         assert_eq!(first.relationships[0].evidence, vec![e.id.clone()]);
         assert!(first.entities.iter().any(|x| x.signature.is_some()));
+    }
+
+    #[test]
+    fn syntax_and_semantic_records_of_one_entity_merge() {
+        let s = scope();
+        let syntax = entity(&s, "walkdir::f");
+        let semantic = |version: &str| Entity {
+            symbol: Some(cie_core::SymbolId::new(format!(
+                "rust-analyzer cargo walkdir {version} f()."
+            ))),
+            ..syntax.clone()
+        };
+        // A package version bump changes the symbol, not the entity.
+        assert_eq!(
+            stable_entity_key(&s, &semantic("2.5.0")),
+            stable_entity_key(&s, &semantic("2.5.1"))
+        );
+        let (out, _) = normalize_batch(
+            &s,
+            &ExtractionBatch {
+                entities: vec![syntax.clone(), semantic("2.5.0")],
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(out.entities, vec![semantic("2.5.0")]);
     }
 
     #[test]

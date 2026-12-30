@@ -70,13 +70,11 @@ pub fn assert_adapter_conformance(
                 }
             }
             for entity in &a.batch.entities {
-                let key_input = entity
-                    .symbol
-                    .as_ref()
-                    .map(|s| s.0.as_str())
-                    .unwrap_or(entity.qualified_name.as_str());
-                let expected =
-                    derive_entity_key(&ctx.scope.project_id, entity.kind.as_str(), key_input);
+                let expected = derive_entity_key(
+                    &ctx.scope.project_id,
+                    entity.kind.as_str(),
+                    &entity.qualified_name,
+                );
                 assert_eq!(entity.key, expected, "entity key derivation mismatch");
                 assert_eq!(
                     entity.valid.start, ctx.valid_from,

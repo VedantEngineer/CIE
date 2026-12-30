@@ -79,7 +79,7 @@ Everything CIE stores is an Artifact, Entity, Relationship or Evidence record, s
 
 ### Identity rules
 - Artifacts are identified by content hash plus project-relative path. Identical bytes at two paths are two artifacts sharing one stored blob.
-- Entities have a stable `EntityKey` derived from project, kind and qualified name or SCIP symbol. Each revision range of an entity is a separate version row under the same key.
+- Entities have a stable `EntityKey` derived from project, kind and qualified name. The SCIP symbol is an attribute, not part of the key (RFC 0002). Each revision range of an entity is a separate version row under the same key.
 - Relationships are identified by kind, source key, target key and an optional qualifier such as a call-site span. Re-extraction merges evidence into the existing relationship rather than duplicating it.
 - Renames and moves create a new entity key linked to the old one by a `SUPERSEDES` relationship at inferred grade. Identity across renames is an open question (see Risks).
 - All IDs are typed newtypes in `cie-core` (`TenantId`, `ProjectId`, `RevisionId`, `ArtifactId`, `EntityKey`, `RelationshipId`, `EvidenceId`). Mixing them is a compile error.

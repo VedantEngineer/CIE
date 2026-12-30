@@ -99,14 +99,12 @@ pub fn derive_artifact_id(project: &ProjectId, path: &str, content_hash: &str) -
     ))
 }
 
-pub fn derive_entity_key(
-    project: &ProjectId,
-    kind: &str,
-    qualified_name_or_symbol: &str,
-) -> EntityKey {
+/// Always keyed on the qualified name, never on a semantic-index symbol, so every
+/// producer derives the same key for the same entity (RFC 0002).
+pub fn derive_entity_key(project: &ProjectId, kind: &str, qualified_name: &str) -> EntityKey {
     EntityKey::from_hash(derive_id(
         "cie:entity",
-        &[project.as_str(), kind, qualified_name_or_symbol],
+        &[project.as_str(), kind, qualified_name],
     ))
 }
 

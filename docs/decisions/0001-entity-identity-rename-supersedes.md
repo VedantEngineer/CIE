@@ -2,6 +2,7 @@
 
 - Status: Accepted (Phase 0 default, pending RFC approval)
 - Date: 2026-12-20
+- Amended by: RFC 0002 (proposed): the key uses the qualified name only, never the symbol
 
 ## Context
 The plan leaves entity identity across renames/moves as an open question. CIE needs stable `EntityKey`s so history and impact analysis can survive refactors, but Git/file renames can change qualified names and paths.
