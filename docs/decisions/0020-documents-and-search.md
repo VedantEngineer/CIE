@@ -26,9 +26,11 @@ relates to a revision, and how the graph takes part in the ranking.
 
 | Signal | Grade |
 |---|---|
-| Link to a file, to a rustdoc page (`struct.A.html#method.b`) or to a Rust path, that names exactly one entity | Declared |
+| Path of a source file in a link, code span or fence | Declared |
+| Link to a rustdoc page (`struct.A.html#method.b`) or to a Rust path, that names exactly one entity | Declared |
 | Name with `::` in a code span or fence that names exactly one entity | Declared |
 | Single name in a code span that names exactly one entity | Inferred |
+| Path through a crate that leaves out modules, as after a re-export | Inferred |
 | Any of these with 2 to 5 matches | Inferred, marked `ambiguous`, all matches kept |
 
 - More than 5 matches say nothing and give no relationship. An absolute URL never names an

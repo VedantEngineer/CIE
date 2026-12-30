@@ -4,8 +4,8 @@ CIE turns a source repository into a versioned graph of its code: which modules,
 types, functions and tests exist, and how they relate. Every relationship carries
 the evidence that supports it, so a guess is never presented as a fact.
 
-> **Early development.** CIE can parse Rust projects, resolve their calls and store the
-> result. It has no search, API or command-line tool yet. See [Status](#status).
+> **Early development.** CIE can parse Rust projects, resolve their calls, link documents
+> to code and search with basic quality. It has no API or command-line tool yet. See [Status](#status).
 
 ## Why
 
@@ -68,6 +68,10 @@ its ID. A separate content hash shows that the body changed. See
 - Follows relationships from any entity, for example to see what a change may affect,
   with limits on depth, size and time. It says when a limit left something out or
   when part of the project was not indexed, and returns guesses only on request.
+- Reads Markdown, text files and documentation comments, and links them to the code they
+  name.
+- Searches code and documents by words and names, says why each result is included, and
+  answers only from the requested version.
 - Refuses to answer from an index made by an older, incompatible version of CIE.
 - Stores entities, relationships and evidence per version. Saving the same data twice
   adds nothing.
@@ -78,7 +82,9 @@ its ID. A separate content hash shows that the body changed. See
 
 - **A ready-to-run program.** The steps exist as Rust libraries; only the tests connect
   them so far.
-- **Search, documents, API and SDK.** These crates are placeholders.
+- **Search by meaning.** No embedding model is chosen and there is no vector database
+  yet, so search does not know that two different words mean the same.
+- **API and SDK.** These crates are placeholders.
 - **Languages other than Rust.**
 
 ### Known limits
@@ -91,6 +97,9 @@ its ID. A separate content hash shows that the body changed. See
   Guessed calls were right in about 4 of 10 cases, so queries leave them out by default. CIE has also indexed its own 19,000
   lines in under a minute; larger projects are untested. See the
   [Phase 3 report](docs/phases/phase-3-report.md).
+- Search quality is low so far: for 27 labelled questions about walkdir, the first 10
+  results hold about a third of what is relevant. Adding related entities from the graph
+  made this worse. See the [Phase 4 report](docs/phases/phase-4-report.md).
 - Calls are verified for Linux, Windows and macOS on x86-64, whichever of them CIE runs
   on. Code for other platforms gets guesses. CIE itself is tested on Linux and Windows,
   not on macOS.
@@ -137,7 +146,9 @@ cargo audit
 | `crates/cie-ingestion`, `cie-parsing`, `cie-semantic` | Reading, parsing and semantic indexing |
 | `crates/cie-entities`, `cie-relationships` | Normalisation and validation |
 | `crates/cie-graph`, `migrations` | PostgreSQL storage |
-| `crates/cie-documents`, `cie-indexing`, `cie-retrieval`, `cie-sync`, `cie-sdk`, `apps` | Placeholders for later phases |
+| `crates/cie-documents` | Documents and their links to code |
+| `crates/cie-indexing`, `cie-retrieval` | Chunks, vectors and search |
+| `crates/cie-sync`, `cie-sdk`, `apps` | Placeholders for later phases |
 | `tools/depcheck` | Fails the build if a crate depends on a higher layer |
 | `tests/benchmark` | Labelled projects used to measure accuracy |
 
