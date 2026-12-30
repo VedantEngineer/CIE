@@ -8,6 +8,13 @@ use async_trait::async_trait;
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct SpaceId(pub String);
 
+impl SpaceId {
+    /// The space of an index with this model, or with none.
+    pub fn of(embedder: Option<&dyn EmbeddingProvider>) -> Self {
+        embedder.map_or_else(|| Self("no-model".into()), EmbeddingProvider::space)
+    }
+}
+
 /// An implementation that sends text to a hosted service must be enabled for each
 /// tenant; none is by default.
 #[async_trait]

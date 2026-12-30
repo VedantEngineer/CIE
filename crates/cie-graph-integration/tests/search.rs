@@ -39,7 +39,7 @@ impl Setup {
             graph: Arc::new(PostgresGraphStore::new(db.pool.clone())),
             chunks: Arc::new(PostgresChunkStore::new(db.pool.clone())),
             vectors: Arc::new(MemoryVectorStore::default()),
-            embedder: Arc::new(HashingEmbedding),
+            embedder: Some(Arc::new(HashingEmbedding)),
             content: Arc::new(blobs.clone()),
         };
         Ok(Self {
@@ -70,7 +70,7 @@ impl Setup {
         let embedded = index_chunks(
             &r.chunks,
             r.vectors.as_ref(),
-            r.embedder.as_ref(),
+            r.embedder.as_deref(),
             s,
             &revision,
             &project.chunks(true),
@@ -136,13 +136,16 @@ async fn answers_come_from_the_requested_revision_and_say_why() -> TestResult {
         rank: 1,
     };
     assert!(first.reasons.contains(&sparse), "{:?}", first.reasons);
-    // No coverage was stored for this revision, so the answer cannot claim to be whole.
-    assert_eq!(found.coverage, SemanticCoverage::Unknown);
+    // The graph takes part only when asked to.
+    assert_eq!(found.coverage, SemanticCoverage::NotNeeded);
 
     // Only the graph knows that the guide leads to this function.
     let mut llamas = ask("feed llamas");
+    llamas.sources.graph = true;
     let found = r.context_for_task(&s, &workspace(), &llamas).await?;
     assert_eq!(found.items[0].qualified_name, "docs/guide.md#Guide");
+    // No coverage was stored for this revision, so the answer cannot claim to be whole.
+    assert_eq!(found.coverage, SemanticCoverage::Unknown);
     let wool = found
         .items
         .iter()
@@ -216,6 +219,32 @@ async fn answers_come_from_the_requested_revision_and_say_why() -> TestResult {
     let space = r.chunks.active_space(&s).await?;
     assert_eq!(space, Some(HashingEmbedding.space()));
     assert_ne!(space, Some(SpaceId("other".into())));
+    Ok(())
+}
+
+#[tokio::test]
+async fn search_works_without_a_model() -> TestResult {
+    let mut setup = Setup::new().await?;
+    let s = scope("no-model");
+    let files = [("Cargo.toml", MANIFEST), ("src/lib.rs", LIB)];
+    setup.index(&s, &files).await?;
+    let ask = ContextRequest::new("open the gate");
+    let at = workspace();
+    let with = setup.retriever.context_for_task(&s, &at, &ask).await?;
+
+    // An index made with a model does not answer for one without, and the other way round.
+    setup.retriever.embedder = None;
+    let error = setup.retriever.context_for_task(&s, &at, &ask).await;
+    assert!(matches!(error, Err(RetrievalError::NotIndexed(_))));
+    let (_, new) = setup.index(&s, &files).await?;
+    assert!(new > 0);
+    let r = &setup.retriever;
+    let found = r.context_for_task(&s, &at, &ask).await?;
+    assert_eq!(found.items[0].entity, with.items[0].entity);
+    assert_eq!(found.items[0].reasons.len(), 1);
+    assert_eq!(r.chunks.active_space(&s).await?, Some(SpaceId::of(None)));
+    let (_, new) = setup.index(&s, &files).await?;
+    assert_eq!(new, 0);
     Ok(())
 }
 

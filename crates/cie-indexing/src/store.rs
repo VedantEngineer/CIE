@@ -93,9 +93,9 @@ impl PostgresChunkStore {
         &self,
         scope: &TenantScope,
         revision: &RevisionId,
-        space: &SpaceId,
-        embedder: &dyn EmbeddingProvider,
+        embedder: Option<&dyn EmbeddingProvider>,
     ) -> Result<()> {
+        let space = SpaceId::of(embedder);
         let (tenant, project) = (scope.tenant_id.as_str(), scope.project_id.as_str());
         let mut tx = self.pool.begin().await?;
         sqlx::query(
@@ -116,8 +116,8 @@ impl PostgresChunkStore {
         .bind(tenant)
         .bind(project)
         .bind(&space.0)
-        .bind(embedder.model())
-        .bind(embedder.dimension() as i32)
+        .bind(embedder.map_or("none", |e| e.model()))
+        .bind(embedder.map_or(0, |e| e.dimension()) as i32)
         .execute(&mut *tx)
         .await?;
         let updated = sqlx::query(
@@ -190,18 +190,19 @@ impl PostgresChunkStore {
 }
 
 /// Stores the chunks of a revision and the vectors that do not exist yet, and points
-/// `head` to them. Returns how many chunks were embedded.
+/// `head` to them. Without a model only the words are indexed. Returns how many chunks
+/// were new.
 pub async fn index_chunks(
     store: &PostgresChunkStore,
     vectors: &dyn VectorStore,
-    embedder: &dyn EmbeddingProvider,
+    embedder: Option<&dyn EmbeddingProvider>,
     scope: &TenantScope,
     revision: &RevisionId,
     chunks: &[Chunk],
     head: Option<&str>,
 ) -> Result<usize> {
     store.commit_chunks(scope, revision, chunks).await?;
-    let space = embedder.space();
+    let space = SpaceId::of(embedder);
     let by_id: BTreeMap<&ChunkId, &Chunk> = chunks.iter().map(|c| (&c.id, c)).collect();
     let ids: Vec<ChunkId> = by_id.keys().map(|id| (*id).clone()).collect();
     let missing: BTreeSet<ChunkId> = vectors
@@ -215,8 +216,12 @@ pub async fn index_chunks(
         .collect();
     for part in missing.chunks(TEXTS_PER_CALL) {
         let texts: Vec<&str> = part.iter().map(|c| c.indexed_text.as_str()).collect();
-        let dense = embedder.embed_documents(&texts).await?;
-        if dense.len() != texts.len() || dense.iter().any(|v| v.len() != embedder.dimension()) {
+        let dense = match embedder {
+            Some(embedder) => embedder.embed_documents(&texts).await?,
+            None => vec![Vec::new(); texts.len()],
+        };
+        let size = embedder.map_or(0, |e| e.dimension());
+        if dense.len() != texts.len() || dense.iter().any(|v| v.len() != size) {
             let message = "the model returned vectors of another number or size";
             return Err(IndexingError::Embedding(message.into()));
         }
@@ -230,6 +235,6 @@ pub async fn index_chunks(
     if let Some(head) = head {
         vectors.set_head(scope, &space, head, &ids).await?;
     }
-    store.finish(scope, revision, &space, embedder).await?;
+    store.finish(scope, revision, embedder).await?;
     Ok(missing.len())
 }

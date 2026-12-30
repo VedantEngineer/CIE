@@ -24,9 +24,11 @@ const CANDIDATES: usize = 50;
 const SEEDS: usize = 10;
 const HOPS: u32 = 2;
 
-/// Which candidate sources take part. All do, except when measuring what one adds.
+/// Which candidate sources take part. The graph must be asked for, because it made the
+/// measured results worse (ADR 0020).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SearchSources {
+    /// Has no effect without an embedding model.
     pub dense: bool,
     pub sparse: bool,
     pub name: bool,
@@ -39,7 +41,7 @@ impl Default for SearchSources {
             dense: true,
             sparse: true,
             name: true,
-            graph: true,
+            graph: false,
         }
     }
 }
@@ -111,7 +113,8 @@ pub struct Retriever {
     pub graph: Arc<PostgresGraphStore>,
     pub chunks: Arc<PostgresChunkStore>,
     pub vectors: Arc<dyn VectorStore>,
-    pub embedder: Arc<dyn EmbeddingProvider>,
+    /// Search works on words and names alone when there is none.
+    pub embedder: Option<Arc<dyn EmbeddingProvider>>,
     pub content: Arc<dyn BlobStore>,
 }
 
@@ -154,7 +157,7 @@ impl Retriever {
         request: &ContextRequest,
     ) -> Result<ContextBundle> {
         let (id, readiness) = self.resolve(scope, revision).await?;
-        let space = self.embedder.space();
+        let space = SpaceId::of(self.embedder.as_deref());
         if readiness != ReadinessLevel::IndexReady
             || self.chunks.active_space(scope).await?.as_ref() != Some(&space)
         {
@@ -164,8 +167,8 @@ impl Retriever {
         let mut matched: BTreeMap<EntityKey, RevisionChunk> = BTreeMap::new();
         let sources = request.sources;
         let mut searches = Vec::new();
-        if sources.dense {
-            let vector = self.embedder.embed_query(&request.text).await?;
+        if let Some(embedder) = self.embedder.as_ref().filter(|_| sources.dense) {
+            let vector = embedder.embed_query(&request.text).await?;
             searches.push((CandidateSource::Dense, QueryVector::Dense(vector)));
         }
         if sources.sparse {

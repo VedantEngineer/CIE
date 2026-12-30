@@ -1,6 +1,7 @@
 //! Runs the syntax pass over a set of files, as an indexer would.
 #![allow(dead_code)] // each test binary uses a part of this
 
+pub mod benchmark;
 pub mod db;
 
 use cie_core::ids::{derive_artifact_id, derive_project_id, derive_tenant_id};

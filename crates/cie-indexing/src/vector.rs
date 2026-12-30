@@ -9,6 +9,7 @@ use cie_core::{ChunkId, TenantScope};
 #[derive(Debug, Clone, PartialEq)]
 pub struct ChunkPoint {
     pub id: ChunkId,
+    /// Empty in an index without a model.
     pub dense: Vec<f32>,
     pub sparse: SparseVector,
 }
