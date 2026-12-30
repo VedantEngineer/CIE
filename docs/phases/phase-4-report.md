@@ -1,6 +1,7 @@
 # Phase 4 report: documents and search
 
-- Status: **In progress.** The embedding adapter is approved; ADR 0020 and the phase are in review.
+- Status: **In review.** The embedding adapter is approved, and ADR 0020 in principle. The amendments
+  asked for are made.
 - Date: 2026-12-30
 - Decision record: [ADR 0020](../decisions/0020-documents-and-search.md), proposed
 
@@ -102,10 +103,10 @@ words and names.
 
 | Sources | R@5 | R@10 | P@5 | MRR | Better/worse | Median time |
 |---|---|---|---|---|---|---|
-| Words | 0.231 | 0.351 | 0.156 | 0.364 | 0/1 | 8 ms |
+| Words | 0.231 | 0.351 | 0.156 | 0.364 | 0/1 | 9 ms |
 | Words, names | 0.240 | 0.360 | 0.163 | 0.388 | | 8 ms |
-| Model alone | 0.469 | 0.637 | 0.326 | 0.716 | 16/3 | 32 ms |
-| Words, names, model | 0.410 | 0.571 | 0.259 | 0.604 | 14/2 | 34 ms |
+| Model alone | 0.469 | 0.637 | 0.326 | 0.716 | 16/3 | 44 ms |
+| Words, names, model | 0.410 | 0.571 | 0.259 | 0.604 | 14/2 | 47 ms |
 
 **Documentation questions:**
 
@@ -127,16 +128,17 @@ differently must be decided on new questions, because these have now been seen. 
 owner made the model alone the default for `ContextForTask`; mixing stays an experiment.
 
 `tests/benchmark/results` holds each measurement with the model and tokenizer hashes,
-chunking, hardware, code version and dataset hash.
+chunking, hardware, code version and dataset hash. Changed files named there are only the
+result files written just before.
 
 **Cost:**
 
 | | Without a model | With the model |
 |---|---|---|
-| Memory of the process, highest | 38 MB | 409 to 462 MB |
+| Memory of the process, highest | 38 MB | 459 to 501 MB |
 | Memory after loading | | 148 MB |
-| Indexing 220 chunks (walkdir) | 0.2 s | 26 s |
-| Indexing 1,246 chunks (CIE) | not measured | 150 to 186 s, with another run beside it |
+| Indexing 220 chunks (walkdir) | 0.2 s | 37 s |
+| Indexing 1,246 chunks (CIE) | not measured | 180 s, with another run beside it |
 | Download | | 133 MB |
 
 - Indexing is the real price: 0.1 to 0.3 s for each chunk. A chunk is embedded only once,
@@ -145,7 +147,12 @@ chunking, hardware, code version and dataset hash.
   card was not tried.
 - Time per question includes the database and compares every vector. Times of different
   tables should not be compared, since the laptop slows down when it is warm.
-- The model reads at most 512 tokens. The end of a long chunk may be cut off.
+- The model reads at most 512 tokens, so the end of some chunks is missing from their
+  vectors: 15 of 220 in walkdir, 66 of 1,246 in CIE and 8 of 372 in smallvec. Indexing
+  reports them, and words still find them.
+- 16 callers at once needed 440 MB at most, a single one 435 MB.
+- Quality did not change by any digit between the last two measurements. Speed did: the same
+  walkdir index took between 26 and 37 s.
 
 ### Limits of these numbers
 

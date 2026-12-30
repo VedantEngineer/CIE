@@ -1,6 +1,7 @@
 # ADR 0020: Documents, chunks and search
 
-- Status: Proposed (Phase 4)
+- Status: Proposed (Phase 4). Approved in principle on 2026-12-30; the amendments asked for
+  are in this text, which waits for final acceptance.
 - Date: 2026-12-30
 
 ## Context
@@ -59,14 +60,37 @@ There is no single ranking for every question:
 | `SymbolLookup`, `PathLookup` | Exact and similar names in PostgreSQL. No model takes part, so similarity of meaning can never displace an exact identifier. |
 | `ImpactOf`, `DependentsOf`, `Neighborhood` | The graph only. |
 
-- If several sources are requested for `ContextForTask`, their lists are merged by reciprocal
-  rank fusion with `k = 60`. The graph list holds entities near the best candidates, scored by
-  candidate score times 0.5 for each hop. These constants were fixed before the first
-  measurement and are not tuned on the labels.
-- Mixing is experimental. It becomes a default only if new questions show that it helps.
+- Mixing sources for `ContextForTask` is experimental, and graph expansion happens only on
+  request. Either becomes a default only if new questions show that it helps.
 - An answer says why each item is in it, whether a limit cut it, how much of the revision was
   indexed (ADR 0019), and whether the embedding model took part.
 - The graph model version becomes 3: an older index has no documents.
+
+### Merging lists and graph expansion
+
+Two different rules are used one after the other. Reciprocal rank fusion merges lists and
+looks only at ranks. Graph expansion spreads scores along relationships, and only decides the
+order within its own list.
+
+1. Each requested text source (model, words, names) gives a list of entities, best first. A
+   chunk stands for its entity.
+2. The lists are merged: an entity gets `1 / (60 + rank)` from each list it is in, counted
+   from rank 1.
+3. If the graph is requested, the 10 best entities so far are the seeds, each with its merged
+   score.
+4. Graph candidates are the entities within 2 hops of a seed, over `CALLS`, `IMPORTS`,
+   `TESTS` and `DOCUMENTS` in both directions, at the requested evidence grade or better. A
+   candidate gets, from every seed that reaches it, the score of the seed times 0.5 for each
+   hop of the shortest path. These are added up. A seed gives nothing to itself but can be
+   reached from another seed.
+5. The candidates are ordered by this score. From here on only their order counts.
+6. That order is one more list, merged by the rule of step 2 into the scores of step 2.
+
+- **Duplicates:** an entity counts once in each list, at its best rank. Later places do not
+  take up a rank. Its gains from different lists are added.
+- **Ties:** equal vector or word scores are ordered by chunk identifier, all others by entity
+  key. The same index and question therefore give the same order.
+- The constants were fixed before the first measurement and are not tuned on the labels.
 
 ### Embedding contract
 
@@ -74,19 +98,47 @@ There is no single ranking for every question:
 
 | Part | Promise |
 |---|---|
-| `model()` | A name that changes whenever the vectors would: other weights, tokenizer or settings |
-| `dimension()` | Length of every vector |
+| `model()` | A name that changes whenever any vector would (see below) |
+| `dimension()` | Number of values in every vector |
 | `space()` | Identity of the vectors, `<model>:<dimension>` |
-| `embed_documents(texts)` | One vector of length 1 for each text, in order |
-| `embed_query(text)` | The same for a question, which some models encode differently |
+| `embed_documents(texts)` | Exactly one vector of `dimension()` finite values for each text, in the same order, and whether the model read that text to its end |
+| `embed_query(text)` | The same for one question, which some models encode differently |
+
+`model()` must change with every setting that can change a vector, at least:
+
+- weights, tokenizer and model configuration;
+- how the outputs of the model become one vector (pooling);
+- prefixes for questions and for texts;
+- where a text is cut off, or how it is divided into windows;
+- normalisation by the adapter, and numerical precision;
+- the version of the adapter's own computation.
+
+The core checks every vector before it is stored or compared. It refuses a wrong number of
+vectors, a wrong number of values, NaN and infinity, and a vector of zeros, which has no
+direction. A refusal is a failure of the model (see Failure behaviour), and the reason names
+the vector. The core then brings every vector to Euclidean length 1, so an adapter need not.
 
 - Nothing else about a model may appear outside its adapter. Prefixes for questions, the way
   a text becomes one vector, token limits, file formats and hardware belong to the adapter.
 - The core compares vectors by cosine similarity. A model that needs another comparison does
   not fit this contract.
-- The core checks the number and length of the vectors. It cannot check the other promises.
+- The core cannot check the name. An adapter whose name misses a setting would mix vectors
+  that do not belong together, so its settings and its name should come from one place.
 - An adapter is a crate that nothing may depend on (`depcheck` enforces this). A program
-  chooses one when it starts, or none.
+  chooses one when it is built and started, or none. This is a boundary between CIE and
+  models, not a system for loading plugins while a program runs. That would need its own
+  decision.
+
+### Texts that are cut off
+
+- A model may read only the start of a long text. The adapter must say so for each text; the
+  core knows nothing about tokens.
+- `truncated_chunk` stores these chunks for each space. The report of indexing gives their
+  number for the whole revision, also when nothing new was embedded, `truncated_chunks` lists
+  them, and `spaces` counts them for the project.
+- An answer says when the question itself was cut off.
+- The end of such a chunk is still found by words. Smaller chunks would avoid the cut, but
+  change what is measured, and are left for later.
 
 ### Identity and compatibility
 
@@ -123,16 +175,25 @@ There is no single ranking for every question:
 | The model or its vectors fail during a question | Words and names answer; the answer holds the reason |
 | The revision has no vectors, or not all, of the active model | The same |
 | The model in use is not the active one | The same |
-| The model returns a wrong number or length of vectors | Treated as a failure; that group of vectors is not stored |
+| The model returns vectors that the core refuses | A failure of the model, as above; no vector of that call is stored or used |
+| The vector store lost the vectors of a model, and nothing was found | Words and names answer; the answer holds the reason |
+| The vector store lost the words, and nothing was found | The question fails with "not ready for search" until the revision is indexed again |
 
 - A revision becomes `index_ready` when its words are stored. The model has no part in it.
 - Falling back is never silent: `ContextBundle.embedding` is `not_requested`, `used`, or
   `unavailable` with a reason.
 - If the word search itself fails, the question fails.
+- A partly lost vector store is noticed only when nothing at all is found. A persistent store
+  must bring its own check.
 
 ### Resource limits
 
-- An adapter must bound its own memory, however many texts or callers there are.
+- An adapter must bound the memory for computing for the whole process, not for each call:
+  neither more texts, nor more callers, nor a second loaded copy may add to it. A shared
+  semaphore or an equal mechanism is required. The weights of each loaded copy and the texts
+  of waiting callers come on top.
+- Work whose caller gave up keeps its place until it is done, so that the limit holds.
+- Each adapter needs a test with many callers at once.
 - The core passes at most 64 texts in one call and stores the vectors after each call, so
   little work is lost.
 - There is no time limit for one call yet. It belongs to the worker in Phase 6.
@@ -140,8 +201,12 @@ There is no single ranking for every question:
 ### Privacy
 
 - An adapter that sends text to another computer must be enabled for each tenant. None exists.
-- `cargo deny` rejects the usual HTTP clients (`hf-hub`, `reqwest`, `ureq`, `hyper`) in the
-  build.
+- The current adapter is local-only because its implementation has no network function: it
+  reads three files and computes. This was reviewed in its code, and its tests give the same
+  result on Linux without any network.
+- As an additional guardrail, `cargo deny` rejects common HTTP clients (`hf-hub`, `reqwest`,
+  `ureq`, `hyper`) in the build. This makes an accident unlikely. It does not prove that no
+  code could open a connection.
 
 ## First implementation: BGE-small
 
@@ -151,11 +216,14 @@ contract.
 - `bge-small-en-v1.5` (MIT), revision `5c38ec7c405ec4b44b94cc5a9bb96e735b38267a`, 384
   dimensions, run by Candle on the processor. The files are downloaded by hand and are not in
   the repository.
-- The model name contains a hash of the weights, tokenizer, configuration and question prefix.
+- The model name contains a hash over all settings of the list above. The same list is stored
+  with each measurement, so the two cannot differ.
 - The vector of the first token stands for the text. Questions get the prefix the model was
-  trained with. At most 512 tokens are read; the rest of a long chunk is ignored.
-- Four texts are computed at a time, whoever asks, in the order of asking. Texts are cut at
-  16 KB before they are split into tokens.
+  trained with. At most 512 tokens and 16 KB of a text are read; longer texts are reported as
+  cut off. In the measured projects this concerns
+  2% to 7% of the chunks.
+- One semaphore for the whole process lets four texts be computed at a time, in the order of
+  asking. In the test, 16 callers at once needed 440 MB at most, and a single one 435 MB.
 - **Dependency risk:** Candle needs `paste`, which is no longer maintained
   ([RUSTSEC-2024-0436](https://rustsec.org/advisories/RUSTSEC-2024-0436.html)). It is a notice
   and not a known weakness, and the crate runs only while compiling. It stays inside this
@@ -190,8 +258,10 @@ contract.
 ## Consequences
 
 - Without a persistent `VectorStore`, words and vectors are lost when the program ends, and
-  indexing is incremental only while it runs. The interface exists; Qdrant is deferred. This
-  must be solved before production use, but does not affect the contract.
+  indexing is incremental only while it runs. **A persistent vector store, Qdrant or another,
+  is required before production use.** It is deferred and does not affect the contract.
+- The measured quality justifies keeping the model. It does not make search ready for
+  production.
 - The first index of a large repository takes hours on a processor.
 - After migration 0008, revisions indexed for search before must be indexed again.
 
