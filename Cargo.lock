@@ -446,6 +446,7 @@ dependencies = [
  "cie-core",
  "libc",
  "prost",
+ "serde_json",
  "tempfile",
  "thiserror",
  "windows-sys 0.61.2",

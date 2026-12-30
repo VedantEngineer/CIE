@@ -48,8 +48,12 @@ fn index(occurrences: Vec<Occurrence>) -> Index {
 }
 
 fn run(source: &str, index: &Index) -> SemanticOutput {
+    run_targets(source, std::slice::from_ref(index))
+}
+
+fn run_targets(source: &str, indexes: &[Index]) -> SemanticOutput {
     let project = Project::new(vec![(PATH.into(), source.as_bytes().to_vec())]);
-    let out = project.with_input(|input| resolve(input, index, &indexer()));
+    let out = project.with_input(|input| resolve(input, indexes, &indexer()));
     let combined = project.combined(&out.batch);
     let known = BTreeMap::new();
     let registrations = registrations(indexer());
@@ -187,13 +191,74 @@ fn guesses_stay_within_the_crate_and_its_dependencies() {
             body("pub struct O; impl O { pub fn go(&self) {} }"),
         ),
     ]);
-    let out = project.with_input(|input| resolve(input, &index(vec![]), &indexer()));
+    let out = project.with_input(|input| resolve(input, &[index(vec![])], &indexer()));
     assert_eq!(
         found(&out),
         [edge("CALLS", "app::f", "my_lib::L::go", Inferred)]
     );
     assert_eq!(out.stats.unindexed_files, 3);
     assert_eq!(out.stats.unresolved_calls_in_unindexed_files, 1);
+}
+
+#[test]
+fn every_target_adds_proof_and_none_leaves_a_guess() {
+    // Both alternatives have the same symbol; each target sees one of them.
+    let src = "#[cfg(unix)]\nfn num() { only_unix(); }\n#[cfg(windows)]\nfn num() {}\n\
+               fn only_unix() {}\nfn f() { num(); }\n";
+    let shared = || {
+        vec![
+            occurrence(src, "only_unix", 1, "s only_unix().", true),
+            occurrence(src, "num", 2, "s num().", false),
+        ]
+    };
+    let mut unix = shared();
+    unix.push(occurrence(src, "num", 0, "s num().", true));
+    unix.push(occurrence(src, "only_unix", 0, "s only_unix().", false));
+    let mut windows = shared();
+    windows.push(occurrence(src, "num", 1, "s num().", true));
+    let expected = [
+        edge("CALLS", "root::f", "root::num::unix", Verified),
+        edge("CALLS", "root::f", "root::num::windows", Verified),
+        edge("CALLS", "root::num::unix", "root::only_unix", Verified),
+    ];
+    let (unix, windows) = (index(unix), index(windows));
+    for order in [[unix.clone(), windows.clone()], [windows, unix]] {
+        let out = run_targets(src, &order);
+        assert_eq!(found(&out), expected);
+        assert_eq!(out.stats.unresolved_calls, 0);
+        assert_eq!(out.stats.ambiguous_symbols, 0);
+        assert!(out.batch.relationships.iter().all(|r| r.attrs.is_empty()));
+    }
+}
+
+#[test]
+fn a_call_into_a_file_shared_by_test_programs_is_kept_as_a_guess() {
+    let src = "fn helper() {}\nfn f() { helper(); other(); }\nfn other() {}\n";
+    let out = run(
+        src,
+        &index(vec![
+            occurrence(
+                src,
+                "helper",
+                0,
+                "ra cargo p 1 test/a/common/helper().",
+                true,
+            ),
+            occurrence(
+                src,
+                "helper",
+                1,
+                "ra cargo p 1 test/b/common/helper().",
+                false,
+            ),
+            // Unknown to the index in every form, such as generated code.
+            occurrence(src, "other", 0, "ra cargo p 1 test/b/other().", false),
+        ]),
+    );
+    assert_eq!(
+        found(&out),
+        [edge("CALLS", "root::f", "root::helper", Inferred)]
+    );
 }
 
 #[test]
@@ -300,6 +365,6 @@ fn hostile_or_foreign_documents_are_ignored() {
     index.documents.extend([utf16, foreign]);
     let out = run(src, &index);
     assert_eq!(out.stats.skipped_documents, 2);
-    assert_eq!(out.stats.mapped_symbols, 0);
+    assert_eq!(out.stats.mapped_entities, 0);
     assert!(out.batch.relationships.is_empty());
 }

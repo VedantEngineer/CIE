@@ -26,28 +26,31 @@ Measured on walkdir 2.5.0 by `crates/cie-graph-integration/tests/semantic.rs`.
 "Labelled" means a person listed every correct relationship for the scored files, so a
 wrong one is detected.
 
-| Grade | Relationship | Windows | Linux | Basis |
-|---|---|---|---|---|
-| `Verified` | `CALLS` | 50 / 50 | 50 / 50 | Labelled, 4 files |
-| `Verified` | `DEFINES` | 18 / 18 | 21 / 21 | Labelled, 3 files |
-| `Verified` | `IMPLEMENTS` | none on Windows | 1 / 1 | Labelled, whole project |
-| `Verified` | `OVERRIDES` | none on Windows | 1 / 1 | Labelled, whole project |
-| `Structural` | `CONTAINS` | 30 / 30 | 30 / 30 | Labelled, 3 files |
-| `Declared` | `DEPENDS_ON` | 3 / 3 | 3 / 3 | Labelled, `walkdir` package |
-| `Inferred` | `CALLS` | 19 / 45 (42%) | 19 / 47 (40%) | Labelled, 4 files |
-| `Inferred` | `TESTS` | not measured | not measured | 2 labels, both found |
+The project is indexed as Linux, Windows and macOS (x86-64) on every computer. The test
+ran on a Windows host with rust-analyzer 1.101 and a Linux host with 1.100. Both gave the
+same 1,540 relationships.
 
-Recall: every labelled call for the indexed platform is found at `Verified` (50 of 50),
-and every labelled call for the other platforms at `Inferred` (19 of 19).
+| Grade | Relationship | Correct | Basis |
+|---|---|---|---|
+| `Verified` | `CALLS` | 62 / 62 | Labelled, 4 files |
+| `Verified` | `DEFINES` | 26 / 26 | Labelled, 3 files |
+| `Verified` | `IMPLEMENTS` | 1 / 1 | Labelled, whole project |
+| `Verified` | `OVERRIDES` | 1 / 1 | Labelled, whole project |
+| `Structural` | `CONTAINS` | 30 / 30 | Labelled, 3 files |
+| `Declared` | `DEPENDS_ON` | 3 / 3 | Labelled, `walkdir` package |
+| `Inferred` | `CALLS` | 7 / 17 (41%) | Labelled, 4 files |
+| `Inferred` | `TESTS` | not measured | 2 labels, both found |
 
-The wrong `Inferred` calls are mostly methods of the standard library, such as `clone`,
-`path` and `file_type`, that share a name with a project method. They occur only in
-code disabled on the indexed platform.
+Recall: every labelled call for the three platforms is found at `Verified` (62 of 62).
+The 7 labelled calls for other platforms are found at `Inferred`.
 
-**Not labelled:** 257 `REFERENCES` and the calls made from tests. A separate script
-checked on Windows that all 593 `Verified` calls are named in the calling function's own
-text. For references this held for 230 of 257; the other 27 are written at module level,
-where that check does not apply. This shows plausibility, not precision.
+The wrong `Inferred` calls are methods of the standard library, such as `clone`, `path`
+and `file_type`, that share a name with a project method. They occur only in code
+disabled on all three platforms.
+
+**Not labelled:** 260 `REFERENCES` and the calls made from tests. A separate script
+found that all 616 `Verified` calls are named in the calling function's own text. This
+shows plausibility, not precision.
 `EXTENDS` does not occur in walkdir and is covered by a unit test only.
 
 ## Traversal latency
@@ -63,7 +66,8 @@ entities, default fan-out (50) and entity limit (500).
 | 4 | 107 / 119 ms | 238 / 284 ms |
 
 The larger graph is generated, and at depth 3 and 4 it reaches the entity limit.
-Indexing walkdir takes 7 to 15 s, resolving under 0.1 s and storing about 6 s.
+Indexing walkdir for three platforms takes about 14 s on Linux and longer on Windows,
+resolving under 0.2 s and storing about 6 s.
 
 ## Test on real code
 
@@ -74,14 +78,18 @@ CIE indexed its own repository (158 files, 19,052 lines of Rust, 18 crates) with
 |---|---|
 | Read files | 1 s |
 | Parse | 0.5 s |
-| Index with rust-analyzer | 22 to 27 s |
+| Index with rust-analyzer, three platforms | 35 to 40 s |
 | Resolve | 0.1 s |
 | Store 34,000 rows | 37 s |
 
 - rust-analyzer covered 60 of 82 Rust files. The other 22 belong to separate projects
   inside the repository: the walkdir fixture and the fuzz crate.
-- In the 60 covered files, 34 calls stayed unresolved, and 828 `Verified` call
+- In the 60 covered files, 37 of the calls stayed unresolved, and 836 `Verified` call
   relationships were found.
+- On a Linux host with rust-analyzer 1.100 the result differed slightly: 849 `Verified`
+  calls. The difference comes from how the two versions name code in test programs
+  (ADR 0016). No difference was a wrong `Verified` call, and no call verified on Linux
+  is missing on Windows; those are kept there as guesses.
 - 30 `Verified` calls, spread evenly, were compared with their source lines. All matched.
 - "What calls this function, directly or not?" took 24 ms for a function with 53 callers.
 
@@ -120,5 +128,5 @@ indexed a project this way.
 1. Is an external dependency identified without its version, as implemented, or with it,
    as the architecture document says?
 2. Are ADRs 0015, 0016 and 0017 accepted?
-3. `Inferred` calls are right in about 4 of 10 cases. Is that useful enough to keep on by
+3. `Inferred` calls are right in about 4 of 10 cases on walkdir. Is that useful enough to keep on by
    default, or should queries start at `Structural`?

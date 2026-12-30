@@ -8,6 +8,12 @@ use prost::Message;
 use std::path::{Path, PathBuf};
 
 pub const RUST_ANALYZER_PRODUCER: &str = "cie-rust-analyzer-scip";
+/// Platforms indexed unless configured otherwise, whatever platform CIE runs on.
+pub const DEFAULT_TARGETS: [&str; 3] = [
+    "x86_64-unknown-linux-gnu",
+    "x86_64-pc-windows-msvc",
+    "x86_64-apple-darwin",
+];
 const MAX_INDEX_BYTES: u64 = 512 * 1024 * 1024;
 
 #[derive(Debug, thiserror::Error)]
@@ -49,6 +55,7 @@ pub struct RustAnalyzerProvider {
     program: PathBuf,
     limits: ProcessLimits,
     version: String,
+    targets: Vec<String>,
 }
 
 impl RustAnalyzerProvider {
@@ -67,15 +74,41 @@ impl RustAnalyzerProvider {
             program,
             limits,
             version: version.to_owned(),
+            targets: DEFAULT_TARGETS.map(str::to_owned).to_vec(),
         })
     }
 
-    pub fn index(&self, project: &[ProjectFile]) -> Result<Index, SemanticError> {
+    /// Replaces the build targets, given as Rust target triples. They need not be
+    /// installed. Each adds one run of the indexer.
+    pub fn with_targets(mut self, targets: impl IntoIterator<Item = impl Into<String>>) -> Self {
+        self.targets = targets.into_iter().map(Into::into).collect();
+        self
+    }
+
+    /// One index for each target, in order. They run at the same time, each with its
+    /// own process limits.
+    pub fn index(&self, project: &[ProjectFile]) -> Result<Vec<Index>, SemanticError> {
+        std::thread::scope(|scope| {
+            let runs: Vec<_> = self
+                .targets
+                .iter()
+                .map(|target| scope.spawn(|| self.index_target(project, target)))
+                .collect();
+            runs.into_iter()
+                .map(|run| match run.join() {
+                    Ok(index) => index,
+                    Err(panic) => std::panic::resume_unwind(panic),
+                })
+                .collect()
+        })
+    }
+
+    fn index_target(&self, project: &[ProjectFile], target: &str) -> Result<Index, SemanticError> {
         let temp = tempfile::tempdir()?;
         let root = temp.path().join("project");
         write_project(&root, project)?;
         let config = temp.path().join("config.json");
-        std::fs::write(&config, no_code_execution_config(&self.program))?;
+        std::fs::write(&config, indexer_config(&self.program, target))?;
         let output = temp.path().join("index.scip");
         let text = |path: &Path| path.to_string_lossy().into_owned();
         let args = [
@@ -116,12 +149,18 @@ impl SemanticProvider for RustAnalyzerProvider {
 /// `rust-analyzer scip` builds and runs build scripts and procedural macros even
 /// when both are disabled in its configuration. Only replacing the build command
 /// stops it, so it is replaced by one that prints a version (ADR 0014).
-fn no_code_execution_config(program: &Path) -> String {
-    let program = program.to_string_lossy();
-    let program = program.replace('\\', "\\\\").replace('"', "\\\"");
-    format!(
-        r#"{{"cargo":{{"buildScripts":{{"enable":false,"overrideCommand":["{program}","--version"]}}}},"procMacro":{{"enable":false}}}}"#
-    )
+fn indexer_config(program: &Path, target: &str) -> String {
+    serde_json::json!({
+        "cargo": {
+            "target": target,
+            "buildScripts": {
+                "enable": false,
+                "overrideCommand": [program.to_string_lossy(), "--version"],
+            },
+        },
+        "procMacro": { "enable": false },
+    })
+    .to_string()
 }
 
 /// Files that can make Cargo, rustup or rust-analyzer run a chosen program or

@@ -6,6 +6,7 @@ mod common;
 use cie_core::EvidenceGrade::{self, Declared, Inferred, Structural, Verified};
 use cie_relationships::{ValidationOptions, validate_batch};
 use cie_semantic::process::ProcessLimits;
+use cie_semantic::provider::DEFAULT_TARGETS;
 use cie_semantic::{ProjectFile, RustAnalyzerProvider, SemanticProvider};
 use common::{Edge, Project, edges, registrations};
 use serde::Deserialize;
@@ -28,14 +29,13 @@ struct Label {
     snapshot: Option<String>,
 }
 
-/// Whether this build target satisfies a label's condition. The index covers it only.
+/// Whether a default target satisfies a label's condition. This must not depend on
+/// the platform the test runs on.
 fn active(cfg: Option<&str>) -> bool {
     match cfg {
         None => true,
-        Some("unix") => cfg!(unix),
-        Some("windows") => cfg!(windows),
-        Some("not(windows)") => cfg!(not(windows)),
-        Some("not(any(unix, windows))") => cfg!(not(any(unix, windows))),
+        Some("unix" | "windows" | "not(windows)") => true,
+        Some("not(any(unix, windows))") => false,
         Some(other) => panic!("unknown cfg {other}"),
     }
 }
@@ -97,7 +97,8 @@ fn indexing_never_runs_project_code() {
         path,
         bytes: text.as_bytes(),
     });
-    let index = provider.index(&files).expect("index");
+    let index = provider.with_targets([DEFAULT_TARGETS[0]]).index(&files);
+    let index = index.expect("index").remove(0);
     assert!(!mark("build").exists(), "the build script ran");
     assert!(!mark("macro").exists(), "the procedural macro ran");
     let symbols = index.documents.iter().flat_map(|d| &d.occurrences);
@@ -115,10 +116,10 @@ fn walkdir_relationships_match_the_labels() {
     assert!(project.problems.is_empty(), "{:?}", project.problems);
 
     let started = std::time::Instant::now();
-    let index = provider.index(&project.project_files()).expect("index");
+    let indexes = provider.index(&project.project_files()).expect("index");
     let indexed = started.elapsed();
     let started = std::time::Instant::now();
-    let run = || project.with_input(|i| cie_semantic::resolve(i, &index, &provider.id()));
+    let run = || project.with_input(|i| cie_semantic::resolve(i, &indexes, &provider.id()));
     let out = run();
     let resolved = started.elapsed();
     assert_eq!(out, run(), "resolution must be deterministic");

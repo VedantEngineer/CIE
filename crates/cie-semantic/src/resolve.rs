@@ -5,7 +5,7 @@
 //! resolve become `Inferred` candidates marked `ambiguous`, and links from tests
 //! are always `Inferred` (ADR 0016).
 
-use crate::scip::{Index, Occurrence, SymbolClass, symbol_class};
+use crate::scip::{Index, Occurrence, SymbolClass, outside_target, symbol_class};
 use cie_core::ids::{canonical_evidence_ref, derive_evidence_id, derive_relationship_id};
 use cie_core::syntax::{CallForm, CallSite, SyntaxFacts};
 use cie_core::{
@@ -42,10 +42,12 @@ pub struct SemanticInput<'a> {
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct SemanticStats {
+    /// Documents read, over all targets.
     pub documents: usize,
     /// Documents of unknown files or with an unsupported position encoding.
     pub skipped_documents: usize,
-    pub mapped_symbols: usize,
+    /// Entities for which a symbol was found.
+    pub mapped_entities: usize,
     /// Symbols defined by more than one entity; their uses are not `Verified`.
     pub ambiguous_symbols: usize,
     /// Source files the index does not cover, such as those of another workspace.
@@ -466,16 +468,84 @@ impl<'a> Resolver<'a> {
     }
 }
 
-/// Resolves `index` against one revision. Deterministic for equal input.
-pub fn resolve(input: &SemanticInput, index: &Index, indexer: &ProducerRef) -> SemanticOutput {
+/// Entities found by `resolve_index`, with their symbol.
+type Names<'i> = BTreeMap<&'i EntityKey, &'i str>;
+/// Positions the index resolved, for each file it covers.
+type Covered<'i> = BTreeMap<&'i str, BTreeSet<u32>>;
+
+/// Resolves one revision from its indexes, one for each build target. A fact is
+/// `Verified` when any target proves it, and a call is guessed only when no target
+/// resolves it. Deterministic for equal input.
+pub fn resolve(input: &SemanticInput, indexes: &[Index], indexer: &ProducerRef) -> SemanticOutput {
     let mut r = Resolver::new(input, indexer);
+    let mut names = Names::new();
+    let mut covered = Covered::new();
+    // Targets are kept apart, because the same symbol can name a different `cfg`
+    // alternative on each.
+    for index in indexes {
+        resolve_index(&mut r, index, &mut names, &mut covered);
+    }
+    r.stats.mapped_entities = names.len();
+    for file in input.files {
+        let resolved = covered.get(file.path);
+        let unresolved_before = r.stats.unresolved_calls;
+        for call in &file.syntax.calls {
+            if resolved.is_some_and(|r| r.contains(&call.start_byte)) {
+                continue;
+            }
+            let caller = r
+                .enclosing(file, call.start_byte)
+                .filter(|e| matches!(e.kind, EntityKind::Function | EntityKind::Test));
+            if let Some(caller) = caller {
+                let candidates = r.candidates(call, caller);
+                r.infer_calls(call, caller, &candidates);
+            }
+        }
+
+        if resolved.is_none() {
+            r.stats.unindexed_files += 1;
+            r.stats.unresolved_calls_in_unindexed_files +=
+                r.stats.unresolved_calls - unresolved_before;
+        }
+    }
+    r.drop_guess_marks();
+    r.infer_tests();
+
+    let entities = input
+        .entities
+        .iter()
+        .cloned()
+        .map(|mut entity| {
+            if let Some(symbol) = names.get(&entity.key) {
+                entity.symbol = Some(SymbolId::new(*symbol));
+            }
+            entity
+        })
+        .collect();
+    SemanticOutput {
+        batch: ExtractionBatch {
+            entities,
+            relationships: r.relationships.into_values().collect(),
+            evidence: r.evidence.into_values().collect(),
+        },
+        stats: r.stats,
+    }
+}
+
+/// Adds what one index proves.
+fn resolve_index<'i>(
+    r: &mut Resolver<'i>,
+    index: &'i Index,
+    names: &mut Names<'i>,
+    covered: &mut Covered<'i>,
+) {
+    let input = r.input;
     let files: BTreeMap<&str, &SemanticFile> = input.files.iter().map(|f| (f.path, f)).collect();
 
     // Definitions first: a use may come before the definition it refers to.
     let mut symbols: BTreeMap<&str, BTreeSet<&EntityKey>> = BTreeMap::new();
     let mut definitions: BTreeMap<&EntityKey, (&str, String)> = BTreeMap::new();
     let mut references: BTreeMap<&str, Vec<Reference>> = BTreeMap::new();
-    let mut indexed: BTreeSet<&str> = BTreeSet::new();
     for document in &index.documents {
         let path = document.relative_path.replace('\\', "/");
         let supported = matches!(document.position_encoding, 0 | 1);
@@ -484,7 +554,7 @@ pub fn resolve(input: &SemanticInput, index: &Index, indexer: &ProducerRef) -> S
             continue;
         };
         r.stats.documents += 1;
-        indexed.insert(file.path);
+        covered.entry(file.path).or_default();
         let lines = line_starts(file.text);
         let mut found: Vec<_> = document
             .occurrences
@@ -518,8 +588,7 @@ pub fn resolve(input: &SemanticInput, index: &Index, indexer: &ProducerRef) -> S
             }
         }
     }
-    r.stats.mapped_symbols = symbols.len();
-    r.stats.ambiguous_symbols = symbols.values().filter(|s| s.len() > 1).count();
+    r.stats.ambiguous_symbols += symbols.values().filter(|s| s.len() > 1).count();
     let targets = |symbol: &str| -> Vec<&Entity> {
         let keys = symbols.get(symbol).into_iter().flatten();
         keys.filter_map(|key| input.entities.iter().find(|e| &e.key == *key))
@@ -527,7 +596,10 @@ pub fn resolve(input: &SemanticInput, index: &Index, indexer: &ProducerRef) -> S
     };
     let targets: BTreeMap<&str, Vec<&Entity>> = symbols.keys().map(|s| (*s, targets(s))).collect();
 
-    for (key, (_, locator)) in &definitions {
+    let tails: BTreeSet<_> = targets.keys().filter_map(|s| outside_target(s)).collect();
+
+    for (key, (symbol, locator)) in &definitions {
+        names.entry(key).or_insert(symbol);
         let entity = r.by_key[*key];
         if let Some(parent) = r.parent(entity) {
             r.verified(RelationshipKind::Defines, parent, entity, locator);
@@ -545,7 +617,6 @@ pub fn resolve(input: &SemanticInput, index: &Index, indexer: &ProducerRef) -> S
             .iter()
             .map(|c| (c.start_byte, c))
             .collect();
-        let mut resolved_at: BTreeSet<u32> = BTreeSet::new();
         for reference in references {
             let rest = &file.text[reference.start as usize..];
             let word_end = rest
@@ -556,8 +627,17 @@ pub fn resolve(input: &SemanticInput, index: &Index, indexer: &ProducerRef) -> S
             if matches!(&rest[..word_end], "self" | "Self" | "super" | "crate") {
                 continue;
             }
-            resolved_at.insert(reference.start);
-            let Some(found) = targets.get(reference.symbol) else {
+            let found = targets.get(reference.symbol);
+            // The definition is known, but only under another program's symbol. That is
+            // no proof, so the call is left to be guessed instead of being dropped.
+            let shared = || outside_target(reference.symbol).is_some_and(|s| tails.contains(&s));
+            if found.is_none() && shared() {
+                continue;
+            }
+            if let Some(resolved) = covered.get_mut(file.path) {
+                resolved.insert(reference.start);
+            }
+            let Some(found) = found else {
                 continue; // another crate, or not an entity
             };
             let Some(source) = r.enclosing(file, reference.start) else {
@@ -581,26 +661,6 @@ pub fn resolve(input: &SemanticInput, index: &Index, indexer: &ProducerRef) -> S
                 (several, Some(call)) => r.infer_calls(call, source, several),
                 _ => {}
             }
-        }
-
-        let unresolved_before = r.stats.unresolved_calls;
-        for call in &file.syntax.calls {
-            if resolved_at.contains(&call.start_byte) {
-                continue;
-            }
-            let caller = r
-                .enclosing(file, call.start_byte)
-                .filter(|e| matches!(e.kind, EntityKind::Function | EntityKind::Test));
-            if let Some(caller) = caller {
-                let candidates = r.candidates(call, caller);
-                r.infer_calls(call, caller, &candidates);
-            }
-        }
-
-        if !indexed.contains(file.path) {
-            r.stats.unindexed_files += 1;
-            r.stats.unresolved_calls_in_unindexed_files +=
-                r.stats.unresolved_calls - unresolved_before;
         }
 
         // The single type named at a position, and the record that says so.
@@ -653,27 +713,5 @@ pub fn resolve(input: &SemanticInput, index: &Index, indexer: &ProducerRef) -> S
                 r.verified(RelationshipKind::Extends, sub, base, locator);
             }
         }
-    }
-    r.drop_guess_marks();
-    r.infer_tests();
-
-    let entities = input
-        .entities
-        .iter()
-        .cloned()
-        .map(|mut entity| {
-            if let Some((symbol, _)) = definitions.get(&entity.key) {
-                entity.symbol = Some(SymbolId::new(*symbol));
-            }
-            entity
-        })
-        .collect();
-    SemanticOutput {
-        batch: ExtractionBatch {
-            entities,
-            relationships: r.relationships.into_values().collect(),
-            evidence: r.evidence.into_values().collect(),
-        },
-        stats: r.stats,
     }
 }

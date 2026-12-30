@@ -42,6 +42,21 @@ impl Occurrence {
     }
 }
 
+/// A symbol without the test, example or binary it was compiled into: package and
+/// remaining path. `None` for a library symbol.
+///
+/// A file shared by several of them, such as `tests/common/mod.rs`, has one symbol in
+/// each, but rust-analyzer records its definitions for only one.
+pub fn outside_target(symbol: &str) -> Option<(&str, &str)> {
+    // `<scheme> <manager> <package> <version> <kind>/<name>/<path>`
+    let start = symbol.match_indices(' ').nth(3)?.0 + 1;
+    let (package, path) = symbol.split_at(start);
+    let mut parts = path.splitn(3, '/');
+    let kind = parts.next()?;
+    parts.next()?;
+    matches!(kind, "test" | "bench" | "example" | "bin").then(|| Some((package, parts.next()?)))?
+}
+
 /// What a symbol names, read from its last descriptor.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SymbolClass {

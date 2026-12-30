@@ -4,6 +4,7 @@
 //! `cargo run --release -p cie-graph-integration --example index_project -- <folder>
 //! [entity whose impact to show]...`
 //!
+//! `CIE_DUMP=1` lists every relationship.
 //! `CIE_SAMPLE=30` also prints that many verified and guessed calls to check by hand.
 
 #[path = "../tests/common/mod.rs"]
@@ -41,9 +42,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     step("ingest");
     let project = Project::at(s.clone(), revision.clone(), files);
     step("parse");
-    let index = provider.index(&project.project_files())?;
+    let indexes = provider.index(&project.project_files())?;
     step("index");
-    let out = project.with_input(|input| resolve(input, &index, &provider.id()));
+    let out = project.with_input(|input| resolve(input, &indexes, &provider.id()));
     step("resolve");
     let batch = project.combined(&out.batch);
     let store = PostgresGraphStore::with_producers(db.pool.clone(), registrations(provider.id()));
@@ -70,6 +71,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     for ((grade, kind), count) in counts {
         println!("  {grade:<10} {kind:<12} {count}");
+    }
+    if std::env::var_os("CIE_DUMP").is_some() {
+        for (kind, source, target, grade) in &edges {
+            println!("edge {grade} {kind} {source} -> {target}");
+        }
     }
     println!("problems={}", project.problems.len());
     for problem in &project.problems {
