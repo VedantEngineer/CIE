@@ -1,6 +1,6 @@
 # Phase 4 report: documents and search
 
-- Status: **In progress.** The parts that need a download are waiting for a decision.
+- Status: **In progress.** The embedding model passed its test; adding it waits for one decision.
 - Date: 2026-12-30
 - Decision record: [ADR 0020](../decisions/0020-documents-and-search.md), proposed
 
@@ -10,8 +10,8 @@
   code by `DOCUMENTS` with a grade that says how sure the link is.
 - Files are cut into chunks along entities and headings. An unchanged chunk is never
   embedded again.
-- Search over words, vectors and exact names, merged by reciprocal rank fusion, with
-  optional graph expansion. Every item says why it is included, and an answer says when a
+- Search over words, vectors and exact names, merged by reciprocal rank fusion. It also
+  works with no embedding model. Graph expansion is off unless a caller asks for it. Every item says why it is included, and an answer says when a
   limit cut it or when part of the project was not indexed.
 - The query types `ContextForTask`, `SymbolLookup`, `PathLookup`, `Neighborhood`,
   `ImpactOf` and `DependentsOf`.
@@ -22,8 +22,8 @@
 
 | Part | Reason |
 |---|---|
-| Embedding model | Must be downloaded, then chosen by benchmark (ADR 0003) |
-| Qdrant adapter | Needs a client library and the Qdrant image |
+| Embedding model | Measured below; its code is on the branch `phase-4-embeddings` |
+| Qdrant adapter | Deferred by the project owner |
 | Cost of the two ways to limit search to a revision | Only meaningful with Qdrant |
 
 Both ways exist and give the same answers, tested on the store in memory.
@@ -56,35 +56,100 @@ model.
 | All without words | 0.180 | 0.247 | 0.126 | 0.215 | |
 
 **The first sentence of a function's documentation as the question**, with documentation
-left out of the index. Only one entity counts as relevant.
+left out of the index. Only one entity counts as relevant. R@10 / MRR:
 
-| Project | Questions | Words R@10 / MRR | Words, graph R@10 / MRR | Better/worse |
+| Project | Questions | Words | Words, names | Words, graph |
 |---|---|---|---|---|
-| walkdir | 51 | 0.294 / 0.083 | 0.353 / 0.148 | 7/4 |
-| CIE itself | 167 | 0.425 / 0.152 | 0.395 / 0.185 | 15/20 |
-| smallvec | 64 | 0.391 / 0.119 | 0.438 / 0.181 | 8/5 |
+| walkdir | 51 | 0.255 / 0.110 | 0.255 / 0.110 | 0.235 / 0.105 |
+| CIE itself | 167 | 0.449 / 0.201 | 0.449 / 0.200 | 0.407 / 0.186 |
+| smallvec | 64 | 0.344 / 0.134 | 0.344 / 0.128 | 0.438 / 0.179 |
+
+**Correction.** An earlier version of this table was measured wrongly. The comments were not
+removed but had become part of the chunk of the surrounding module, so the exact question
+stood in the index under a wrong answer. The benchmark now blanks them out and reports any
+question it still finds in the index; there are none. The questions are unchanged, and the
+labelled tasks were not affected.
 
 ### Does graph expansion earn its place?
 
-**Not as designed.** On the labelled tasks it makes results clearly worse. On documentation
-questions the first right answer moves up in all three projects, but R@10 rises in two and
-falls in the largest.
+**No.** On the labelled tasks it makes results clearly worse. On documentation questions it
+helps in smallvec and hurts in walkdir and CIE. It is therefore off by default.
 
 The cause on the labelled tasks is visible in the answers. Entities that nearly everything is
 connected to, such as `WalkDir::new`, which most tests call, collect score from many
 candidates. The graph list has the same weight as word search, so they push out good matches.
+With the embedding model it still lowers R@10, from 0.571 to 0.507 on the labelled tasks.
 
 The constants were not changed after seeing this, since the same labels could not then show
-whether the change helps. The proposal is to leave expansion out of `ContextForTask` unless a
-caller asks for it, and to measure again with a real embedding model.
+whether the change helps.
 `ImpactOf`, `DependentsOf` and `Neighborhood` use the graph directly and are not affected.
+
+### Does the embedding model earn its place?
+
+**Yes, by the rule fixed before measuring** (ADR 0020). The model is
+`bge-small-en-v1.5` at revision `5c38ec7c405ec4b44b94cc5a9bb96e735b38267a`, run on the
+processor of a laptop. It was read from a local folder; no text or vector left the computer.
+
+| Condition | Needed | Measured |
+|---|---|---|
+| R@10 on the labelled tasks, against words and names | +0.05 | +0.211 |
+| R@10 on all 282 documentation questions | no loss | 0.390 to 0.713 |
+
+**Labelled tasks, 27 questions.** "Better/worse" counts questions whose R@10 differs from
+words and names.
+
+| Sources | R@5 | R@10 | P@5 | MRR | Better/worse | Median time |
+|---|---|---|---|---|---|---|
+| Words | 0.231 | 0.351 | 0.156 | 0.364 | 0/1 | 8 ms |
+| Words, names | 0.240 | 0.360 | 0.163 | 0.388 | | 8 ms |
+| Model alone | 0.469 | 0.637 | 0.326 | 0.716 | 16/3 | 32 ms |
+| Words, names, model | 0.410 | 0.571 | 0.259 | 0.604 | 14/2 | 34 ms |
+
+**Documentation questions:**
+
+| Project | Sources | R@5 | R@10 | P@5 | MRR | Better/worse |
+|---|---|---|---|---|---|---|
+| walkdir | Words, names | 0.157 | 0.255 | 0.031 | 0.110 | |
+| | Model alone | 0.804 | 0.843 | 0.161 | 0.601 | 31/1 |
+| | Words, names, model | 0.549 | 0.667 | 0.110 | 0.371 | 21/0 |
+| CIE itself | Words, names | 0.323 | 0.449 | 0.065 | 0.200 | |
+| | Model alone | 0.719 | 0.820 | 0.144 | 0.542 | 71/9 |
+| | Words, names, model | 0.629 | 0.766 | 0.126 | 0.405 | 56/3 |
+| smallvec | Words, names | 0.188 | 0.344 | 0.037 | 0.128 | |
+| | Model alone | 0.562 | 0.672 | 0.113 | 0.394 | 24/3 |
+| | Words, names, model | 0.547 | 0.609 | 0.109 | 0.274 | 18/1 |
+
+**The model alone is better than the mixture in all four sets.** Word search has the same
+weight as the model but is much weaker, so it pulls the mixture down. Whether to weight them
+differently must be decided on new questions, because these have now been seen.
+
+**Cost:**
+
+| | Without a model | With the model |
+|---|---|---|
+| Memory of the process, highest | 38 MB | 460 to 504 MB |
+| Memory after loading | | 148 MB |
+| Indexing 220 chunks (walkdir) | 0.2 s | 26 s |
+| Indexing 1,246 chunks (CIE) | not measured | 150 s, with another run beside it |
+| Download | | 133 MB |
+
+- Indexing is the real price: 0.1 to 0.3 s for each chunk. A chunk is embedded only once,
+  so later versions cost little. A first index of a large repository would take hours.
+- More threads, larger batches and newer processor instructions did not help much. A graphics
+  card was not tried.
+- Time per question includes the database and compares every vector. Times of different
+  tables should not be compared, since the laptop slows down when it is warm.
+- The model reads at most 512 tokens. The end of a long chunk may be cut off.
 
 ### Limits of these numbers
 
 - 27 labelled questions about one small project are few. They were written before the search
   code, but by its author.
-- Word search does not know that "symbolic link" and `symlink` mean the same.
-- Overall quality is low. These are baselines, not a claim that search is good.
+- The three documentation sets are easier than real questions: a sentence that describes one
+  function, by the author of that function.
+- Even with the model, about four in ten relevant entities of the labelled tasks are missing
+  from the first 10 results.
+- All projects are small, and all are written in Rust.
 
 ## Other labelled queries
 

@@ -161,6 +161,17 @@ impl Bench {
                 content: Arc::new(blobs.clone()),
             };
             let chunks = project.chunks(docs);
+            if !docs {
+                // No question may stand in the index, wherever it would be found.
+                for question in project.documentation_questions() {
+                    let text = &question.text;
+                    let found = chunks.iter().filter(|c| c.indexed_text.contains(text));
+                    let found: Vec<_> = found.map(|c| c.entity.as_str()).collect();
+                    if !found.is_empty() {
+                        println!("in the index: {text} {found:?}");
+                    }
+                }
+            }
             let started = Instant::now();
             index_chunks(
                 &retriever.chunks,
@@ -275,18 +286,15 @@ impl Bench {
         }
         Ok(out)
     }
+}
 
+impl Project {
     /// The first sentence about each function, with that function as the answer.
     fn documentation_questions(&self) -> Vec<Question> {
         let mut out = Vec::new();
-        for (_, _, text, syntax) in &self.project.sources {
+        for (_, _, text, syntax) in &self.sources {
             for doc in &syntax.docs {
-                let entity = self
-                    .project
-                    .batch
-                    .entities
-                    .iter()
-                    .find(|e| e.key == doc.entity);
+                let entity = self.batch.entities.iter().find(|e| e.key == doc.entity);
                 let Some(entity) = entity.filter(|e| e.kind == EntityKind::Function) else {
                     continue;
                 };
@@ -364,7 +372,7 @@ pub async fn search_quality(embedder: Arc<dyn EmbeddingProvider>) -> AnyResult<(
         let bench = Bench::new(&db, &provider, &folder, &blobs, &[false], &embedder).await?;
         let bench = &bench[0];
         bench
-            .measure("documentation", &bench.documentation_questions())
+            .measure("documentation", &bench.project.documentation_questions())
             .await?;
         if let Some((now, highest)) = memory() {
             println!("memory: {now} MB now, {highest} MB at most");
@@ -451,7 +459,7 @@ pub async fn search_quality(embedder: Arc<dyn EmbeddingProvider>) -> AnyResult<(
         }
     }
     let labelled = full.measure("labelled tasks", &questions).await?;
-    let documentation = plain.documentation_questions();
+    let documentation = plain.project.documentation_questions();
     plain.measure("documentation", &documentation).await?;
 
     if std::env::var_os("CIE_DUMP").is_some() {

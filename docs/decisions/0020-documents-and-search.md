@@ -50,8 +50,8 @@ relates to a revision, and how the graph takes part in the ranking.
 
 ### Search
 
-- Candidates come from dense vectors, sparse vectors and exact names. The graph gives a
-  fourth ranked list: entities near the best candidates, scored by candidate score times
+- Candidates come from dense vectors, sparse vectors and exact names. On request the graph
+  gives a fourth ranked list: entities near the best candidates, scored by candidate score times
   0.5 for each hop. All lists are merged by reciprocal rank fusion with `k = 60`.
 - The graph as a list of its own can lift an entity that no text signal found. Adding a
   fraction of the neighbour's score could not, since fused scores are almost flat.
@@ -87,7 +87,16 @@ Set by the project owner before any model was measured:
 beat words and names in R@10 by at least 0.05 on the labelled questions, and must not lose
 R@10 on the documentation questions of the three projects taken together.
 
+### Result (2026-12-30)
+
+Both conditions are met: R@10 rises from 0.360 to 0.571 on the labelled questions, and from
+0.390 to 0.713 on the documentation questions. The
+[Phase 4 report](../phases/phase-4-report.md) has all numbers and the cost.
+
+The benchmark of the documentation questions was corrected during this measurement, before
+the decision: the questions had not been fully removed from the index. The first condition
+does not depend on it, and both were met before and after the correction.
+
 ## Not decided here
 
-The vector database, and the embedding model until it is measured. Until then dense retrieval runs only with a test stub that has no
-understanding of meaning, and its results are not evidence for or against dense retrieval.
+The vector database, and the weights of the candidate lists.

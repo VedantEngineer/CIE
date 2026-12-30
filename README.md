@@ -82,8 +82,8 @@ its ID. A separate content hash shows that the body changed. See
 
 - **A ready-to-run program.** The steps exist as Rust libraries; only the tests connect
   them so far.
-- **Search by meaning.** No embedding model is chosen and there is no vector database
-  yet, so search does not know that two different words mean the same.
+- **Search by meaning.** A small local embedding model has been measured and clearly helps,
+  but is not part of CIE yet. There is no vector database.
 - **API and SDK.** These crates are placeholders.
 - **Languages other than Rust.**
 
@@ -98,8 +98,8 @@ its ID. A separate content hash shows that the body changed. See
   lines in under a minute; larger projects are untested. See the
   [Phase 3 report](docs/phases/phase-3-report.md).
 - Search quality is low so far: for 27 labelled questions about walkdir, the first 10
-  results hold about a third of what is relevant. Adding related entities from the graph
-  made this worse. See the [Phase 4 report](docs/phases/phase-4-report.md).
+  results hold about a third of what is relevant. With the embedding model it is more than
+  half. Adding related entities from the graph made results worse, so it is off by default. See the [Phase 4 report](docs/phases/phase-4-report.md).
 - Calls are verified for Linux, Windows and macOS on x86-64, whichever of them CIE runs
   on. Code for other platforms gets guesses. CIE itself is tested on Linux and Windows,
   not on macOS.

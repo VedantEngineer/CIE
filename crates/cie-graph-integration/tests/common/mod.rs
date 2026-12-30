@@ -179,13 +179,22 @@ impl Project {
                 continue;
             };
             let source = self.sources.iter().find(|(source, ..)| *source == id);
-            let comments = source.filter(|_| docs).map(|(.., syntax)| &syntax.docs[..]);
+            let all = source.map_or(&[][..], |(.., syntax)| &syntax.docs[..]);
+            // Else the comment would be found in the chunk of whatever surrounds it.
+            let mut without = text.as_bytes().to_vec();
+            for doc in all.iter().filter(|_| !docs) {
+                let comment = &mut without[doc.start_byte as usize..doc.end_byte as usize];
+                for byte in comment.iter_mut().filter(|byte| **byte != b'\n') {
+                    *byte = b' ';
+                }
+            }
+            let without = String::from_utf8(without).expect("whole comments");
             out.extend(chunk_file(&SourceFile {
                 artifact_id: &id,
                 content_hash: &hash,
-                text,
+                text: &without,
                 entities,
-                docs: comments.unwrap_or_default(),
+                docs: if docs { all } else { &[] },
             }));
         }
         out
