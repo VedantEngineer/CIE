@@ -214,7 +214,7 @@ code-intelligence-engine/
 - `cie-core` performs no I/O and keeps a minimal dependency set.
 - Concrete technologies stay in designated places. Tree-sitter is confined to `cie-parsing` and language adapters. Qdrant clients and embedding SDKs live under `adapters/`. None of their types appear in `cie-core` or in any public API.
 - `cie-retrieval` and `cie-sync` reach storage only through the `GraphStore`, `VectorStore` and `EmbeddingProvider` traits.
-- `cie-api` and `cie-worker` are the only composition roots. They choose adapters and wire them at startup.
+- `cie-api` and `cie-worker` are the only composition roots. They choose adapters and wire them at startup; no other crate may depend on an adapter.
 - `cie-sdk` re-exports public model and query types only. Storage types never leak through it.
 
 ## Data architecture

@@ -23,8 +23,9 @@ enum Layer {
     Persistence = 4,
     SyncQuery = 5,
     Entry = 6,
-    Adapter = 7, // adapters implement crate-owned traits; nothing may depend on them
-    Tooling = 8, // tools like depcheck; not allowed as dep target by crates
+    Adapter = 7, // adapters implement crate-owned traits; only composition roots use them
+    CompositionRoot = 8, // programs that choose the adapters and wire them at startup
+    Tooling = 9, // tools like depcheck; not allowed as dep target by crates
 }
 
 impl Layer {
@@ -38,6 +39,7 @@ impl Layer {
             Layer::SyncQuery => "Sync+Query",
             Layer::Entry => "Entry",
             Layer::Adapter => "Adapter",
+            Layer::CompositionRoot => "Composition root",
             Layer::Tooling => "Tooling",
         }
     }
@@ -51,7 +53,8 @@ fn layer_for(crate_name: &str) -> Option<Layer> {
         "cie-entities" | "cie-relationships" => Layer::Derivation,
         "cie-graph" | "cie-indexing" => Layer::Persistence,
         "cie-retrieval" | "cie-sync" => Layer::SyncQuery,
-        "cie-sdk" | "cie-api" | "cie-worker" => Layer::Entry,
+        "cie-sdk" => Layer::Entry,
+        "cie-api" | "cie-worker" => Layer::CompositionRoot,
         "cie-local-blob-store" | "cie-local-embeddings" | "cie-graph-integration" => Layer::Adapter,
         "depcheck" => Layer::Tooling,
         _ => return None,
@@ -98,12 +101,10 @@ fn allowed_downward_deps(from: Layer) -> BTreeSet<Layer> {
             allowed.insert(Derivation);
             allowed.insert(Persistence);
             allowed.insert(SyncQuery);
-            // No same-layer dependencies. Shared types/trait live below Entry (in cie-core),
-            // so cie-api/cie-worker depend downward on cie-sdk/cie-core as needed without exception.
         }
         Adapter => {
-            // Adapters are composition-only leaves: they may use any crate-owned
-            // trait, but no other layer is allowed to depend on them.
+            // Adapters may use any crate-owned trait, but only a composition root is
+            // allowed to depend on them.
             allowed.insert(Foundation);
             allowed.insert(Provenance);
             allowed.insert(Producers);
@@ -111,6 +112,16 @@ fn allowed_downward_deps(from: Layer) -> BTreeSet<Layer> {
             allowed.insert(Persistence);
             allowed.insert(SyncQuery);
             allowed.insert(Entry);
+        }
+        CompositionRoot => {
+            allowed.insert(Foundation);
+            allowed.insert(Provenance);
+            allowed.insert(Producers);
+            allowed.insert(Derivation);
+            allowed.insert(Persistence);
+            allowed.insert(SyncQuery);
+            allowed.insert(Entry);
+            allowed.insert(Adapter);
         }
         Tooling => {
             // tooling must not be depended on; it may depend on nothing in-workspace.
@@ -276,17 +287,16 @@ mod tests {
         assert_eq!(layer("cie-retrieval"), Layer::SyncQuery);
         assert_eq!(layer("cie-sync"), Layer::SyncQuery);
         assert_eq!(layer("cie-sdk"), Layer::Entry);
-        assert_eq!(layer("cie-api"), Layer::Entry);
-        assert_eq!(layer("cie-worker"), Layer::Entry);
+        assert_eq!(layer("cie-api"), Layer::CompositionRoot);
+        assert_eq!(layer("cie-worker"), Layer::CompositionRoot);
         assert_eq!(layer("cie-local-blob-store"), Layer::Adapter);
     }
 
     #[test]
-    fn adapters_are_leaves() {
+    fn only_composition_roots_use_adapters() {
         assert_eq!(layer("cie-local-blob-store"), Layer::Adapter);
-        // Every non-adapter layer must forbid depending on adapters; the
-        // allowed set below is therefore empty for Tooling and excludes
-        // Adapter for all other layers.
+        assert_eq!(layer("cie-local-embeddings"), Layer::Adapter);
+        assert!(allowed_downward_deps(Layer::CompositionRoot).contains(&Layer::Adapter));
         for from in [
             Layer::Foundation,
             Layer::Provenance,
@@ -295,9 +305,11 @@ mod tests {
             Layer::Persistence,
             Layer::SyncQuery,
             Layer::Entry,
+            Layer::Adapter,
             Layer::Tooling,
         ] {
             assert!(!allowed_downward_deps(from).contains(&Layer::Adapter));
+            assert!(!allowed_downward_deps(from).contains(&Layer::CompositionRoot));
         }
         // Adapters may depend downward on the crate that owns the trait.
         assert!(allowed_downward_deps(Layer::Adapter).contains(&Layer::Producers));

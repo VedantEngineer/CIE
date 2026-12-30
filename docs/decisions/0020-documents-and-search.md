@@ -56,7 +56,7 @@ There is no single ranking for every question:
 
 | Query | Method |
 |---|---|
-| `ContextForTask` | Embedding model. Words, names and graph can be added on request. |
+| `ContextForTask` | Embedding model. Words, names and graph can be added on request. Words and names take over by themselves when the model cannot answer. |
 | `SymbolLookup`, `PathLookup` | Exact and similar names in PostgreSQL. No model takes part, so similarity of meaning can never displace an exact identifier. |
 | `ImpactOf`, `DependentsOf`, `Neighborhood` | The graph only. |
 
@@ -124,8 +124,10 @@ the vector. The core then brings every vector to Euclidean length 1, so an adapt
   not fit this contract.
 - The core cannot check the name. An adapter whose name misses a setting would mix vectors
   that do not belong together, so its settings and its name should come from one place.
-- An adapter is a crate that nothing may depend on (`depcheck` enforces this). A program
-  chooses one when it is built and started, or none. This is a boundary between CIE and
+- Core and library crates must not depend on embedding adapters, and adapters not on each
+  other. Only a composition root, `cie-api` or `cie-worker`, may depend on an adapter, to
+  provide the implementation. `depcheck` enforces this.
+- The composition root chooses one model, or none. This is a boundary between CIE and
   models, not a system for loading plugins while a program runs. That would need its own
   decision.
 
@@ -167,6 +169,13 @@ the vector. The core then brings every vector to Euclidean length 1, so an adapt
    Phase 5.
 
 ### Failure behaviour
+
+If the model was to take part in `ContextForTask` but cannot, words and names answer
+**automatically, also when the caller did not ask for them**. A failing model must not turn a
+question that can be answered into a failed one. `ContextBundle.embedding` then says
+`unavailable` and why, so a caller who does not want such an answer can refuse it. The graph
+is not added by this. A caller who did not ask for the model gets exactly the sources asked
+for.
 
 | Situation | Result |
 |---|---|
