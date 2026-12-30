@@ -360,9 +360,13 @@ version = "0.1.0"
 dependencies = [
  "async-trait",
  "cie-core",
+ "cie-evidence",
  "cie-graph",
  "cie-ingestion",
  "cie-parsing",
+ "cie-relationships",
+ "serde",
+ "serde_json",
  "sqlx",
  "tempfile",
  "tokio",

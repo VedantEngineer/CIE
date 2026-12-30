@@ -9,6 +9,7 @@ use cie_core::{
     RevisionId, RevisionRange, RuntimeMode, SourceSpan, SymbolId, TenantScope,
 };
 use cie_entities::normalize_batch;
+use cie_evidence::ProducerRegistration;
 use cie_relationships::{ValidationOptions, validate_batch};
 use serde_json::Value as JsonValue;
 use sqlx::{PgConnection, PgPool, Row};
@@ -85,11 +86,19 @@ pub trait GraphStore: Send + Sync {
 
 pub struct PostgresGraphStore {
     pool: PgPool,
+    producers: Vec<ProducerRegistration>,
 }
 
 impl PostgresGraphStore {
+    /// A store with no registered producers: `Verified` evidence is rejected.
     pub fn new(pool: PgPool) -> Self {
-        Self { pool }
+        Self::with_producers(pool, Vec::new())
+    }
+
+    /// Registrations are trust configuration supplied by the composition root,
+    /// never taken from a batch. Only a registered verifier may emit `Verified`.
+    pub fn with_producers(pool: PgPool, producers: Vec<ProducerRegistration>) -> Self {
+        Self { pool, producers }
     }
 
     pub fn pool(&self) -> &PgPool {
@@ -232,7 +241,7 @@ impl GraphStore for PostgresGraphStore {
 
         let (normalized, _) = normalize_batch(scope, batch)?;
         let known = load_known_entities(&mut tx, scope).await?;
-        let opts = ValidationOptions::new(revision, &known, &[]);
+        let opts = ValidationOptions::new(revision, &known, &self.producers);
         let (validated, _) = validate_batch(&normalized, &opts)?;
 
         let mut stats = GraphCommitStats::default();
@@ -270,8 +279,8 @@ impl GraphStore for PostgresGraphStore {
         for entity in &validated.entities {
             stats.new_entities += sqlx::query(
                 "INSERT INTO entity \
-                 (tenant_id, project_id, entity_key, kind, name, qualified_name, symbol, signature) \
-                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8) \
+                 (tenant_id, project_id, entity_key, kind, name, qualified_name) \
+                 VALUES ($1, $2, $3, $4, $5, $6) \
                  ON CONFLICT (tenant_id, project_id, entity_key) DO NOTHING",
             )
             .bind(tenant)
@@ -280,19 +289,19 @@ impl GraphStore for PostgresGraphStore {
             .bind(entity.kind.as_str())
             .bind(entity.name.as_str())
             .bind(entity.qualified_name.as_str())
-            .bind(entity.symbol.as_ref().map(|s| s.0.as_str()))
-            .bind(entity.signature.as_deref())
             .execute(&mut *tx)
             .await?
             .rows_affected();
 
             let span = entity.location.as_ref();
-            stats.new_entity_versions += sqlx::query(
+            let symbol = entity.symbol.as_ref().map(|s| s.0.as_str());
+            let signature = entity.signature.as_deref();
+            let inserted = sqlx::query(
                 "INSERT INTO entity_version \
                  (tenant_id, project_id, entity_key, revision_id, artifact_id, \
                   start_byte, end_byte, start_line, start_col, end_line, end_col, \
-                  valid_from, valid_to) \
-                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13) \
+                  valid_from, valid_to, symbol, signature) \
+                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15) \
                  ON CONFLICT (tenant_id, project_id, entity_key, revision_id) DO NOTHING",
             )
             .bind(tenant)
@@ -308,17 +317,40 @@ impl GraphStore for PostgresGraphStore {
             .bind(span.map(|s| s.end_col as i64))
             .bind(entity.valid.start as i64)
             .bind(entity.valid.end.map(|v| v as i64))
+            .bind(symbol)
+            .bind(signature)
             .execute(&mut *tx)
             .await?
             .rows_affected();
+            stats.new_entity_versions += inserted;
+            if inserted == 0 {
+                // A later stage of the same revision may add what an earlier one
+                // could not know (e.g. the SCIP symbol). Known values are kept.
+                sqlx::query(
+                    "UPDATE entity_version \
+                     SET symbol = COALESCE(symbol, $5), signature = COALESCE(signature, $6) \
+                     WHERE tenant_id = $1 AND project_id = $2 AND entity_key = $3 \
+                       AND revision_id = $4 \
+                       AND ((symbol IS NULL AND $5::text IS NOT NULL) \
+                         OR (signature IS NULL AND $6::text IS NOT NULL))",
+                )
+                .bind(tenant)
+                .bind(project)
+                .bind(entity.key.as_str())
+                .bind(rev)
+                .bind(symbol)
+                .bind(signature)
+                .execute(&mut *tx)
+                .await?;
+            }
         }
 
         for rel in &validated.relationships {
             stats.new_relationships += sqlx::query(
                 "INSERT INTO relationship \
                  (tenant_id, project_id, relationship_id, kind, source_entity_key, \
-                  target_entity_key, attrs, valid_from, valid_to) \
-                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) \
+                  target_entity_key, valid_from, valid_to) \
+                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8) \
                  ON CONFLICT (tenant_id, project_id, relationship_id) DO NOTHING",
             )
             .bind(tenant)
@@ -327,10 +359,6 @@ impl GraphStore for PostgresGraphStore {
             .bind(rel.kind.as_str())
             .bind(rel.source.as_str())
             .bind(rel.target.as_str())
-            .bind(
-                serde_json::to_value(&rel.attrs)
-                    .map_err(|err| GraphError::Storage(err.to_string()))?,
-            )
             .bind(rel.valid.start as i64)
             .bind(rel.valid.end.map(|v| v as i64))
             .execute(&mut *tx)
@@ -339,8 +367,8 @@ impl GraphStore for PostgresGraphStore {
 
             stats.new_relationship_versions += sqlx::query(
                 "INSERT INTO relationship_version \
-                 (tenant_id, project_id, relationship_id, revision_id, valid_from, valid_to) \
-                 VALUES ($1, $2, $3, $4, $5, $6) \
+                 (tenant_id, project_id, relationship_id, revision_id, valid_from, valid_to, attrs) \
+                 VALUES ($1, $2, $3, $4, $5, $6, $7) \
                  ON CONFLICT (tenant_id, project_id, relationship_id, revision_id) DO NOTHING",
             )
             .bind(tenant)
@@ -349,6 +377,10 @@ impl GraphStore for PostgresGraphStore {
             .bind(rev)
             .bind(rel.valid.start as i64)
             .bind(rel.valid.end.map(|v| v as i64))
+            .bind(
+                serde_json::to_value(&rel.attrs)
+                    .map_err(|err| GraphError::Storage(err.to_string()))?,
+            )
             .execute(&mut *tx)
             .await?
             .rows_affected();
@@ -392,7 +424,7 @@ impl GraphStore for PostgresGraphStore {
         revision: &RevisionId,
     ) -> Result<Vec<Entity>> {
         let rows = sqlx::query(
-            "SELECT e.entity_key, e.kind, e.name, e.qualified_name, e.symbol, e.signature, \
+            "SELECT e.entity_key, e.kind, e.name, e.qualified_name, v.symbol, v.signature, \
                     v.artifact_id, v.start_byte, v.end_byte, v.start_line, v.start_col, \
                     v.end_line, v.end_col, v.valid_from, v.valid_to \
              FROM entity e \
@@ -462,7 +494,7 @@ impl GraphStore for PostgresGraphStore {
     ) -> Result<Vec<Relationship>> {
         let rows = sqlx::query(
             "SELECT r.relationship_id, r.kind, r.source_entity_key, r.target_entity_key, \
-                    r.attrs, v.valid_from, v.valid_to \
+                    v.attrs, v.valid_from, v.valid_to \
              FROM relationship r \
              JOIN relationship_version v \
                ON r.tenant_id = v.tenant_id AND r.project_id = v.project_id \
@@ -482,6 +514,9 @@ impl GraphStore for PostgresGraphStore {
              JOIN relationship_version v \
                ON re.tenant_id = v.tenant_id AND re.project_id = v.project_id \
                   AND re.relationship_id = v.relationship_id \
+             JOIN evidence e \
+               ON re.tenant_id = e.tenant_id AND re.project_id = e.project_id \
+                  AND re.evidence_id = e.evidence_id AND e.revision_id = v.revision_id \
              WHERE re.tenant_id = $1 AND re.project_id = $2 AND v.revision_id = $3 \
              ORDER BY re.relationship_id, re.evidence_id",
         )
