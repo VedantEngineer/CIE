@@ -70,8 +70,9 @@ its ID. A separate content hash shows that the body changed. See
   when part of the project was not indexed, and returns guesses only on request.
 - Reads Markdown, text files and documentation comments, and links them to the code they
   name.
-- Searches code and documents by words and names, says why each result is included, and
-  answers only from the requested version.
+- Searches code and documents by meaning with a small local model, or by words and names
+  without one. It says why each result is included and answers only from the requested
+  version. No code leaves the computer.
 - Refuses to answer from an index made by an older, incompatible version of CIE.
 - Stores entities, relationships and evidence per version. Saving the same data twice
   adds nothing.
@@ -82,8 +83,8 @@ its ID. A separate content hash shows that the body changed. See
 
 - **A ready-to-run program.** The steps exist as Rust libraries; only the tests connect
   them so far.
-- **Search by meaning.** A small local embedding model has been measured and clearly helps,
-  but is not part of CIE yet. There is no vector database.
+- **Stored vectors.** Vectors are kept in memory only, so they are computed again each time
+  a program starts. There is no vector database yet.
 - **API and SDK.** These crates are placeholders.
 - **Languages other than Rust.**
 
@@ -97,9 +98,9 @@ its ID. A separate content hash shows that the body changed. See
   Guessed calls were right in about 4 of 10 cases, so queries leave them out by default. CIE has also indexed its own 19,000
   lines in under a minute; larger projects are untested. See the
   [Phase 3 report](docs/phases/phase-3-report.md).
-- Search quality is low so far: for 27 labelled questions about walkdir, the first 10
-  results hold about a third of what is relevant. With the embedding model it is more than
-  half. Adding related entities from the graph made results worse, so it is off by default. See the [Phase 4 report](docs/phases/phase-4-report.md).
+- Search still misses a lot: for 27 labelled questions about walkdir, the first 10 results
+  hold 64% of what is relevant with the embedding model, and about a third without it.
+  The first index with the model is slow, 0.1 to 0.2 seconds for each piece of code. Adding related entities from the graph made results worse, so it is off by default. See the [Phase 4 report](docs/phases/phase-4-report.md).
 - Calls are verified for Linux, Windows and macOS on x86-64, whichever of them CIE runs
   on. Code for other platforms gets guesses. CIE itself is tested on Linux and Windows,
   not on macOS.
@@ -127,6 +128,15 @@ cargo run --release -p cie-graph-integration --example index_project -- path/to/
 
 It uses a temporary database and prints a summary; nothing is kept.
 
+To measure search with the embedding model, download `config.json`, `tokenizer.json` and
+`model.safetensors` of
+[bge-small-en-v1.5](https://huggingface.co/BAAI/bge-small-en-v1.5/tree/5c38ec7c405ec4b44b94cc5a9bb96e735b38267a)
+into a folder, set `CIE_EMBEDDING_MODEL` to it, and run:
+
+```sh
+cargo test --release -p cie-local-embeddings -- --nocapture
+```
+
 Every change must also pass:
 
 ```sh
@@ -148,6 +158,7 @@ cargo audit
 | `crates/cie-graph`, `migrations` | PostgreSQL storage |
 | `crates/cie-documents` | Documents and their links to code |
 | `crates/cie-indexing`, `cie-retrieval` | Chunks, vectors and search |
+| `adapters` | Replaceable parts, such as the local embedding model |
 | `crates/cie-sync`, `cie-sdk`, `apps` | Placeholders for later phases |
 | `tools/depcheck` | Fails the build if a crate depends on a higher layer |
 | `tests/benchmark` | Labelled projects used to measure accuracy |

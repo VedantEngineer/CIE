@@ -1,0 +1,135 @@
+{
+  "chunking": {
+    "max_chunk_bytes": 2000,
+    "version": "1"
+  },
+  "code": {
+    "changed_files": 0,
+    "commit": "c296170d4a36f74394506fb4727322db26c9e649",
+    "optimised": true
+  },
+  "dataset": {
+    "content_hash": "2f50208ef097d2a90cf156e4049fa09cde983a8409a425becccefd712ed914da",
+    "project": "self"
+  },
+  "hardware": {
+    "processor": "AMD Ryzen 7 7435HS",
+    "system": "windows x86_64",
+    "threads": 16
+  },
+  "indexer": "cie-rust-analyzer-scip@0.1.0+1.101.0",
+  "memory_mb": {
+    "at_end": 158,
+    "highest": 461
+  },
+  "model": {
+    "about": {
+      "batch": 4,
+      "config_blake3": "a2dadabd189ddc5bffa8db91d3ee1b0872c35b09db2488efab23ae5c1d93cd60",
+      "query_prefix": "Represent this sentence for searching relevant passages: ",
+      "tokenizer_blake3": "6e933bf59db40b8b2a0de480fe5006662770757e1e1671eb7e48ff6a5f00b0b4",
+      "weights_blake3": "6588b38fa23ad13648a2678bc8cd8733bf4be79ba12ac6dfa1368d33d80e8fc7"
+    },
+    "dimension": 384,
+    "space": "bge-small-en-v1.5-042936dd21bf:384"
+  },
+  "results": [
+    {
+      "chunks": 1246,
+      "count": 167,
+      "indexing_seconds": 185.558329,
+      "questions": "documentation",
+      "questions_and_answers_hash": "2e997c9c7203c444e4094f8d8d06f87a36a8b89017748cf9f7ff9bdf46dc03d8",
+      "scores": [
+        {
+          "better": 0,
+          "median_ms": 11.761199999999999,
+          "mrr": 0.20091573576515454,
+          "p95_ms": 14.9082,
+          "precision_5": 0.06706586826347301,
+          "recall_10": 0.4491017964071856,
+          "recall_5": 0.33532934131736525,
+          "sources": "words",
+          "worse": 0
+        },
+        {
+          "better": 0,
+          "median_ms": 11.527000000000001,
+          "mrr": 0.20021713297074334,
+          "p95_ms": 20.8247,
+          "precision_5": 0.06467065868263469,
+          "recall_10": 0.4491017964071856,
+          "recall_5": 0.32335329341317365,
+          "sources": "words, names",
+          "worse": 0
+        },
+        {
+          "better": 71,
+          "median_ms": 51.3189,
+          "mrr": 0.541577625634512,
+          "p95_ms": 60.9884,
+          "precision_5": 0.1437125748502991,
+          "recall_10": 0.8203592814371258,
+          "recall_5": 0.718562874251497,
+          "sources": "vectors",
+          "worse": 9
+        },
+        {
+          "better": 56,
+          "median_ms": 58.094,
+          "mrr": 0.4053581339993813,
+          "p95_ms": 75.74849999999999,
+          "precision_5": 0.12574850299401172,
+          "recall_10": 0.7664670658682635,
+          "recall_5": 0.6287425149700598,
+          "sources": "words, names, vectors",
+          "worse": 3
+        },
+        {
+          "better": 13,
+          "median_ms": 42.712,
+          "mrr": 0.18621771510552762,
+          "p95_ms": 63.2409,
+          "precision_5": 0.057485029940119746,
+          "recall_10": 0.40718562874251496,
+          "recall_5": 0.2874251497005988,
+          "sources": "words, graph",
+          "worse": 20
+        },
+        {
+          "better": 13,
+          "median_ms": 42.683699999999995,
+          "mrr": 0.18330233374703253,
+          "p95_ms": 63.976699999999994,
+          "precision_5": 0.058682634730538905,
+          "recall_10": 0.40119760479041916,
+          "recall_5": 0.2934131736526946,
+          "sources": "words, names, graph",
+          "worse": 21
+        },
+        {
+          "better": 51,
+          "median_ms": 85.59609999999999,
+          "mrr": 0.35959430987864877,
+          "p95_ms": 111.79390000000001,
+          "precision_5": 0.1149700598802393,
+          "recall_10": 0.7305389221556886,
+          "recall_5": 0.5748502994011976,
+          "sources": "all",
+          "worse": 4
+        },
+        {
+          "better": 69,
+          "median_ms": 74.8445,
+          "mrr": 0.37935035627792546,
+          "p95_ms": 101.52,
+          "precision_5": 0.1209580838323351,
+          "recall_10": 0.7544910179640718,
+          "recall_5": 0.6047904191616766,
+          "sources": "all without words",
+          "worse": 18
+        }
+      ]
+    }
+  ]
+}

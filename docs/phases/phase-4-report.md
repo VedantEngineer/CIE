@@ -1,6 +1,6 @@
 # Phase 4 report: documents and search
 
-- Status: **In progress.** The embedding model passed its test; adding it waits for one decision.
+- Status: **In progress.** The embedding adapter is approved; ADR 0020 and the phase are in review.
 - Date: 2026-12-30
 - Decision record: [ADR 0020](../decisions/0020-documents-and-search.md), proposed
 
@@ -10,8 +10,10 @@
   code by `DOCUMENTS` with a grade that says how sure the link is.
 - Files are cut into chunks along entities and headings. An unchanged chunk is never
   embedded again.
-- Search over words, vectors and exact names, merged by reciprocal rank fusion. It also
-  works with no embedding model. Graph expansion is off unless a caller asks for it. Every item says why it is included, and an answer says when a
+- `ContextForTask` with a local embedding model. Words, names and graph can be added on
+  request and are merged by reciprocal rank fusion. Words and names take over when there is
+  no model or it fails, and the answer says so.
+- Changing the model takes two deliberate steps, and the progress can be read. Every item says why it is included, and an answer says when a
   limit cut it or when part of the project was not indexed.
 - The query types `ContextForTask`, `SymbolLookup`, `PathLookup`, `Neighborhood`,
   `ImpactOf` and `DependentsOf`.
@@ -22,7 +24,7 @@
 
 | Part | Reason |
 |---|---|
-| Embedding model | Measured below; its code is on the branch `phase-4-embeddings` |
+| Storage for vectors that outlives the program | Comes with the vector database |
 | Qdrant adapter | Deferred by the project owner |
 | Cost of the two ways to limit search to a revision | Only meaningful with Qdrant |
 
@@ -121,16 +123,20 @@ words and names.
 
 **The model alone is better than the mixture in all four sets.** Word search has the same
 weight as the model but is much weaker, so it pulls the mixture down. Whether to weight them
-differently must be decided on new questions, because these have now been seen.
+differently must be decided on new questions, because these have now been seen. The project
+owner made the model alone the default for `ContextForTask`; mixing stays an experiment.
+
+`tests/benchmark/results` holds each measurement with the model and tokenizer hashes,
+chunking, hardware, code version and dataset hash.
 
 **Cost:**
 
 | | Without a model | With the model |
 |---|---|---|
-| Memory of the process, highest | 38 MB | 460 to 504 MB |
+| Memory of the process, highest | 38 MB | 409 to 462 MB |
 | Memory after loading | | 148 MB |
 | Indexing 220 chunks (walkdir) | 0.2 s | 26 s |
-| Indexing 1,246 chunks (CIE) | not measured | 150 s, with another run beside it |
+| Indexing 1,246 chunks (CIE) | not measured | 150 to 186 s, with another run beside it |
 | Download | | 133 MB |
 
 - Indexing is the real price: 0.1 to 0.3 s for each chunk. A chunk is embedded only once,
