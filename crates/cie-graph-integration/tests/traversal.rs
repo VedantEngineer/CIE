@@ -148,9 +148,16 @@ async fn traversal_follows_the_rules_and_reports_every_limit() -> TestResult {
     };
     let hit = |t: &Traversal| t.limits_hit.iter().copied().collect::<Vec<_>>();
 
-    let full = store
+    // A guess is returned only on request.
+    let found = store
         .traverse(&s, &revision, &from("a", limits(9, 9, 99)))
         .await?;
+    assert_eq!(nodes(&s, &all, &found), ["a@0", "b@1", "c@2", "d@3", "e@4"]);
+    assert!(found.is_complete());
+
+    let mut guesses = from("a", limits(9, 9, 99));
+    guesses.min_grade = Inferred;
+    let full = store.traverse(&s, &revision, &guesses).await?;
     assert_eq!(
         nodes(&s, &all, &full),
         ["a@0", "b@1", "c@2", "d@3", "e@4", "x@1"]
@@ -163,7 +170,7 @@ async fn traversal_follows_the_rules_and_reports_every_limit() -> TestResult {
     assert!(!full.truncated());
 
     let mut verified = from("a", limits(9, 9, 99));
-    verified.min_grade = Some(Verified);
+    verified.min_grade = Verified;
     let found = store.traverse(&s, &revision, &verified).await?;
     assert!(!found.nodes.iter().any(|n| n.key == key(&s, "x")));
     assert!(found.edges.iter().all(|e| e.grade == Some(Verified)));
@@ -189,9 +196,8 @@ async fn traversal_follows_the_rules_and_reports_every_limit() -> TestResult {
         .await?;
     assert!(!found.truncated(), "{:?}", found.limits_hit);
 
-    let found = store
-        .traverse(&s, &revision, &from("a", limits(1, 1, 99)))
-        .await?;
+    guesses.limits = limits(1, 1, 99);
+    let found = store.traverse(&s, &revision, &guesses).await?;
     assert_eq!(
         nodes(&s, &all, &found),
         ["a@0", "b@1"],
@@ -221,7 +227,12 @@ async fn traversal_follows_the_rules_and_reports_every_limit() -> TestResult {
     let found = store
         .traverse(&s, &revision, &from("nowhere", limits(9, 9, 99)))
         .await?;
-    assert_eq!(found, Traversal::default());
+    assert!(found.nodes.is_empty() && !found.truncated());
+    assert_eq!(found.missing_start, [key(&s, "nowhere")]);
+    assert!(
+        !found.is_complete(),
+        "an unknown entity is not an empty answer"
+    );
 
     // A later revision without `c` must not lead through it.
     let later = revision_of(&db, &s, "fn a() { }").await?;
@@ -383,7 +394,7 @@ async fn traversal_latency_on_walkdir_and_a_larger_graph() -> TestResult {
     impact.start = vec![subject.expect("function").key.clone()];
     impact.direction = Direction::Incoming;
     impact.kinds = vec![RelationshipKind::Calls];
-    impact.min_grade = Some(Verified);
+    impact.min_grade = Verified;
     let found = store.traverse(&s, &revision, &impact).await?;
     let next = loaded
         .iter()

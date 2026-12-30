@@ -103,18 +103,20 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             start: vec![entity.key.clone()],
             direction: Direction::Incoming,
             kinds: vec![RelationshipKind::Calls],
-            min_grade: Some(EvidenceGrade::Verified),
+            min_grade: EvidenceGrade::Verified,
             limits: TraversalLimits::default(),
             ..Default::default()
         };
         let started = Instant::now();
         let impact = store.traverse(&s, &revision, &request).await?;
         println!(
-            "impact of {subject}: {} callers in {:.1?}, limits hit: {:?}",
+            "impact of {subject}: {} callers in {:.1?}",
             impact.nodes.len().saturating_sub(1),
-            started.elapsed(),
-            impact.limits_hit
+            started.elapsed()
         );
+        if !impact.is_complete() {
+            println!("  INCOMPLETE, there are more: {:?}", impact.limits_hit);
+        }
         for node in impact.nodes.iter().skip(1) {
             println!("  {} {}", node.depth, names[&node.key]);
         }

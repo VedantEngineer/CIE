@@ -58,16 +58,30 @@ impl Default for TraversalLimits {
     }
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TraversalRequest {
     pub start: Vec<EntityKey>,
     pub direction: Direction,
     /// Empty means every kind.
     pub kinds: Vec<RelationshipKind>,
     /// Applies to static relationships only, as everywhere (RFC 0001 §6).
-    pub min_grade: Option<EvidenceGrade>,
+    /// Guesses are returned only when this is set to `Inferred` (ADR 0018).
+    pub min_grade: EvidenceGrade,
     pub runtime: RuntimeMode,
     pub limits: TraversalLimits,
+}
+
+impl Default for TraversalRequest {
+    fn default() -> Self {
+        Self {
+            start: Vec::new(),
+            direction: Direction::default(),
+            kinds: Vec::new(),
+            min_grade: EvidenceGrade::QUERY_DEFAULT,
+            runtime: RuntimeMode::default(),
+            limits: TraversalLimits::default(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -95,20 +109,30 @@ pub enum TraversalLimit {
     Timeout,
 }
 
+/// Check `is_complete` before treating this as everything there is.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[must_use]
 pub struct Traversal {
-    /// Nearest first. Start entities absent from the revision are left out.
+    /// Nearest first.
     pub nodes: Vec<TraversedNode>,
     /// Followed relationships; both ends are in `nodes`.
     pub edges: Vec<TraversedEdge>,
     /// Limits that left something out.
     pub limits_hit: BTreeSet<TraversalLimit>,
+    /// Start entities that do not exist at the revision. An empty result for them
+    /// does not mean that nothing is connected.
+    pub missing_start: Vec<EntityKey>,
 }
 
 impl Traversal {
     /// Whether the graph holds more than was returned.
     pub fn truncated(&self) -> bool {
         !self.limits_hit.is_empty()
+    }
+
+    /// Whether everything asked for was found and returned.
+    pub fn is_complete(&self) -> bool {
+        !self.truncated() && self.missing_start.is_empty()
     }
 }
 
@@ -203,8 +227,7 @@ async fn expand(
         return Ok(None);
     }
     let kinds: Vec<&str> = request.kinds.iter().map(|k| k.as_str()).collect();
-    let min_grade = request.min_grade.unwrap_or(EvidenceGrade::Inferred);
-    let min_rank = GRADES.iter().position(|g| *g == min_grade).unwrap_or(0) as i32;
+    let min_rank = i32::from(request.min_grade.rank());
     let rows = sqlx::query(EXPAND)
         .bind(scope.tenant_id.as_str())
         .bind(scope.project_id.as_str())
@@ -277,6 +300,10 @@ pub(crate) async fn traverse(
     .bind(start)
     .fetch_all(&mut *tx)
     .await?;
+
+    let found: BTreeSet<&str> = present.iter().map(String::as_str).collect();
+    let is_missing = |key: &&EntityKey| !found.contains(key.as_str());
+    out.missing_start = request.start.iter().filter(is_missing).cloned().collect();
 
     let max_nodes = limits.max_nodes as usize;
     if present.len() > max_nodes {

@@ -129,6 +129,10 @@ pub enum EvidenceGrade {
 }
 
 impl EvidenceGrade {
+    /// Minimum grade of a query that states none. Guesses are too often wrong to be
+    /// returned without being asked for (ADR 0018).
+    pub const QUERY_DEFAULT: Self = Self::Structural;
+
     pub fn rank(self) -> u8 {
         self as u8
     }
