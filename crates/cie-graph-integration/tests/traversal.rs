@@ -8,11 +8,11 @@ use cie_core::ids::{
 use cie_core::{
     Attributes, Entity, EntityKey, EntityKind, Evidence, EvidenceGrade, EvidenceMethod,
     EvidenceRef, ExtractionBatch, IndexCoverage, PackageCoverage, ProducerRef, Relationship,
-    RelationshipKind, RevisionId, RevisionRange, SymbolId, TenantScope,
+    RelationshipKind, RevisionId, RevisionRange, SemanticCoverage, SymbolId, TenantScope,
 };
 use cie_graph::{
-    Direction, GRAPH_MODEL_VERSION, GraphError, GraphStore, PostgresGraphStore, SemanticCoverage,
-    Traversal, TraversalLimit, TraversalLimits, TraversalRequest,
+    Direction, GRAPH_MODEL_VERSION, GraphError, GraphStore, PostgresGraphStore, Traversal,
+    TraversalLimit, TraversalLimits, TraversalRequest,
 };
 use cie_semantic::process::ProcessLimits;
 use cie_semantic::{RustAnalyzerProvider, SemanticProvider};

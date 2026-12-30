@@ -144,6 +144,17 @@ pub async fn ingest(
     s: &TenantScope,
     root: &Path,
 ) -> Result<(RevisionId, Vec<(String, Vec<u8>)>), Box<dyn std::error::Error>> {
+    let blobs = tempfile::tempdir()?;
+    ingest_into(db, s, root, &TestBlobStore::new(blobs.path())).await
+}
+
+/// The same, keeping the file contents in `blobs`.
+pub async fn ingest_into(
+    db: &EphemeralPg,
+    s: &TenantScope,
+    root: &Path,
+    blobs: &TestBlobStore,
+) -> Result<(RevisionId, Vec<(String, Vec<u8>)>), Box<dyn std::error::Error>> {
     let source = SourceRef::LocalFilesystem {
         name: "project".into(),
         root: root.to_path_buf(),
@@ -152,9 +163,8 @@ pub async fn ingest(
     let changes = LocalFilesystemConnector::default()
         .collect(s, &source)
         .await?;
-    let blobs = tempfile::tempdir()?;
     let store = Arc::new(PostgresIngestionStore::new(db.pool.clone()));
-    let ingestor = Ingestor::new(store, Arc::new(TestBlobStore::new(blobs.path())));
+    let ingestor = Ingestor::new(store, Arc::new(blobs.clone()));
     let revision = ingestor.ingest(s, &changes).await?.revision.revision_id;
     let files = changes.files.into_iter().map(|f| (f.path, f.bytes));
     Ok((revision, files.collect()))

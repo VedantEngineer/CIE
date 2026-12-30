@@ -14,6 +14,7 @@ use cie_documents::{
     comment_sections, link,
 };
 use cie_evidence::ProducerRegistration;
+use cie_indexing::{Chunk, SourceFile, chunk_file};
 use cie_ingestion::content_hash;
 use cie_parsing::cargo_manifest::{ManifestFile, cargo_packages, extract_manifests};
 use cie_parsing::{ExtractionContext, LanguageAdapter, RustAdapter, SourceArtifact};
@@ -154,6 +155,39 @@ impl Project {
 
     pub fn coverage(&self, stats: &SemanticStats) -> IndexCoverage {
         self.with_input(|input| index_coverage(input, stats, &self.packages, &self.unreadable))
+    }
+
+    /// Chunks of every source file and document. Without `docs`, documentation comments
+    /// are left out, so that they can serve as questions.
+    pub fn chunks(&self, docs: bool) -> Vec<Chunk> {
+        let documents = self.documents.entities.iter().filter(|_| docs);
+        let mut by_file: BTreeMap<&ArtifactId, Vec<&Entity>> = BTreeMap::new();
+        for entity in self.batch.entities.iter().chain(documents) {
+            if let Some(location) = &entity.location {
+                by_file
+                    .entry(&location.artifact_id)
+                    .or_default()
+                    .push(entity);
+            }
+        }
+        let mut out = Vec::new();
+        for (path, bytes) in &self.files {
+            let hash = content_hash(bytes);
+            let id = derive_artifact_id(&self.scope.project_id, path, &hash);
+            let (Some(entities), Ok(text)) = (by_file.get(&id), std::str::from_utf8(bytes)) else {
+                continue;
+            };
+            let source = self.sources.iter().find(|(source, ..)| *source == id);
+            let comments = source.filter(|_| docs).map(|(.., syntax)| &syntax.docs[..]);
+            out.extend(chunk_file(&SourceFile {
+                artifact_id: &id,
+                content_hash: &hash,
+                text,
+                entities,
+                docs: comments.unwrap_or_default(),
+            }));
+        }
+        out
     }
 
     /// Calls `f` with the input for a semantic provider.

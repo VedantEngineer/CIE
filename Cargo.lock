@@ -318,6 +318,9 @@ dependencies = [
 [[package]]
 name = "cie-documents"
 version = "0.1.0"
+dependencies = [
+ "cie-core",
+]
 
 [[package]]
 name = "cie-entities"
@@ -362,11 +365,14 @@ version = "0.1.0"
 dependencies = [
  "async-trait",
  "cie-core",
+ "cie-documents",
  "cie-evidence",
  "cie-graph",
+ "cie-indexing",
  "cie-ingestion",
  "cie-parsing",
  "cie-relationships",
+ "cie-retrieval",
  "cie-semantic",
  "serde",
  "serde_json",
@@ -378,6 +384,13 @@ dependencies = [
 [[package]]
 name = "cie-indexing"
 version = "0.1.0"
+dependencies = [
+ "async-trait",
+ "blake3",
+ "cie-core",
+ "sqlx",
+ "thiserror",
+]
 
 [[package]]
 name = "cie-ingestion"
@@ -436,6 +449,13 @@ dependencies = [
 [[package]]
 name = "cie-retrieval"
 version = "0.1.0"
+dependencies = [
+ "cie-core",
+ "cie-graph",
+ "cie-indexing",
+ "cie-ingestion",
+ "thiserror",
+]
 
 [[package]]
 name = "cie-sdk"

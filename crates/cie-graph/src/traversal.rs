@@ -3,7 +3,7 @@
 use crate::graph::{GraphError, Result, parse_relationship_kind};
 use cie_core::{
     EntityKey, EvidenceGrade, RelationshipId, RelationshipKind, RevisionId, RuntimeMode,
-    TenantScope,
+    SemanticCoverage, TenantScope,
 };
 use sqlx::{Connection, PgConnection, PgPool, Row};
 use std::collections::{BTreeMap, BTreeSet};
@@ -107,23 +107,6 @@ pub enum TraversalLimit {
     FanOut,
     Nodes,
     Timeout,
-}
-
-/// How much of the revision the semantic index behind a traversal covered.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub enum SemanticCoverage {
-    /// Nothing was recorded.
-    #[default]
-    Unknown,
-    /// Something may be missing: relationships of files that were not indexed, or of
-    /// calls that were not resolved. `GraphStore::load_coverage` lists the files.
-    Partial {
-        unindexed_files: usize,
-        unresolved_calls: u32,
-    },
-    Complete,
-    /// The requested relationships do not come from the semantic index.
-    NotNeeded,
 }
 
 /// Relationships that a semantic index finds, or that follow from calls it resolves.

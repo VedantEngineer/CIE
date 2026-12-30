@@ -1,0 +1,260 @@
+//! Finds entities and files of one revision by name (ADR 0020).
+
+use crate::graph::{GraphError, PostgresGraphStore, Result, parse_entity_kind};
+use crate::{load_full_manifest, parse_readiness, state};
+use cie_core::{
+    ArtifactId, EntityKey, EntityKind, ReadinessLevel, RevisionId, RevisionRef, SourceSpan,
+    TenantScope,
+};
+use sqlx::Row;
+use sqlx::postgres::PgRow;
+
+/// More entities of one name than this are not ranked.
+const MAX_SAME_NAME: i64 = 1_000;
+
+/// How well a name fits a query, best first.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum NameMatch {
+    /// The whole qualified name.
+    Exact,
+    /// The end of the qualified name, or the declared name.
+    End,
+    /// All parts of the query in this order, with others between them.
+    Parts,
+    /// Similar spelling.
+    Similar,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EntityInfo {
+    pub key: EntityKey,
+    pub kind: EntityKind,
+    pub name: String,
+    pub qualified_name: String,
+    /// Path and content hash of the file, for an entity with a location.
+    pub path: Option<String>,
+    pub content_hash: Option<String>,
+    pub location: Option<SourceSpan>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PathInfo {
+    pub path: String,
+    pub artifact_id: ArtifactId,
+    pub content_hash: String,
+}
+
+const ENTITY: &str = "\
+SELECT e.entity_key, e.kind, e.name, e.qualified_name, a.path, a.content_hash, \
+       v.artifact_id, v.start_byte, v.end_byte, v.start_line, v.start_col, v.end_line, v.end_col \
+FROM entity e \
+JOIN entity_version v \
+  ON v.tenant_id = e.tenant_id AND v.project_id = e.project_id AND v.entity_key = e.entity_key \
+LEFT JOIN artifact a \
+  ON a.tenant_id = v.tenant_id AND a.project_id = v.project_id AND a.artifact_id = v.artifact_id \
+WHERE e.tenant_id = $1 AND e.project_id = $2 AND v.revision_id = $3";
+
+fn entity(row: &PgRow) -> Result<EntityInfo> {
+    let number = |at: usize| -> Result<Option<u32>> {
+        Ok(row.try_get::<Option<i64>, _>(at)?.map(|value| value as u32))
+    };
+    let artifact: Option<String> = row.try_get(6)?;
+    let location = match (artifact, number(7)?, number(8)?) {
+        (Some(artifact), Some(start_byte), Some(end_byte)) => Some(SourceSpan {
+            artifact_id: ArtifactId::from_raw(artifact),
+            start_byte,
+            end_byte,
+            start_line: number(9)?.unwrap_or_default(),
+            start_col: number(10)?.unwrap_or_default(),
+            end_line: number(11)?.unwrap_or_default(),
+            end_col: number(12)?.unwrap_or_default(),
+        }),
+        _ => None,
+    };
+    Ok(EntityInfo {
+        key: EntityKey::from_raw(row.try_get::<String, _>(0)?),
+        kind: parse_entity_kind(&row.try_get::<String, _>(1)?),
+        name: row.try_get(2)?,
+        qualified_name: row.try_get(3)?,
+        path: row.try_get(4)?,
+        content_hash: row.try_get(5)?,
+        location,
+    })
+}
+
+fn rank(query: &str, info: &EntityInfo) -> Option<NameMatch> {
+    let name = info.qualified_name.as_str();
+    if name == query {
+        return Some(NameMatch::Exact);
+    }
+    let before = name.strip_suffix(query);
+    if info.name == query || before.is_some_and(|before| before.ends_with("::")) {
+        return Some(NameMatch::End);
+    }
+    let mut parts = name.split("::");
+    let in_order = query
+        .split("::")
+        .all(|wanted| parts.any(|part| part == wanted));
+    in_order.then_some(NameMatch::Parts)
+}
+
+/// Makes `text` match only itself in `LIKE`.
+fn escape_like(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for c in text.chars() {
+        if matches!(c, '\\' | '%' | '_') {
+            out.push('\\');
+        }
+        out.push(c);
+    }
+    out
+}
+
+impl PostgresGraphStore {
+    /// The revision a reference stands for now, with its readiness. A query resolves
+    /// its reference once and then uses the identifier.
+    pub async fn resolve_revision(
+        &self,
+        scope: &TenantScope,
+        reference: &RevisionRef,
+    ) -> Result<Option<(RevisionId, ReadinessLevel)>> {
+        let row = sqlx::query(
+            "SELECT revision_id, readiness FROM revision \
+             WHERE tenant_id = $1 AND project_id = $2 AND revision_ref = $3 \
+             ORDER BY seq DESC LIMIT 1",
+        )
+        .bind(scope.tenant_id.as_str())
+        .bind(scope.project_id.as_str())
+        .bind(reference.to_string())
+        .fetch_optional(self.pool())
+        .await?;
+        let Some(row) = row else { return Ok(None) };
+        let id = RevisionId::from_raw(row.try_get::<String, _>(0)?);
+        let readiness = parse_readiness(&row.try_get::<String, _>(1)?);
+        Ok(Some((id, readiness)))
+    }
+
+    /// Entities named `query`, a name or a path such as `WalkDir::new`. Similar names
+    /// are returned only when nothing has that name.
+    pub async fn find_entities(
+        &self,
+        scope: &TenantScope,
+        revision: &RevisionId,
+        query: &str,
+        limit: usize,
+    ) -> Result<Vec<(NameMatch, EntityInfo)>> {
+        let mut connection = self.pool().acquire().await?;
+        state::ensure_current(&mut connection, scope, revision).await?;
+        let last = query.rsplit("::").next().unwrap_or(query);
+        // The qualified name finds what has no `::`, such as a package or a section.
+        let sql = format!("{ENTITY} AND (e.name = $4 OR e.qualified_name = $5) LIMIT $6");
+        let rows = sqlx::query(sqlx::AssertSqlSafe(sql))
+            .bind(scope.tenant_id.as_str())
+            .bind(scope.project_id.as_str())
+            .bind(revision.as_str())
+            .bind(last)
+            .bind(query)
+            .bind(MAX_SAME_NAME)
+            .fetch_all(&mut *connection)
+            .await?;
+        let mut found = Vec::new();
+        for row in &rows {
+            let info = entity(row)?;
+            if let Some(rank) = rank(query, &info) {
+                found.push((rank, info));
+            }
+        }
+        if found.is_empty() {
+            let sql = format!(
+                "{ENTITY} AND e.qualified_name % $4 \
+                 ORDER BY similarity(e.qualified_name, $4) DESC, e.qualified_name LIMIT $5"
+            );
+            let rows = sqlx::query(sqlx::AssertSqlSafe(sql))
+                .bind(scope.tenant_id.as_str())
+                .bind(scope.project_id.as_str())
+                .bind(revision.as_str())
+                .bind(query)
+                .bind(limit as i64)
+                .fetch_all(&mut *connection)
+                .await?;
+            let similar = rows
+                .iter()
+                .map(|row| Ok((NameMatch::Similar, entity(row)?)));
+            return similar.collect();
+        }
+        found.sort_by(|(rank_a, a), (rank_b, b)| {
+            let length = |info: &EntityInfo| info.qualified_name.len();
+            (rank_a, length(a), &a.qualified_name).cmp(&(rank_b, length(b), &b.qualified_name))
+        });
+        found.truncate(limit);
+        Ok(found)
+    }
+
+    /// Entities by key, in no particular order. Unknown keys are left out.
+    pub async fn entity_infos(
+        &self,
+        scope: &TenantScope,
+        revision: &RevisionId,
+        keys: &[EntityKey],
+    ) -> Result<Vec<EntityInfo>> {
+        let mut connection = self.pool().acquire().await?;
+        state::ensure_current(&mut connection, scope, revision).await?;
+        let sql = format!("{ENTITY} AND e.entity_key = ANY($4)");
+        let keys: Vec<&str> = keys.iter().map(EntityKey::as_str).collect();
+        let rows = sqlx::query(sqlx::AssertSqlSafe(sql))
+            .bind(scope.tenant_id.as_str())
+            .bind(scope.project_id.as_str())
+            .bind(revision.as_str())
+            .bind(keys)
+            .fetch_all(&mut *connection)
+            .await?;
+        rows.iter().map(entity).collect()
+    }
+
+    /// Files whose path contains `query`: the same path first, then paths that end
+    /// with it, then the shortest.
+    pub async fn find_paths(
+        &self,
+        scope: &TenantScope,
+        revision: &RevisionId,
+        query: &str,
+        limit: usize,
+    ) -> Result<Vec<PathInfo>> {
+        let mut connection = self.pool().acquire().await?;
+        state::ensure_current(&mut connection, scope, revision).await?;
+        let rows = sqlx::query(
+            "SELECT path, artifact_id, content_hash FROM artifact \
+             WHERE tenant_id = $1 AND project_id = $2 AND path LIKE $3",
+        )
+        .bind(scope.tenant_id.as_str())
+        .bind(scope.project_id.as_str())
+        .bind(format!("%{}%", escape_like(query)))
+        .fetch_all(&mut *connection)
+        .await?;
+        if rows.is_empty() {
+            return Ok(Vec::new());
+        }
+        let manifest = load_full_manifest(&mut connection, scope, revision)
+            .await
+            .map_err(|error| GraphError::Storage(error.to_string()))?;
+        let mut found = Vec::new();
+        for row in rows {
+            let info = PathInfo {
+                path: row.try_get(0)?,
+                artifact_id: ArtifactId::from_raw(row.try_get::<String, _>(1)?),
+                content_hash: row.try_get(2)?,
+            };
+            let at_revision = manifest.get(&info.path);
+            if at_revision.is_some_and(|entry| entry.content_hash == info.content_hash) {
+                found.push(info);
+            }
+        }
+        found.sort_by_key(|info| {
+            let before = info.path.strip_suffix(query);
+            let whole_name = before.is_some_and(|b| b.is_empty() || b.ends_with('/'));
+            (!whole_name, info.path.len(), info.path.clone())
+        });
+        found.truncate(limit);
+        Ok(found)
+    }
+}

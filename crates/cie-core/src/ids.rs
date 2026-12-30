@@ -70,6 +70,11 @@ typed_id!(
     EvidenceId
 );
 
+typed_id!(
+    /// A span of file content, the unit of search (ADR 0020).
+    ChunkId
+);
+
 /// Deterministic ID derivation helpers. Encoding is fixed by RFC-0001:
 /// `blake3(domain || "\0" || field1 || "\0" || field2 || ...)` where fields are
 /// UTF-8 strings and integer fields are decimal. The domain prefix prevents
@@ -96,6 +101,13 @@ pub fn derive_artifact_id(project: &ProjectId, path: &str, content_hash: &str) -
     ArtifactId::from_hash(derive_id(
         "cie:artifact",
         &[project.as_str(), path, content_hash],
+    ))
+}
+
+pub fn derive_chunk_id(content_hash: &str, start: u32, end: u32, chunker: &str) -> ChunkId {
+    ChunkId::from_hash(derive_id(
+        "cie:chunk",
+        &[content_hash, &start.to_string(), &end.to_string(), chunker],
     ))
 }
 

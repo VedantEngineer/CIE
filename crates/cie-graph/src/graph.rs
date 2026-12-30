@@ -275,7 +275,7 @@ async fn load_known_entities(
     Ok(out)
 }
 
-fn parse_entity_kind(value: &str) -> EntityKind {
+pub(crate) fn parse_entity_kind(value: &str) -> EntityKind {
     match value {
         "repository" => EntityKind::Repository,
         "package" => EntityKind::Package,

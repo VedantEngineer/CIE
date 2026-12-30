@@ -1,4 +1,4 @@
-﻿[package]
+[package]
 name = "cie-retrieval"
 version.workspace = true
 edition.workspace = true
@@ -7,4 +7,8 @@ publish.workspace = true
 rust-version.workspace = true
 
 [dependencies]
-
+cie-core.workspace = true
+cie-graph.workspace = true
+cie-indexing.workspace = true
+cie-ingestion.workspace = true
+thiserror.workspace = true

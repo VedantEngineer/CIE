@@ -6,8 +6,9 @@ use sqlx::{PgConnection, Row};
 
 /// Version of what the stored graph means. Raise it when the same source would give
 /// other entities or relationships that must not be mixed with older ones. Version 2
-/// separates packages, their versions and declarations (ADR 0018).
-pub const GRAPH_MODEL_VERSION: i32 = 2;
+/// separates packages, their versions and declarations (ADR 0018); version 3 adds
+/// documents and chunks (ADR 0020).
+pub const GRAPH_MODEL_VERSION: i32 = 3;
 
 /// Whether the revision holds facts of another model. An unknown revision and one
 /// without facts are not stale.
@@ -74,6 +75,8 @@ pub(crate) async fn discard(
     // Entities and relationships themselves may be shared with other revisions; one
     // without a version is never returned.
     let statements = [
+        "DELETE FROM revision_chunk \
+         WHERE tenant_id = $1 AND project_id = $2 AND revision_id = $3",
         "DELETE FROM relationship_evidence re USING evidence e \
          WHERE e.tenant_id = $1 AND e.project_id = $2 AND e.revision_id = $3 \
            AND re.tenant_id = $1 AND re.project_id = $2 AND re.evidence_id = e.evidence_id",
