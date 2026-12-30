@@ -63,53 +63,26 @@ impl LanguageAdapter for RustAdapter {
     }
 }
 
-/// Qualified module path for a project-relative Rust source file.
-/// `src/lib.rs` is the crate root; `src/a/mod.rs` and `src/a.rs` both map to
-/// `<crate>::a`; `src/a/b.rs` maps to `<crate>::a::b`.
+/// Qualified module path for a package-relative Rust source file.
+/// `src/lib.rs` and `src/main.rs` are the crate root; `src/a.rs` and
+/// `src/a/mod.rs` both map to `<crate>::a`, at any depth. Files outside `src/`
+/// (`tests/`, `examples/`, ...) keep their directory as the leading segment.
 pub fn module_path_from_file(path: &str, crate_name: &str) -> Vec<String> {
     let mut parts = vec![crate_name.to_owned()];
-    let owned: Vec<String> = path
+    let segments: Vec<&str> = path
         .trim_start_matches("./")
         .split('/')
         .filter(|s| !s.is_empty())
-        .map(|s| s.to_owned())
         .collect();
-    let segments: Vec<&str> = owned.iter().map(|s| s.as_str()).collect();
-    match segments.as_slice() {
-        ["src", "lib.rs"] | ["src", "main.rs"] => {}
-        ["src", file] => {
-            if let Some(stem) = stem(file) {
-                parts.push(stem);
-            }
-        }
-        ["src", dir, file] => {
-            parts.push((*dir).to_owned());
-            if *file != "mod.rs" {
-                if let Some(stem) = stem(file) {
-                    parts.push(stem);
-                }
-            }
-        }
-        ["tests", file] => {
-            parts.push("tests".to_owned());
-            if let Some(stem) = stem(file) {
-                parts.push(stem);
-            }
-        }
-        _ => {
-            for (index, seg) in segments.iter().enumerate() {
-                let is_last = index + 1 == segments.len();
-                if is_last && *seg == "mod.rs" {
-                    continue;
-                }
-                if is_last {
-                    if let Some(stem) = stem(seg) {
-                        parts.push(stem);
-                    }
-                } else {
-                    parts.push((*seg).to_owned());
-                }
-            }
+    let segments = match segments.as_slice() {
+        ["src", "lib.rs" | "main.rs"] => return parts,
+        ["src", rest @ ..] => rest,
+        all => all,
+    };
+    if let Some((file, dirs)) = segments.split_last() {
+        parts.extend(dirs.iter().map(|dir| (*dir).to_owned()));
+        if *file != "mod.rs" {
+            parts.extend(stem(file));
         }
     }
     parts
@@ -132,7 +105,8 @@ struct Extractor<'a> {
     relationships: BTreeMap<RelationshipId, Relationship>,
     evidence: BTreeMap<EvidenceId, Evidence>,
     module_names: BTreeSet<String>,
-    pending_imports: Vec<(String, EvidenceId)>,
+    /// `(importing module path, imported path, evidence)`.
+    pending_imports: Vec<(Vec<String>, String, EvidenceId)>,
 }
 
 impl<'a> Extractor<'a> {
@@ -384,6 +358,7 @@ impl<'a> Extractor<'a> {
                             evidence_id,
                         );
                         self.visit_module(body, &nested, depth + 1)?;
+                        continue;
                     }
                     // Out-of-line `mod foo;` declaration: emit the target module
                     // entity and a Structural CONTAINS edge using Rust path
@@ -491,7 +466,8 @@ impl<'a> Extractor<'a> {
             };
             let evidence_id = self.emit_evidence(self.span(child));
             for path in use_paths(arg, self.text) {
-                self.pending_imports.push((path, evidence_id.clone()));
+                self.pending_imports
+                    .push((module_path.to_vec(), path, evidence_id.clone()));
             }
         }
         Ok(())
@@ -708,52 +684,37 @@ impl<'a> Extractor<'a> {
         Ok(())
     }
 
-    fn resolve_imports(&mut self, module_path: &[String]) {
-        let module_qual = module_path.join("::");
-        let module_key = self.entity_key(EntityKind::Module, &module_qual);
+    fn resolve_imports(&mut self) {
         let pending = std::mem::take(&mut self.pending_imports);
-        for (path, evidence_id) in &pending {
+        for (module_path, path, evidence_id) in &pending {
+            let module_qual = module_path.join("::");
             let segments: Vec<&str> = path.split("::").filter(|s| !s.is_empty()).collect();
-            let candidates: Vec<Vec<String>> = match segments.first().copied() {
-                Some("crate") => {
-                    let mut base = vec![self.ctx.crate_name.clone()];
-                    base.extend(segments[1..].iter().map(|s| (*s).to_owned()));
-                    let mut without_last = base.clone();
-                    without_last.pop();
-                    vec![base, without_last]
-                }
-                Some("self") | Some("super") => {
-                    let mut base = module_path.to_vec();
-                    for seg in &segments[1..] {
-                        match *seg {
-                            "super" => {
-                                base.pop();
-                            }
-                            "self" => {}
-                            other => base.push(other.to_owned()),
-                        }
-                    }
-                    let mut without_last = base.clone();
-                    without_last.pop();
-                    vec![base, without_last]
-                }
-                _ => continue, // external crates become ExternalDependency in Phase 3
+            // External crates become ExternalDependency in Phase 3.
+            let Some(absolute) = absolute_import_path(
+                &segments,
+                module_path,
+                self.ctx.package_for(&self.source.project_relative_path).1,
+            ) else {
+                continue;
             };
-            for candidate in candidates {
-                if candidate.len() < 2 {
+            // The import names either a module or an item inside one.
+            for len in [absolute.len(), absolute.len() - 1] {
+                let qual = absolute[..len].join("::");
+                if !self.module_names.contains(&qual) {
                     continue;
                 }
-                let qual = candidate.join("::");
-                if self.module_names.contains(&qual) {
+                // Importing an item of the module itself is not a dependency.
+                if qual != module_qual {
+                    let source = self.entity_key(EntityKind::Module, &module_qual);
                     let target = self.entity_key(EntityKind::Module, &qual);
                     self.emit_relationship(
                         RelationshipKind::Imports,
-                        &module_key,
+                        &source,
                         &target,
                         evidence_id.clone(),
                     );
-                    break;
                 }
+                break;
             }
         }
     }
@@ -796,10 +757,11 @@ fn extract_rust(
     };
     let root = tree.root_node();
     let mut extractor = Extractor::new(source, ctx, limits, text);
-    let module_path = module_path_from_file(&source.project_relative_path, &ctx.crate_name);
+    let (package_path, crate_name) = ctx.package_for(&source.project_relative_path);
+    let module_path = module_path_from_file(package_path, crate_name);
     let mut out = match extractor.visit_module(root, &module_path, 0) {
         Ok(()) => {
-            extractor.resolve_imports(&module_path);
+            extractor.resolve_imports();
             extractor.finish()
         }
         Err(err) => extractor.finish().with_error(err.to_string()),
@@ -811,6 +773,34 @@ fn extract_rust(
     }
     out.stats.elapsed_ms = started.elapsed().as_millis() as u64;
     Ok(out)
+}
+
+/// Resolves a `crate::`/`self::`/`super::` import made in `module_path` to an
+/// absolute path. `None` for other crates and for `super` past the crate root.
+fn absolute_import_path(
+    segments: &[&str],
+    module_path: &[String],
+    crate_name: &str,
+) -> Option<Vec<String>> {
+    let (first, mut rest) = segments.split_first()?;
+    let mut base = match *first {
+        "crate" => vec![crate_name.to_owned()],
+        "self" => module_path.to_vec(),
+        "super" => {
+            rest = segments;
+            module_path.to_vec()
+        }
+        _ => return None,
+    };
+    while let Some((&"super", tail)) = rest.split_first() {
+        base.pop();
+        if base.is_empty() {
+            return None;
+        }
+        rest = tail;
+    }
+    base.extend(rest.iter().map(|s| (*s).to_owned()));
+    Some(base)
 }
 
 fn child_text<'a>(node: Node, text: &'a str) -> &'a str {
@@ -1008,6 +998,95 @@ mod tests {
         assert_eq!(
             module_path_from_file("src/tests/recursive.rs", "walkdir"),
             vec!["walkdir", "tests", "recursive"]
+        );
+        for (path, expected) in [
+            ("src/os/mod.rs", "walkdir::os"),
+            ("src/os/unix/mod.rs", "walkdir::os::unix"),
+            ("src/os/unix/metadata.rs", "walkdir::os::unix::metadata"),
+            (
+                "src/os/unix/metadata/common.rs",
+                "walkdir::os::unix::metadata::common",
+            ),
+            ("tests/cli.rs", "walkdir::tests::cli"),
+            ("tests/common/mod.rs", "walkdir::tests::common"),
+        ] {
+            assert_eq!(module_path_from_file(path, "walkdir").join("::"), expected);
+        }
+    }
+
+    #[test]
+    fn workspace_members_are_qualified_by_their_own_crate() {
+        let ctx = ctx()
+            .with_package("crates/foo", "foo")
+            .with_package("crates/foo/macros", "foo_macros");
+        for (path, expected) in [
+            ("src/lib.rs", "walkdir"),
+            ("crates/foo/src/lib.rs", "foo"),
+            ("crates/foo/src/a/b.rs", "foo::a::b"),
+            ("crates/foo/macros/src/lib.rs", "foo_macros"),
+            // A shared name prefix is not a shared directory.
+            ("crates/foobar/x.rs", "walkdir::crates::foobar::x"),
+        ] {
+            let out = RustAdapter::default()
+                .extract(&artifact(path, ""), &ctx)
+                .expect("extract");
+            assert_eq!(out.batch.entities[0].qualified_name, expected, "{path}");
+        }
+    }
+
+    fn imports(path: &str, src: &str) -> Vec<(String, String)> {
+        let batch = RustAdapter::default()
+            .extract(&artifact(path, src), &ctx())
+            .expect("extract")
+            .batch;
+        let name = |key: &EntityKey| {
+            batch
+                .entities
+                .iter()
+                .find(|e| &e.key == key)
+                .expect("endpoint exists")
+                .qualified_name
+                .clone()
+        };
+        let mut out: Vec<_> = batch
+            .relationships
+            .iter()
+            .filter(|r| r.kind == RelationshipKind::Imports)
+            .map(|r| (name(&r.source), name(&r.target)))
+            .collect();
+        out.sort();
+        out
+    }
+
+    #[test]
+    fn imports_belong_to_the_module_that_declares_them() {
+        let edge = |a: &str, b: &str| (a.to_owned(), b.to_owned());
+        assert_eq!(
+            imports(
+                "src/lib.rs",
+                "mod util { pub fn f() {} } mod inner { use crate::util::f; }"
+            ),
+            vec![edge("walkdir::inner", "walkdir::util")]
+        );
+        assert_eq!(
+            imports(
+                "src/a.rs",
+                "mod x { pub fn f() {} } mod y { use super::x::f; mod z { use super::super::x; } }"
+            ),
+            vec![
+                edge("walkdir::a::y", "walkdir::a::x"),
+                edge("walkdir::a::y::z", "walkdir::a::x"),
+            ]
+        );
+        // `super` climbs from the importing module; it is not `self`.
+        assert_eq!(
+            imports("src/a.rs", "mod x { pub fn f() {} } use super::x::f;"),
+            vec![]
+        );
+        // Own items and paths above the crate root produce no edge.
+        assert_eq!(
+            imports("src/lib.rs", "struct T; use crate::T; use super::super::x;"),
+            vec![]
         );
     }
 

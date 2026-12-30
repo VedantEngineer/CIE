@@ -6,6 +6,7 @@
 use cie_core::{
     ArtifactId, EvidenceGrade, ExtractionBatch, Language, ProducerRef, RevisionId, TenantScope,
 };
+use std::collections::BTreeMap;
 use thiserror::Error;
 
 pub mod conformance;
@@ -57,8 +58,11 @@ pub struct ExtractionContext {
     pub revision_id: RevisionId,
     /// Sequence number from which extracted facts are valid (0 until revisions are sequenced).
     pub valid_from: u64,
-    /// Package/crate name used to qualify root-level modules.
+    /// Crate name of the package at the project root; also the fallback for files
+    /// that belong to no entry in `packages`.
     pub crate_name: String,
+    /// Workspace member directory (project-relative, `/`-separated) to crate name.
+    pub packages: BTreeMap<String, String>,
     pub limits: ParseLimits,
 }
 
@@ -69,8 +73,31 @@ impl ExtractionContext {
             revision_id,
             valid_from: 0,
             crate_name: crate_name.into(),
+            packages: BTreeMap::new(),
             limits: ParseLimits::default(),
         }
+    }
+
+    /// Registers a workspace member so its files are qualified by its own crate.
+    pub fn with_package(
+        mut self,
+        directory: impl Into<String>,
+        crate_name: impl Into<String>,
+    ) -> Self {
+        self.packages.insert(directory.into(), crate_name.into());
+        self
+    }
+
+    /// Package-relative path and crate name for `path`; the innermost package wins.
+    pub fn package_for<'a>(&'a self, path: &'a str) -> (&'a str, &'a str) {
+        self.packages
+            .iter()
+            .filter_map(|(directory, name)| {
+                let relative = path.strip_prefix(directory.as_str())?.strip_prefix('/')?;
+                Some((relative, name.as_str()))
+            })
+            .min_by_key(|(relative, _)| relative.len())
+            .unwrap_or((path, &self.crate_name))
     }
 }
 
