@@ -361,21 +361,21 @@
                      },
                      {
                          "kind":  "ExternalDependency",
-                         "qualified_name":  "same-file",
+                         "qualified_name":  "pkg:cargo/same-file",
                          "file":  "Cargo.toml",
                          "symbol":  null,
                          "notes":  "Declared by [dependencies]."
                      },
                      {
                          "kind":  "ExternalDependency",
-                         "qualified_name":  "winapi-util",
+                         "qualified_name":  "pkg:cargo/winapi-util",
                          "file":  "Cargo.toml",
                          "symbol":  null,
                          "notes":  "Declared by [target.\u0027cfg(windows)\u0027.dependencies]."
                      },
                      {
                          "kind":  "ExternalDependency",
-                         "qualified_name":  "doc-comment",
+                         "qualified_name":  "pkg:cargo/doc-comment",
                          "file":  "Cargo.toml",
                          "symbol":  null,
                          "notes":  "Declared by [dev-dependencies]."
@@ -523,6 +523,13 @@
                          "notes":  "Trait impl method definition (DirEntryExt for DirEntry).",
                          "qualified_name":  "walkdir::dent::DirEntry::<DirEntryExt>::ino",
                          "line":  349,
+                         "symbol":  null,
+                         "kind":  "Function",
+                         "file":  "src/dent.rs"
+                     },
+                     {
+                         "notes":  "Trait method declaration without a body.",
+                         "qualified_name":  "walkdir::dent::DirEntryExt::ino",
                          "symbol":  null,
                          "kind":  "Function",
                          "file":  "src/dent.rs"

@@ -32,9 +32,9 @@
     {"kind": "CONTAINS", "source": "walkdir::IntoIter", "target": "walkdir::IntoIter::skip_current_dir", "expected_grade": "Structural"},
     {"kind": "CONTAINS", "source": "walkdir::tests::recursive", "target": "walkdir::tests::recursive::nested", "expected_grade": "Structural"},
     {"kind": "DEFINES", "source": "walkdir", "target": "walkdir::WalkDir", "expected_grade": "Verified", "notes": "lib.rs defines the public builder type."},
-    {"kind": "DEPENDS_ON", "source": "walkdir", "target": "same-file", "expected_grade": "Declared", "notes": "Declared in [dependencies] of Cargo.toml."},
-    {"kind": "DEPENDS_ON", "source": "walkdir", "target": "winapi-util", "expected_grade": "Declared", "notes": "Declared in target cfg(windows) dependencies."},
-    {"kind": "DEPENDS_ON", "source": "walkdir", "target": "doc-comment", "expected_grade": "Declared", "notes": "Declared in [dev-dependencies]."},
+    {"kind": "DEPENDS_ON", "source": "walkdir", "target": "pkg:cargo/same-file", "expected_grade": "Declared", "notes": "Declared in [dependencies] of Cargo.toml."},
+    {"kind": "DEPENDS_ON", "source": "walkdir", "target": "pkg:cargo/winapi-util", "expected_grade": "Declared", "notes": "Declared in target cfg(windows) dependencies."},
+    {"kind": "DEPENDS_ON", "source": "walkdir", "target": "pkg:cargo/doc-comment", "expected_grade": "Declared", "notes": "Declared in [dev-dependencies]."},
     {"kind": "DOCUMENTS", "source": "walkdir::docs::crate_overview", "target": "walkdir::WalkDir", "expected_grade": "Declared", "notes": "Explicit intra-doc link [`WalkDir`] in crate-level docs."},
     {"kind": "DOCUMENTS", "source": "walkdir::docs::crate_overview", "target": "walkdir::dent::DirEntry", "expected_grade": "Declared", "notes": "Explicit intra-doc link [`DirEntry`] in crate-level docs."},
     {"kind": "DOCUMENTS", "source": "walkdir::docs::crate_overview", "target": "walkdir::error::Error", "expected_grade": "Declared", "notes": "Explicit intra-doc link [`Error`] in crate-level docs."},
@@ -46,7 +46,7 @@
     {"kind": "SUPERSEDES", "source": "walkdir::os::unix::metadata::common", "target": "walkdir::os::unix::metadata", "expected_grade": "Inferred", "snapshot": "rename-2-unix-metadata", "notes": "RENAME CASE 2a: commit 220ce532fcd0d92e2e1031e6130c3ae494605998 moved src/os/unix/metadata.rs -> src/os/unix/metadata/common.rs (R099). Historical, not in pinned tree."},
     {"kind": "SUPERSEDES", "source": "walkdir::os::unix::metadata::statx", "target": "walkdir::os::unix::metadata::linux", "expected_grade": "Inferred", "snapshot": "rename-2-unix-metadata", "notes": "RENAME CASE 2b: same commit moved src/os/unix/metadata/linux.rs -> src/os/unix/metadata/statx.rs (R100). Historical, not in pinned tree."},
     {"kind": "DEFINES", "source": "walkdir", "target": "walkdir::WalkDirOptions", "expected_grade": "Verified", "notes": "Private options struct defined at the crate root."},
-    {"kind": "IMPORTS", "source": "walkdir", "target": "same-file", "expected_grade": "Structural", "notes": "`use same_file::Handle;` in src/lib.rs."},
+    {"kind": "IMPORTS", "source": "walkdir", "target": "pkg:cargo/same-file", "expected_grade": "Structural", "notes": "`use same_file::Handle;` in src/lib.rs."},
     {"kind": "IMPORTS", "source": "walkdir::dent", "target": "walkdir::error", "expected_grade": "Structural", "notes": "`use crate::error::Error;` in src/dent.rs."},
     {"kind": "IMPLEMENTS", "source": "walkdir::dent::DirEntry", "target": "walkdir::dent::DirEntryExt", "expected_grade": "Verified", "cfg": "unix", "notes": "Only in-project trait implementation."},
     {"kind": "CONTAINS", "source": "walkdir::dent::DirEntry", "target": "walkdir::dent::DirEntry::path", "expected_grade": "Structural"},
@@ -139,6 +139,8 @@
     {"kind": "CALLS", "source": "walkdir::FilterEntry::<Iterator>::next", "target": "walkdir::IntoIter::skip_current_dir", "expected_grade": "Verified"},
     {"kind": "CALLS", "source": "walkdir::FilterEntry::skip_current_dir", "target": "walkdir::IntoIter::skip_current_dir", "expected_grade": "Verified"},
     {"kind": "OBSERVED_IN", "source": "walkdir::WalkDir::new", "target": "example-run", "expected_grade": null, "class": "runtime", "notes": "Illustrative runtime observation. Returned only for runtime = Include | Only."},
-    {"kind": "EXECUTED_AS", "source": "walkdir::WalkDir::new", "target": "example-run", "expected_grade": null, "class": "runtime", "notes": "Illustrative runtime mapping; requires a matching indexed Git revision and a unique symbol. Returned only for runtime = Include | Only."}
+    {"kind": "EXECUTED_AS", "source": "walkdir::WalkDir::new", "target": "example-run", "expected_grade": null, "class": "runtime", "notes": "Illustrative runtime mapping; requires a matching indexed Git revision and a unique symbol. Returned only for runtime = Include | Only."},
+    {"kind": "CONTAINS", "source": "walkdir::dent::DirEntryExt", "target": "walkdir::dent::DirEntryExt::ino", "expected_grade": "Structural"},
+    {"kind": "OVERRIDES", "source": "walkdir::dent::DirEntry::<DirEntryExt>::ino", "target": "walkdir::dent::DirEntryExt::ino", "expected_grade": "Verified", "cfg": "unix"}
   ]
 }

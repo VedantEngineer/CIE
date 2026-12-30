@@ -3,14 +3,17 @@
 //! Language adapters: parse artifacts into deterministic `ExtractionBatch` values.
 //! Tree-sitter and the Rust grammar stay inside this crate; no adapter writes storage.
 
+use cie_core::syntax::SyntaxFacts;
 use cie_core::{
     ArtifactId, EvidenceGrade, ExtractionBatch, Language, ProducerRef, RevisionId, TenantScope,
 };
 use std::collections::BTreeMap;
 use thiserror::Error;
 
+pub mod cargo_manifest;
 pub mod conformance;
 pub mod rust;
+mod syntax_facts;
 
 pub use rust::RustAdapter;
 
@@ -115,6 +118,8 @@ pub struct AdapterOutput {
     pub batch: ExtractionBatch,
     pub degraded: bool,
     pub errors: Vec<String>,
+    /// Input for a semantic provider; not part of the persisted batch.
+    pub syntax: SyntaxFacts,
     pub stats: AdapterStats,
 }
 

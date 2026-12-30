@@ -3,8 +3,8 @@
 //! Produces `Module`, `Type`, `Function` and `Test` entities plus `CONTAINS`
 //! and `IMPORTS` relationships, all with `Structural` `SyntaxTree` evidence.
 //! All item definitions are emitted (including private functions, inherent
-//! methods and trait-impl methods); declarations without a body such as
-//! `function_signature_item` are skipped. Relationship resolution (CALLS,
+//! methods and trait-impl methods), as are the methods a trait declares without a
+//! body, because calls resolve to them. Relationship resolution (CALLS,
 //! IMPLEMENTS, ...) stays in Phase 3.
 
 use crate::{
@@ -318,8 +318,7 @@ impl<'a> Extractor<'a> {
                         &key,
                         evidence_id,
                     );
-                    // Trait default method definitions (with a body) belong to
-                    // the trait; `function_signature_item` declarations are skipped.
+                    // Methods belong to the trait whether or not it provides a body.
                     if child.kind() == "trait_item" {
                         if let Some(body) = child.child_by_field_name("body") {
                             self.emit_method_definitions(body, &qual, &key, depth + 1)?;
@@ -488,7 +487,7 @@ impl<'a> Extractor<'a> {
         Ok(())
     }
 
-    /// Emits `function_item` definitions inside a trait or impl body, grouped
+    /// Emits the methods inside a trait body, declared or defined, grouped
     /// by `(owner_qual, name)` so cfg-gated duplicates get stable suffixes.
     fn emit_method_definitions(
         &mut self,
@@ -503,7 +502,7 @@ impl<'a> Extractor<'a> {
         for member in body.named_children(&mut cursor) {
             self.tick(depth)?;
             match member.kind() {
-                "function_item" => {
+                "function_item" | "function_signature_item" => {
                     let Some(name_node) = member.child_by_field_name("name") else {
                         continue;
                     };
@@ -781,6 +780,12 @@ fn extract_rust(
         }
         Err(err) => extractor.finish().with_error(err.to_string()),
     };
+    out.syntax = crate::syntax_facts::collect(root, text);
+    out.syntax.module = Some(derive_entity_key(
+        &ctx.scope.project_id,
+        EntityKind::Module.as_str(),
+        &module_path.join("::"),
+    ));
     if root.has_error() || root.is_missing() {
         out.degraded = true;
         out.errors
@@ -1023,6 +1028,7 @@ fn use_paths(node: Node, text: &str) -> Vec<String> {
 mod tests {
     use super::*;
     use cie_core::ids::{derive_project_id, derive_tenant_id};
+    use cie_core::syntax::CallForm;
     use cie_core::{RevisionId, TenantScope};
 
     fn ctx() -> ExtractionContext {
@@ -1279,10 +1285,13 @@ fn works() { assert!(true); }
         ] {
             assert!(names.contains(expected), "missing {expected}: {names:?}");
         }
-        assert!(
-            !names.contains("walkdir::Contract::required"),
-            "trait declarations without a body are not definitions"
-        );
+        let required = out
+            .batch
+            .entities
+            .iter()
+            .find(|e| e.qualified_name == "walkdir::Contract::required")
+            .expect("calls through the trait resolve to its declaration");
+        assert_eq!(required.content_hash, None, "a declaration has no body");
         assert!(out.batch.evidence.iter().all(|e| {
             e.static_grade == Some(EvidenceGrade::Structural)
                 && e.method == EvidenceMethod::SyntaxTree
@@ -1299,6 +1308,58 @@ fn works() { assert!(true); }
             assert!(keys.contains(r.source.as_str()), "{:?}", r.kind);
             assert!(keys.contains(r.target.as_str()), "{:?}", r.kind);
         }
+    }
+
+    #[test]
+    fn syntax_facts_locate_calls_impls_and_supertraits() {
+        let src = r#"
+#[cfg(any(unix, windows))]
+trait Sub: fmt::Debug + Base<u8> { fn f(&self) { free(1); } }
+impl<T> m::Sub for &Widget<T> { fn f(&self) { self.x.go(); a::B::<u8>::new(); (self.cb)(); } }
+impl !Send for Widget {}
+macro_rules! m { ($e:expr) => { hidden($e) } }
+fn g() { m!(self.deep(T::inner(2)), name); pass(f); }
+"#;
+        let facts = RustAdapter::default()
+            .extract(&artifact("src/lib.rs", src), &ctx())
+            .expect("extract")
+            .syntax;
+        let calls: Vec<_> = facts
+            .calls
+            .iter()
+            .map(|c| {
+                assert_eq!(&src[c.start_byte as usize..c.end_byte as usize], c.name);
+                (c.name.as_str(), c.form.clone())
+            })
+            .collect();
+        assert_eq!(
+            calls,
+            [
+                ("free", CallForm::Free),
+                ("go", CallForm::Method),
+                ("new", CallForm::Path("B".into())),
+                ("deep", CallForm::Method),
+                ("inner", CallForm::Path("T".into())),
+                ("pass", CallForm::Free),
+            ]
+        );
+        let at = |byte: u32| {
+            let rest = &src[byte as usize..];
+            let end = rest.find(|c: char| !c.is_alphanumeric());
+            &rest[..end.expect("end")]
+        };
+        let impls: Vec<_> = facts
+            .impls
+            .iter()
+            .map(|i| (at(i.trait_byte), at(i.type_byte)))
+            .collect();
+        assert_eq!(impls, [("Sub", "Widget")]);
+        let supers: Vec<_> = facts
+            .supertraits
+            .iter()
+            .map(|s| (at(s.sub_byte), at(s.super_byte)))
+            .collect();
+        assert_eq!(supers, [("Sub", "Debug"), ("Sub", "Base")]);
     }
 
     #[test]

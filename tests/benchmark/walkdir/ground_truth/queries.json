@@ -119,7 +119,7 @@
       "query": "What external crates does walkdir depend on?",
       "min_grade": "Declared",
       "runtime": "Exclude",
-      "relevant_entities": ["same-file", "winapi-util", "doc-comment", "walkdir"],
+      "relevant_entities": ["pkg:cargo/same-file", "pkg:cargo/winapi-util", "pkg:cargo/doc-comment", "walkdir"],
       "notes": "Manifest-declared dependencies; must pass min_grade=Declared and fail min_grade=Verified."
     },
     {

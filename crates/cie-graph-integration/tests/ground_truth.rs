@@ -123,6 +123,7 @@ fn taxonomy(kind: &str) -> (RelationshipKind, &'static str) {
         "DEFINES" => (R::Defines, "Verified"),
         "CALLS" => (R::Calls, "Verified"),
         "IMPLEMENTS" => (R::Implements, "Verified"),
+        "OVERRIDES" => (R::Overrides, "Verified"),
         "DEPENDS_ON" => (R::DependsOn, "Declared"),
         "DOCUMENTS" => (R::Documents, "Declared"),
         "TESTS" => (R::Tests, "Inferred"),

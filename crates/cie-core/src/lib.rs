@@ -4,6 +4,7 @@ pub mod error;
 pub mod ids;
 pub mod model;
 pub mod revision;
+pub mod syntax;
 
 pub use error::{CieError, Result};
 pub use ids::{ArtifactId, EntityKey, EvidenceId, ProjectId, RelationshipId, RevisionId, TenantId};

@@ -3,9 +3,8 @@
 //!   and module items on each pinned benchmark source.
 //! - tree-sitter node walk for `function_item`/`function_signature_item` spans.
 //!
-//! `rust-analyzer symbols` reports trait required signatures as `Method`; the
-//! adapter intentionally emits definitions only, so symbols whose name start
-//! falls inside a `function_signature_item` are reported as excluded declarations.
+//! Methods a trait only declares (`function_signature_item`) are counted apart
+//! from definitions; both must be emitted.
 //! Out-of-line `mod foo;` declarations are checked as emitted Module entities
 //! (path-convention mapping at Structural grade; file-content resolution stays Phase 3).
 //!
@@ -233,7 +232,7 @@ fn adapter_covers_ra_functions_types_and_modules() {
             })
             .collect();
 
-        for (start, end) in &fn_defs {
+        for (start, end) in fn_defs.iter().chain(&fn_decls) {
             if !emitted_fns.iter().any(|(s, e, _)| s == start && e == end) {
                 unmatched.push(format!(
                     "{}: fn@{start}..{end}",
@@ -242,7 +241,7 @@ fn adapter_covers_ra_functions_types_and_modules() {
             }
         }
         for (start, end, name) in &emitted_fns {
-            if !fn_defs.contains(&(*start, *end)) {
+            if !fn_defs.contains(&(*start, *end)) && !fn_decls.contains(&(*start, *end)) {
                 unmatched.push(format!(
                     "{}: emitted fn {name}@{start}..{end} has no function_item",
                     source.project_relative_path
