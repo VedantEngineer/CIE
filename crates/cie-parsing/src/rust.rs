@@ -7,6 +7,7 @@
 //! body, because calls resolve to them. Relationship resolution (CALLS,
 //! IMPLEMENTS, ...) stays in Phase 3.
 
+use crate::imports::Import;
 use crate::{
     AdapterError, AdapterOutput, AdapterStats, ExtractionContext, LanguageAdapter, ParseLimits,
     SourceArtifact,
@@ -19,7 +20,7 @@ use cie_core::{
     RelationshipKind, RevisionRange, SourceSpan,
 };
 use cie_evidence::canonical_evidence_ref;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::time::Instant;
 use tree_sitter::{Node, Parser};
 
@@ -105,10 +106,7 @@ struct Extractor<'a> {
     entities: BTreeMap<EntityKey, Entity>,
     relationships: BTreeMap<RelationshipId, Relationship>,
     evidence: BTreeMap<EvidenceId, Evidence>,
-    module_names: BTreeSet<String>,
     docs: Vec<DocComment>,
-    /// `(importing module path, imported path, evidence)`.
-    pending_imports: Vec<(Vec<String>, String, EvidenceId)>,
 }
 
 impl<'a> Extractor<'a> {
@@ -131,9 +129,7 @@ impl<'a> Extractor<'a> {
             entities: BTreeMap::new(),
             relationships: BTreeMap::new(),
             evidence: BTreeMap::new(),
-            module_names: BTreeSet::new(),
             docs: Vec::new(),
-            pending_imports: Vec::new(),
         }
     }
 
@@ -228,9 +224,6 @@ impl<'a> Extractor<'a> {
         // Evidence is retained even if the entity key already exists (e.g. two
         // syntax spans for the same name); batch normalisation merges duplicates.
         self.entities.entry(key.clone()).or_insert(entity);
-        if is_module {
-            self.module_names.insert(qualified_name.to_owned());
-        }
         key
     }
 
@@ -472,7 +465,6 @@ impl<'a> Extractor<'a> {
         self.emit_collected_methods(&methods)?;
         self.emit_collected_member_types(&member_types)?;
 
-        // IMPORTS are resolved after all modules in the project are known.
         let mut cursor = root.walk();
         for child in root.named_children(&mut cursor) {
             self.tick(depth)?;
@@ -484,8 +476,12 @@ impl<'a> Extractor<'a> {
             };
             let evidence_id = self.emit_evidence(self.span(child));
             for path in use_paths(arg, self.text) {
-                self.pending_imports
-                    .push((module_path.to_vec(), path, evidence_id.clone()));
+                self.out.imports.push(Import {
+                    file: self.source.project_relative_path.clone(),
+                    module: module_path.to_vec(),
+                    path,
+                    evidence: evidence_id.clone(),
+                });
             }
         }
         Ok(())
@@ -702,41 +698,6 @@ impl<'a> Extractor<'a> {
         Ok(())
     }
 
-    fn resolve_imports(&mut self) {
-        let pending = std::mem::take(&mut self.pending_imports);
-        for (module_path, path, evidence_id) in &pending {
-            let module_qual = module_path.join("::");
-            let segments: Vec<&str> = path.split("::").filter(|s| !s.is_empty()).collect();
-            // External crates become ExternalDependency in Phase 3.
-            let Some(absolute) = absolute_import_path(
-                &segments,
-                module_path,
-                self.ctx.package_for(&self.source.project_relative_path).1,
-            ) else {
-                continue;
-            };
-            // The import names either a module or an item inside one.
-            for len in [absolute.len(), absolute.len() - 1] {
-                let qual = absolute[..len].join("::");
-                if !self.module_names.contains(&qual) {
-                    continue;
-                }
-                // Importing an item of the module itself is not a dependency.
-                if qual != module_qual {
-                    let source = self.entity_key(EntityKind::Module, &module_qual);
-                    let target = self.entity_key(EntityKind::Module, &qual);
-                    self.emit_relationship(
-                        RelationshipKind::Imports,
-                        &source,
-                        &target,
-                        evidence_id.clone(),
-                    );
-                }
-                break;
-            }
-        }
-    }
-
     fn finish(mut self) -> AdapterOutput {
         self.out.stats = AdapterStats {
             nodes_visited: self.nodes,
@@ -780,7 +741,6 @@ fn extract_rust(
     let mut docs = Vec::new();
     let mut out = match extractor.visit_module(root, &module_path, 0) {
         Ok(()) => {
-            extractor.resolve_imports();
             docs = std::mem::take(&mut extractor.docs);
             extractor.finish()
         }
@@ -805,34 +765,6 @@ fn extract_rust(
     }
     out.stats.elapsed_ms = started.elapsed().as_millis() as u64;
     Ok(out)
-}
-
-/// Resolves a `crate::`/`self::`/`super::` import made in `module_path` to an
-/// absolute path. `None` for other crates and for `super` past the crate root.
-fn absolute_import_path(
-    segments: &[&str],
-    module_path: &[String],
-    crate_name: &str,
-) -> Option<Vec<String>> {
-    let (first, mut rest) = segments.split_first()?;
-    let mut base = match *first {
-        "crate" => vec![crate_name.to_owned()],
-        "self" => module_path.to_vec(),
-        "super" => {
-            rest = segments;
-            module_path.to_vec()
-        }
-        _ => return None,
-    };
-    while let Some((&"super", tail)) = rest.split_first() {
-        base.pop();
-        if base.is_empty() {
-            return None;
-        }
-        rest = tail;
-    }
-    base.extend(rest.iter().map(|s| (*s).to_owned()));
-    Some(base)
 }
 
 /// Trait name for a qualified name: the module path is dropped because it depends
@@ -1056,7 +988,17 @@ fn use_paths(node: Node, text: &str) -> Vec<String> {
                     walk(path, prefix, text, out);
                 }
             }
-            "use_wildcard" => {}
+            // Everything in the module, or the module itself.
+            "use_wildcard" | "self" => {
+                let path = node
+                    .named_child(0)
+                    .map_or("", |path| child_text(path, text));
+                let parts = [prefix, path.trim()];
+                let parts: Vec<&str> = parts.into_iter().filter(|s| !s.is_empty()).collect();
+                if !parts.is_empty() {
+                    out.push(parts.join("::"));
+                }
+            }
             "scoped_use_list" | "use_list" => {
                 let base = node
                     .child_by_field_name("path")
@@ -1087,9 +1029,11 @@ fn use_paths(node: Node, text: &str) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::imports::connect;
     use cie_core::ids::{derive_project_id, derive_tenant_id};
     use cie_core::syntax::CallForm;
     use cie_core::{RevisionId, TenantScope};
+    use std::collections::BTreeSet;
 
     fn ctx() -> ExtractionContext {
         let tenant = derive_tenant_id("tenant-rust");
@@ -1243,10 +1187,8 @@ mod tests {
     }
 
     fn imports(path: &str, src: &str) -> Vec<(String, String)> {
-        let batch = RustAdapter::default()
-            .extract(&artifact(path, src), &ctx())
-            .expect("extract")
-            .batch;
+        let out = RustAdapter::default().extract(&artifact(path, src), &ctx());
+        let AdapterOutput { batch, imports, .. } = out.expect("extract");
         let name = |key: &EntityKey| {
             batch
                 .entities
@@ -1256,10 +1198,9 @@ mod tests {
                 .qualified_name
                 .clone()
         };
-        let mut out: Vec<_> = batch
-            .relationships
+        let found = connect(&imports, &batch.entities, &Default::default(), &ctx());
+        let mut out: Vec<_> = found
             .iter()
-            .filter(|r| r.kind == RelationshipKind::Imports)
             .map(|r| (name(&r.source), name(&r.target)))
             .collect();
         out.sort();

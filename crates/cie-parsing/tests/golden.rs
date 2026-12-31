@@ -69,7 +69,11 @@ fn render() -> String {
         lines.push(format!("{} {}", e.kind, e.qualified_name));
     }
     lines.push("RELATIONSHIPS".to_owned());
-    for r in &out.batch.relationships {
+    let crates = Default::default();
+    let found = cie_parsing::imports::connect(&out.imports, &out.batch.entities, &crates, &ctx);
+    let mut relationships = [out.batch.relationships, found].concat();
+    relationships.sort_by(|a, b| a.id.cmp(&b.id));
+    for r in &relationships {
         let src = names
             .get(r.source.as_str())
             .map(String::as_str)

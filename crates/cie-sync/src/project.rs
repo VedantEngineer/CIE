@@ -14,6 +14,7 @@ use cie_documents::{
 use cie_indexing::{Chunk, SourceFile, chunk_file};
 use cie_ingestion::content_hash;
 use cie_parsing::cargo_manifest::{ManifestFile, cargo_packages, extract_manifests};
+use cie_parsing::imports::connect;
 use cie_parsing::{ExtractionContext, LanguageAdapter, RustAdapter, SourceArtifact};
 use cie_semantic::{ProjectFile, SemanticFile, SemanticInput, SemanticStats, index_coverage};
 use std::collections::{BTreeMap, BTreeSet};
@@ -74,6 +75,7 @@ impl Project {
         let mut problems = manifest.errors;
         let mut batch = manifest.batch;
         let mut sources = Vec::new();
+        let mut imports = Vec::new();
         let mut unreadable = Vec::new();
         let mut partial = Vec::new();
         let mut cut_short = Vec::new();
@@ -104,10 +106,13 @@ impl Project {
             batch.entities.extend(out.batch.entities);
             batch.relationships.extend(out.batch.relationships);
             batch.evidence.extend(out.batch.evidence);
+            imports.extend(out.imports);
             sources.push((artifact_id, path.clone(), text(bytes), out.syntax));
         }
         // A module appears in the file declaring it and in the file defining it.
         batch.entities = merge_entities(batch.entities);
+        let found = connect(&imports, &batch.entities, &manifest.crates, &ctx);
+        batch.relationships.extend(found);
         let documents = read_documents(&files, &sources, &batch.entities, &ctx);
         Self {
             scope,

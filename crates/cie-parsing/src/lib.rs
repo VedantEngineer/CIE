@@ -12,6 +12,7 @@ use thiserror::Error;
 
 pub mod cargo_manifest;
 pub mod conformance;
+pub mod imports;
 pub mod rust;
 mod syntax_facts;
 
@@ -19,7 +20,7 @@ pub use rust::RustAdapter;
 
 /// Raise it when the same file would give other facts. Results made with another number are
 /// computed again (ADR 0021).
-pub const PARSER_NUMBER: &str = "1";
+pub const PARSER_NUMBER: &str = "2";
 /// The same for `Cargo.toml` and `Cargo.lock`.
 pub const MANIFEST_NUMBER: &str = "1";
 
@@ -126,6 +127,8 @@ pub struct AdapterOutput {
     /// The time limit stopped it, so another run may find more.
     pub cut_short: bool,
     pub errors: Vec<String>,
+    /// For `imports::connect`, which needs all files. The evidence is in `batch`.
+    pub imports: Vec<imports::Import>,
     /// Input for a semantic provider; not part of the persisted batch.
     pub syntax: SyntaxFacts,
     pub stats: AdapterStats,

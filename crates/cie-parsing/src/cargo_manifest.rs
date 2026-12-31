@@ -2,6 +2,7 @@
 //! declarations, connected at `Declared` grade (ADR 0018).
 
 use crate::ExtractionContext;
+use crate::imports::{Crate, Crates};
 use cie_core::ids::{
     canonical_evidence_ref, derive_entity_key, derive_evidence_id, derive_relationship_id,
 };
@@ -29,6 +30,8 @@ pub struct ManifestOutput {
     pub batch: ExtractionBatch,
     /// Files or dependencies that could not be read, with the reason.
     pub errors: Vec<String>,
+    /// What each package may name in its code.
+    pub crates: Crates,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -404,6 +407,7 @@ pub fn extract_manifests(
         ctx,
         batch: ExtractionBatch::new(),
     };
+    let mut crates = Crates::new();
     for (file, table) in &parsed {
         let Some(package) = packages.get(directory(&file.path)) else {
             continue; // a virtual workspace manifest
@@ -453,6 +457,30 @@ pub fn extract_manifests(
                 Some((locked, lock.file))
             });
             let locator = format!("{}.{}", dependency.section, dependency.alias);
+
+            let renamed = text(spec, "package").is_some();
+            let found = match member {
+                Some(member) => Crate::Member(member.crate_name.clone()),
+                None => {
+                    let purl = format!("pkg:cargo/{name}");
+                    Crate::External(out.entity(EntityKind::Package, &purl, &name).key.clone())
+                }
+            };
+            let used_as = match member {
+                // Without another name, code uses the name of the library.
+                Some(member) if !renamed => member.crate_name.clone(),
+                _ => dependency.alias.replace('-', "_"),
+            };
+            crates
+                .entry(package.directory.clone())
+                .or_default()
+                .entry(used_as)
+                .and_modify(|known| {
+                    if known.as_ref() != Some(&found) {
+                        *known = None;
+                    }
+                })
+                .or_insert(Some(found));
 
             let target = if let Some(member) = member {
                 out.entity(EntityKind::Package, &member.name, &member.name)
@@ -530,6 +558,7 @@ pub fn extract_manifests(
     ManifestOutput {
         batch: out.batch,
         errors,
+        crates,
     }
 }
 
