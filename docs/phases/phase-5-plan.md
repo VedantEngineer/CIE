@@ -254,6 +254,16 @@ this is true:
 
 ### For the Phase 5 report
 
+Where the tests of step 5 differ from section 2:
+
+- **Test 10** compares with everything that the two revisions hold, read by other, simpler code.
+  Test 1 shows that they hold what a fresh index finds. The cases "Git revision removed" and "the
+  same copy restored twice" follow with steps 7 and 6, which build them.
+- **Test 1** now compares each two states of its series in both directions, and a reader who knows
+  only the events must arrive at the same entities.
+- One mistake that was put in on purpose passed all of the series: a relationship that two files
+  show counted as gone when one of them changed. It has a test of its own now.
+
 Where the tests of step 4 differ from section 2:
 
 - **Test 1** makes its series itself, always the same for one seed, and not with `proptest`. A

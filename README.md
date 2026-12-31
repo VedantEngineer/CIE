@@ -49,7 +49,7 @@ its ID. A separate content hash shows that the body changed. See
 | 2 | Parsing Rust, storing the graph | Done |
 | 3 | Calls, references, dependencies, test links, graph traversal | Done |
 | 4 | Documents and search | Done |
-| 5 | Incremental indexing, one SQLite file for each project | In progress, step 4 of 8 finished ([plan](docs/phases/phase-5-plan.md)) |
+| 5 | Incremental indexing, one SQLite file for each project | In progress, step 5 of 8 finished ([plan](docs/phases/phase-5-plan.md)) |
 | 6 | HTTP API, worker and Rust SDK | Not started |
 | 7–8 | Monitoring and coding-agent integrations | Not started |
 
@@ -81,6 +81,11 @@ its ID. A separate content hash shows that the body changed. See
   was made for an older state, so nobody's work is lost. Stages run in the background after a
   short pause. Meanwhile the last finished version answers, and each answer says how old it is
   and what is still missing.
+- Compares any two versions: which files, functions and relationships were added, removed,
+  moved or changed. On request it also guesses renames, for example that `src/tests.rs` became
+  `src/tests/old.rs`.
+- Tells other programs what changed. After each save, an event names the functions that differ,
+  and a reader who missed events notices it.
 - Goes on after a crash. A stage that failed keeps its reason and is not repeated without need.
   Several programs can share a project; one runs the stages, and another takes over when it ends.
 - Accepts a fact only from a component that the project permits to state it. `Verified` facts
@@ -133,7 +138,14 @@ you want to see:
 cargo run --release -p cie-graph-integration --example index_project -- path/to/project my_crate::my_function
 ```
 
-With `CIE_WATCH=1` it goes on and says, after each save, when names and calls are up to date.
+With `CIE_WATCH=1` it goes on and says, after each save, what changed and when names and calls
+are up to date.
+
+This compares two folders that hold an older and a newer state of a project:
+
+```sh
+cargo run --release -p cie-graph-integration --example compare_folders -- path/to/older path/to/newer
+```
 
 The index stays in `target/cie-data`, or in the folder that `CIE_DATA`
 names, so a second start answers at once.

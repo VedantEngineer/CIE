@@ -269,6 +269,34 @@ need copies ([ADR 0022](0022-storage-in-sqlite.md)).
 - To compare calls, both revisions need a run of rust-analyzer, 41 to 53 s for a commit of CIE.
 - How long a comparison takes has not been measured.
 
+## Notes from building it
+
+Sections 1 to 3 are built. Decided on the way, where the text above left room:
+
+- **The adapter works out events itself.** ADR 0022, section 14, wanted those who accept and
+  publish to hand them over. Now each change goes through one function of the adapter, which
+  looks what answers before and after it. So no caller can forget an event. The rules for
+  comparing stay in `cie-sync`.
+- **A change with events is made twice.** The first time shows what would answer and is taken
+  back. Then the lists are worked out while others may write, and the change is made again with
+  them. Undo and publishing need this, saving a new state does not.
+- **"More than half"** is meant strictly: two of four items are not enough.
+- **Whose results answer.** The project file keeps the numbers of the CIE that runs its stages. Events
+  follow these numbers, whichever program writes them. If the next one to run stages has other
+  numbers, events begin anew. A program that only reads changes nothing.
+- **The check of a file** also finds missing events, and events that do not lead to what answers
+  now.
+- **Continuing a list** gives only that list. It fails if the question, or a result of either
+  side, is another one.
+- **A question about a file** (`src/tests.rs`) is one about its module. For the benchmark, q10 and
+  q11 therefore count only renamed modules.
+
+**Trial with the finished code.** The three labelled renames are found, with 56, 47 and 3
+functions. Between the state of CIE before Phase 5 and the end of step 4, 155 files differ, and
+the rule reported 12 renames. All 12 have the same code and were judged right by their names. A
+comparison of these two states, with about 3,500 entities in the newer one, took 0.8 s on the
+owner's laptop.
+
 ## Not decided here
 
 - How events reach other programs (Phase 6), and who may report a deployment.
