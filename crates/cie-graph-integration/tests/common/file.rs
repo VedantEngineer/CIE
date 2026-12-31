@@ -289,6 +289,7 @@ pub struct Everything {
     chunks: Vec<RevisionChunk>,
     words: BTreeMap<String, Words>,
     vectors: BTreeMap<String, Vec<f32>>,
+    coverage: Vec<StageCoverage>,
 }
 
 impl Everything {
@@ -302,6 +303,11 @@ impl Everything {
         Self {
             facts: snapshot.facts().await.unwrap(),
             words: snapshot.words(&texts).await.unwrap(),
+            coverage: [&snapshot.syntax_result]
+                .into_iter()
+                .chain(&snapshot.semantic_result)
+                .map(|result| result.coverage.clone())
+                .collect(),
             chunks,
             vectors,
         }

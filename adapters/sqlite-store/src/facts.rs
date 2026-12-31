@@ -385,14 +385,14 @@ async fn publish(
     }
     drop(reader);
     if !new.is_empty() {
-        let mut transaction = project.write().await?;
+        let mut transaction = project.write_patiently().await?;
         for (_, set) in &new {
             insert_entities(&mut transaction, set).await?;
         }
         transaction.commit().await?;
     }
     for (hash, set) in new {
-        let mut transaction = project.write().await?;
+        let mut transaction = project.write_patiently().await?;
         if set_no(&mut transaction, hash).await?.is_none() {
             let numbers = &mut Numbers::default();
             insert_set(&mut transaction, facts, hash, set, numbers).await?;
@@ -400,7 +400,7 @@ async fn publish(
         transaction.commit().await?;
     }
 
-    let mut transaction = project.write().await?;
+    let mut transaction = project.write_patiently().await?;
     let mut result = result.clone();
     // Compared here, so that no change can come between the comparison and the result.
     let now = settings::load(&mut transaction).await?;
@@ -471,7 +471,7 @@ async fn take_over(
     input: &StageInput,
     code: &str,
 ) -> Result<bool> {
-    let mut transaction = project.write().await?;
+    let mut transaction = project.write_patiently().await?;
     let revision = known_revision(&mut transaction, revision).await?;
     let permissions = settings::load(&mut transaction).await?.permissions;
     let permissions = permissions.fingerprint(stage);

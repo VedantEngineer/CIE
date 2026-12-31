@@ -102,7 +102,7 @@ pub async fn publish(
     space: &SpaceId,
     result: &StageResult,
 ) -> Result<()> {
-    let mut transaction = project.write().await?;
+    let mut transaction = project.write_patiently().await?;
     let revision = known_revision(&mut transaction, revision).await?;
     let number = known_space(&mut transaction, space).await?;
     let sql = "SELECT count(*) FROM result r JOIN result_set l USING (result_no) \
@@ -171,7 +171,7 @@ async fn missing(project: &Project, space: &SpaceId, texts: &[&str]) -> Result<V
 }
 
 async fn store(project: &Project, space: &SpaceId, vectors: &[(&str, Embedding)]) -> Result<()> {
-    let mut transaction = project.write().await?;
+    let mut transaction = project.write_patiently().await?;
     let space = known_space(&mut transaction, space).await?;
     for (text, embedding) in vectors {
         let numbers = embedding.vector.iter();

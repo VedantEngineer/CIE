@@ -100,3 +100,36 @@ fn belongs_to(output: &mut AdapterOutput, revision: &RevisionId) {
         relationship.evidence.sort();
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use cie_core::{Gap, GapReason};
+
+    #[test]
+    fn a_file_is_known_as_long_as_it_is_used_and_was_read_to_its_end() {
+        let memory = Memory::default();
+        let revision = RevisionId::from_raw("r");
+        memory.begin();
+        for (key, reason) in [
+            ("late", GapReason::TimeLimit),
+            ("deep", GapReason::NestingLimit),
+        ] {
+            let output = AdapterOutput {
+                errors: vec![Gap::new("a.rs", reason, "")],
+                ..AdapterOutput::default()
+            };
+            memory.keep(key.into(), &output);
+        }
+        assert!(memory.recall("late", &revision).is_none());
+        for _ in 0..3 * ROUNDS {
+            memory.begin();
+            assert!(memory.recall("deep", &revision).is_some());
+        }
+        for _ in 0..=ROUNDS {
+            memory.begin();
+        }
+        assert!(memory.recall("deep", &revision).is_none());
+        assert_eq!(memory.parsed(), 2);
+    }
+}

@@ -49,7 +49,7 @@ revision_no IN (SELECT m.revision_no FROM reference_move m WHERE m.reference LIK
  WHERE n.reference = m.reference AND n.number > m.number AND n.saved = 1)))";
 
 pub async fn recover(project: &Project) -> Result<()> {
-    let mut transaction = project.write().await?;
+    let mut transaction = project.write_patiently().await?;
     let sql = format!("DELETE FROM attempt WHERE NOT {CURRENT}");
     let query = sqlx::query(AssertSqlSafe(sql));
     query.execute(&mut *transaction).await?;
@@ -73,7 +73,7 @@ pub async fn recover(project: &Project) -> Result<()> {
 }
 
 pub async fn release(project: &Project) -> Result<()> {
-    let mut transaction = project.write().await?;
+    let mut transaction = project.write_patiently().await?;
     let sql = "UPDATE attempt SET state = ?, starts = max(starts - 1, 0), time = ? \
                WHERE state = ?";
     sqlx::query(sql)
@@ -321,7 +321,7 @@ pub async fn begin(
     stage: Stage,
     input: &str,
 ) -> Result<()> {
-    let mut transaction = project.write().await?;
+    let mut transaction = project.write_patiently().await?;
     let number = known_revision(&mut transaction, revision).await?;
     // A request forgets the input, and with it the starts.
     let sql = "INSERT INTO attempt (revision_no, stage, state, input, starts, reason, time) \
@@ -346,7 +346,7 @@ pub async fn fail(
     input: Option<&str>,
     reason: &str,
 ) -> Result<()> {
-    let mut transaction = project.write().await?;
+    let mut transaction = project.write_patiently().await?;
     let number = known_revision(&mut transaction, revision).await?;
     let sql = "INSERT INTO attempt (revision_no, stage, state, input, starts, reason, time) \
                VALUES (?1, ?2, ?3, ?4, 0, ?5, ?6) ON CONFLICT DO UPDATE \
@@ -382,7 +382,7 @@ pub async fn finish(project: &Project, revision: &RevisionId, stage: Stage) -> R
     if attempt_of(project, revision, stage).await?.is_none() {
         return Ok(());
     }
-    let mut transaction = project.write().await?;
+    let mut transaction = project.write_patiently().await?;
     let number = known_revision(&mut transaction, revision).await?;
     forget_attempt(&mut transaction, number, stage).await?;
     Ok(transaction.commit().await?)
@@ -400,7 +400,7 @@ pub async fn mark_outdated(project: &Project, revision: &RevisionId, value: bool
     if !found.is_some_and(|(_, result)| differs(&result)) {
         return Ok(());
     }
-    let mut transaction = project.write().await?;
+    let mut transaction = project.write_patiently().await?;
     let sql = "UPDATE result SET outdated = ?1 \
                WHERE revision_no = ?2 AND stage = 1 AND (?1 OR final = 1)";
     let query = sqlx::query(sql).bind(value).bind(number);

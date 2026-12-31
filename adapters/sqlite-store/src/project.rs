@@ -17,6 +17,16 @@ const READER_CACHE_KB: i64 = 8 * 1024;
 /// How long a writer waits for its turn.
 const PATIENCE: Duration = Duration::from_secs(5);
 
+/// The same for a finished result. Whoever writes as long as this must have hung.
+const LONG_PATIENCE: Duration = Duration::from_secs(300);
+
+/// Another connection writes, or in this program one has waited long for its turn.
+fn is_busy(error: &sqlx::Error) -> bool {
+    let code = error.as_database_error().and_then(|error| error.code());
+    let code = code.and_then(|code| code.parse::<i64>().ok());
+    matches!(error, sqlx::Error::PoolTimedOut) || code.is_some_and(|code| code & 0xff == 5)
+}
+
 pub struct Project {
     scope: TenantScope,
     writer: SqlitePool,
@@ -255,6 +265,19 @@ impl Project {
         let mut transaction = self.readers.begin().await?;
         self.guard(&mut transaction).await?;
         Ok(transaction)
+    }
+
+    /// For the program that runs the stages: tries again as long as others write. What took
+    /// minutes to compute must not be lost because it had to wait.
+    pub async fn write_patiently(&self) -> Result<Transaction<'static, Sqlite>> {
+        let start = std::time::Instant::now();
+        loop {
+            match self.write().await {
+                Err(StoreError::Database(error))
+                    if is_busy(&error) && start.elapsed() < LONG_PATIENCE => {}
+                done => return done,
+            }
+        }
     }
 
     pub async fn write(&self) -> Result<Transaction<'static, Sqlite>> {
