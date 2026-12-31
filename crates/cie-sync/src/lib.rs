@@ -7,7 +7,10 @@ mod index;
 mod project;
 mod store;
 
-pub use facts::{CheckInput, CheckedFacts, FactSet, SetChunk, SetEvidence, SetRelationship, check};
+pub use facts::{
+    CheckInput, CheckedFacts, FactSet, NORMALISER_NUMBER, SET_FORMAT, SetChunk, SetEvidence,
+    SetRelationship, check,
+};
 pub use index::{EmbeddingOutcome, IndexReport, Indexer, Outcome, SyncError, numbers};
 pub use project::Project;
 pub use store::{StageCoverage, StageInput, StageResult, StoreError, StoreResult, SyncStore};

@@ -15,7 +15,10 @@ use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet};
 
 /// Raise it when the same facts would be divided or written differently.
-const SET_FORMAT: &str = "3";
+pub const SET_FORMAT: &str = "3";
+/// Raise it when `check` would merge, normalise or refuse the same facts differently. It covers
+/// `normalize_batch` and `validate_batch` too.
+pub const NORMALISER_NUMBER: &str = "1";
 
 /// Evidence without its revision, which a set does not know.
 #[derive(Debug, Clone, PartialEq, Serialize)]

@@ -7,7 +7,9 @@ use crate::{Result, SqliteStore, StoreError, vectors};
 use async_trait::async_trait;
 use cie_core::{ArtifactId, ChunkId, EntityKey, RevisionId, Stage, TenantScope};
 use cie_indexing::{EmbeddingProvider, SpaceId, SpaceStatus, words_of_text};
-use cie_sync::{CheckedFacts, FactSet, SetChunk, StageInput, StageResult, StoreResult, SyncStore};
+use cie_sync::{
+    CheckedFacts, FactSet, SET_FORMAT, SetChunk, StageInput, StageResult, StoreResult, SyncStore,
+};
 use sqlx::{Row, SqliteConnection};
 use std::collections::{BTreeMap, HashMap};
 
@@ -189,11 +191,13 @@ async fn insert_set(
         Some(file) => Some(place_of(connection, file).await?),
         None => None,
     };
-    let sql = "INSERT INTO fact_set (hash, stage, artifact_no) VALUES (?, ?, ?) RETURNING set_no";
+    let sql = "INSERT INTO fact_set (hash, stage, artifact_no, format) VALUES (?, ?, ?, ?) \
+               RETURNING set_no";
     let set_no: i64 = sqlx::query_scalar(sql)
         .bind(bytes(hash)?)
         .bind(stage_no(facts.stage()))
         .bind(place.as_ref().map(|(number, _)| number))
+        .bind(SET_FORMAT)
         .fetch_one(&mut *connection)
         .await?;
     for entity in &set.entities {

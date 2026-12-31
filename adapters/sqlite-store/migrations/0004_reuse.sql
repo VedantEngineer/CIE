@@ -1,0 +1,8 @@
+-- When a result may be used again, and who may prove (ADR 0024). Everything is computed again
+-- once. Files, revisions, references, texts and vectors stay.
+DELETE FROM result;
+DELETE FROM fact_set;
+
+-- The number of the format in which the set was divided and written. Only sets in the present
+-- one can be compared with their hash.
+ALTER TABLE fact_set ADD COLUMN format TEXT NOT NULL DEFAULT '' CHECK (format <> '');

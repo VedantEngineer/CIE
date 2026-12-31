@@ -10,8 +10,8 @@ use cie_core::{
 use cie_evidence::ProducerRegistration;
 use cie_graph::{Direction, TraversalRequest, find_entities, find_paths, traverse_levels};
 use cie_indexing::{
-    Embedding, EmbeddingProvider, HashingEmbedding, MemoryVectorStore, RevisionChunk, VectorSearch,
-    VectorStore, Words,
+    Embedding, EmbeddingProvider, HashingEmbedding, MemoryVectorStore, RevisionChunk, SpaceId,
+    VectorSearch, VectorStore, Words,
 };
 use cie_ingestion::{
     ChangeSet, IngestRules, LocalFilesystemConnector, SourceConnector, SourceRef, accept_state,
@@ -23,6 +23,7 @@ use cie_sqlite_store::SqliteStore;
 use cie_sync::{Indexer, Outcome};
 use common::file::{Guesses, scope};
 use common::registrations;
+use sqlx::{ConnectOptions, Connection};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -42,6 +43,44 @@ struct Bench {
     data: tempfile::TempDir,
     store: SqliteStore,
     provider: Guesses,
+    model: Counting,
+}
+
+/// The stand-in for a model, which counts the texts it is asked for.
+#[derive(Default)]
+struct Counting {
+    texts: AtomicUsize,
+    /// Prepares its vectors as a later CIE might.
+    newer: bool,
+}
+
+#[async_trait::async_trait]
+impl EmbeddingProvider for Counting {
+    fn model(&self) -> &str {
+        HashingEmbedding.model()
+    }
+
+    fn dimension(&self) -> usize {
+        HashingEmbedding.dimension()
+    }
+
+    fn space(&self) -> SpaceId {
+        let SpaceId(space) = HashingEmbedding.space();
+        SpaceId(if self.newer {
+            space + ":vectors=2"
+        } else {
+            space
+        })
+    }
+
+    async fn embed_documents(&self, texts: &[&str]) -> cie_indexing::Result<Vec<Embedding>> {
+        self.texts.fetch_add(texts.len(), Ordering::Relaxed);
+        HashingEmbedding.embed_documents(texts).await
+    }
+
+    async fn embed_query(&self, text: &str) -> cie_indexing::Result<Embedding> {
+        HashingEmbedding.embed_query(text).await
+    }
 }
 
 fn editor() -> RevisionRef {
@@ -69,6 +108,7 @@ impl Bench {
             store: SqliteStore::new(data.path()),
             data,
             provider: Guesses::default(),
+            model: Counting::default(),
         };
         bench.write(
             "Cargo.toml",
@@ -92,7 +132,7 @@ impl Bench {
         let indexer = Indexer {
             store: &self.store,
             provider: &self.provider,
-            embedder: Some(&HashingEmbedding),
+            embedder: Some(&self.model),
             trusted: &[],
         };
         let report = indexer.index(&self.scope, &revision).await.unwrap();
@@ -148,6 +188,7 @@ async fn fresh(bench: &Bench) -> Everything {
         data: tempfile::tempdir().unwrap(),
         store: SqliteStore::new(bench.data.path().join("fresh").join(uuid())),
         provider: Guesses::default(),
+        model: Counting::default(),
     };
     let state = read(&bench.scope, bench.tree.path()).await;
     for file in &state.files {
@@ -230,6 +271,65 @@ async fn a_document_does_not_start_the_semantic_stage_but_a_download_does() -> T
     let (_, syntax, semantic) = bench.save().await;
     assert_eq!((syntax, semantic), (Outcome::Present, Outcome::Computed));
     assert_ne!(first, second);
+    Ok(())
+}
+
+/// Changes the file behind the back of the store, which must be closed.
+async fn direct(bench: &Bench, sql: &[&'static str]) {
+    let mut files = vec![bench.data.path().to_path_buf()];
+    let mut database = None;
+    while let Some(path) = files.pop() {
+        if path.is_dir() {
+            files.extend(std::fs::read_dir(&path).unwrap().map(|e| e.unwrap().path()));
+        } else if path.extension().is_some_and(|end| end == "db") {
+            database = Some(path);
+        }
+    }
+    let options = sqlx::sqlite::SqliteConnectOptions::new().filename(database.unwrap());
+    let mut connection = options.connect().await.unwrap();
+    for sql in sql {
+        sqlx::query(*sql).execute(&mut connection).await.unwrap();
+    }
+    connection.close().await.unwrap();
+}
+
+#[tokio::test]
+async fn sets_of_an_older_format_are_made_again_but_no_vector_is() -> Test {
+    let bench = Bench::new();
+    bench.write("src/lib.rs", "pub fn a() {}\npub fn user() { a(); }\n");
+    bench.save().await;
+    let texts = bench.model.texts.load(Ordering::Relaxed);
+    assert!(texts > 0);
+    bench.store.close().await;
+    // What a CIE with another format would have left.
+    let older = [
+        "UPDATE result SET numbers = replace(numbers, 'sets=', 'sets=0') WHERE stage < 2",
+        "UPDATE fact_set SET format = '0', hash = randomblob(32)",
+    ];
+    direct(&bench, &older).await;
+    let found = bench.store.check(&bench.scope).await?;
+    assert_eq!(found, Vec::<String>::new());
+    assert!(bench.store.older_sets(&bench.scope).await? > 0);
+    assert_eq!(bench.callers("demo::a").await, None);
+
+    let (_, syntax, semantic) = bench.save().await;
+    assert_eq!((syntax, semantic), (Outcome::Computed, Outcome::Computed));
+    assert_eq!(bench.callers("demo::a").await.unwrap(), ["demo::user"]);
+    assert_eq!(bench.model.texts.load(Ordering::Relaxed), texts);
+
+    // Vectors that are prepared in another way are made again, without anybody's help.
+    let bench = Bench {
+        model: Counting {
+            newer: true,
+            ..Default::default()
+        },
+        ..bench
+    };
+    let (_, syntax, semantic) = bench.save().await;
+    assert_eq!((syntax, semantic), (Outcome::Present, Outcome::Present));
+    assert_eq!(bench.model.texts.load(Ordering::Relaxed), texts);
+    let active = cie_retrieval::Snapshots::active_model(&bench.store, &bench.scope).await?;
+    assert_eq!(active, Some(bench.model.space()));
     Ok(())
 }
 
@@ -399,7 +499,11 @@ async fn child_that_indexes_until_it_is_killed() {
 async fn a_killed_program_leaves_whole_stages_only() -> Test {
     let (data, s) = (tempfile::tempdir()?, scope("project-file"));
     let mut answered = 0;
-    for round in 0..8u64 {
+    for round in 0..40u64 {
+        // On a busy computer the first programs may not get far enough to index anything.
+        if round >= 8 && answered > 0 {
+            break;
+        }
         let mut child = std::process::Command::new(std::env::current_exe()?)
             .args(["--exact", "child_that_indexes_until_it_is_killed"])
             .env(CHILD, data.path())

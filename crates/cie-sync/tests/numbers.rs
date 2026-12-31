@@ -2,7 +2,7 @@
 //! (ADR 0021, section 4).
 
 use cie_core::{ProjectId, RevisionId, Stage, TenantId, TenantScope};
-use cie_indexing::words_of_text;
+use cie_indexing::{Embedding, checked, words_of_text};
 use cie_semantic::resolve;
 use cie_sync::{CheckInput, Project, check, numbers};
 use std::collections::BTreeMap;
@@ -49,8 +49,10 @@ const FILES: [(&str, &str); 7] = [
 
 /// The numbers, and the hash of everything found with them. If only the hash is new, raise the
 /// number of the part you changed: `PARSER_NUMBER`, `MANIFEST_NUMBER`, `READER_NUMBER`,
-/// `RESOLVER_NUMBER`, `CHUNKER_VERSION`, `SPLITTER_NUMBER`, or `GRAPH_MODEL_VERSION` for all of them. Then write both here.
-const RECORDED: [(&str, &str); 2] = [
+/// `RESOLVER_NUMBER`, `CHUNKER_VERSION`, `SPLITTER_NUMBER`, `NORMALISER_NUMBER`, `SET_FORMAT`,
+/// `VECTOR_NUMBER`, or `GRAPH_MODEL_VERSION` for all facts. Then **add** both at the end. Never
+/// change or remove an old line: results with these numbers are stored on computers of others.
+const RECORDED: [(&str, &str); 5] = [
     (
         "graph=4 parser=3 manifests=1 documents=2 chunker=1 splitter=1 \
          bytes=8388608 milliseconds=2000 nodes=200000 depth=256",
@@ -61,7 +63,65 @@ const RECORDED: [(&str, &str); 2] = [
          bytes=8388608 milliseconds=2000 nodes=200000 depth=256",
         "c534eaa93c1674cca6f742a2a4b6d5750da99caf2139723201c8c1f838fdbaea",
     ),
+    (
+        "graph=4 parser=3 manifests=1 normaliser=1 sets=3 documents=2 chunker=1 splitter=1 \
+         bytes=8388608 milliseconds=2000 nodes=200000 depth=256",
+        "d21639cdad775f9f3f6d77bf1b34f4df0de91ad960aba9f6dce02527eeb3bf4b",
+    ),
+    (
+        "graph=4 parser=3 manifests=1 normaliser=1 sets=3 resolver=1 \
+         bytes=8388608 milliseconds=2000 nodes=200000 depth=256",
+        "c534eaa93c1674cca6f742a2a4b6d5750da99caf2139723201c8c1f838fdbaea",
+    ),
+    (
+        "vectors=1",
+        "32f5bcdef1b5aacdbe1a98eaee98f5edb63ab50c98e5d8fc27df2bbdf7823f3f",
+    ),
 ];
+
+/// What is wrong with the records, or with what was found now.
+fn fault(records: &[(&str, &str)], found: &[(String, String)]) -> Option<String> {
+    let mut hashes = BTreeMap::new();
+    for (numbers, hash) in records {
+        if hashes
+            .insert(*numbers, *hash)
+            .is_some_and(|old| old != *hash)
+        {
+            return Some(format!("two different results have the numbers {numbers}"));
+        }
+    }
+    let missing = found.iter().find(|(numbers, hash)| {
+        let recorded = hashes.get(numbers.as_str());
+        recorded != Some(&hash.as_str())
+    })?;
+    Some(format!("not recorded: {missing:#?}"))
+}
+
+#[test]
+fn one_number_never_stands_for_two_results() {
+    let found = |hash: &str| [("parser=1".to_owned(), hash.to_owned())];
+    assert_eq!(fault(&[("parser=1", "a")], &found("a")), None);
+    assert!(fault(&[("parser=1", "a")], &found("b")).is_some());
+    // Adding the second result under the old numbers does not help.
+    let both = [("parser=1", "a"), ("parser=1", "b")];
+    assert!(fault(&both, &found("b")).is_some());
+    let raised = [("parser=0", "a"), ("parser=1", "b")];
+    assert_eq!(fault(&raised, &found("b")), None);
+}
+
+/// The model is asked nothing here: only what CIE does with its answer counts.
+fn vectors() -> String {
+    let embedding = |vector: &[f32]| Embedding {
+        vector: vector.to_vec(),
+        truncated: false,
+    };
+    let given = [[3.0, 4.0, 0.0], [0.1, -0.7, 1e-3]];
+    let given = given.iter().map(|vector| embedding(vector)).collect();
+    let made = checked(given, 2, 3).unwrap();
+    let bytes = made.iter().flat_map(|e| &e.vector);
+    let bytes: Vec<u8> = bytes.flat_map(|number| number.to_le_bytes()).collect();
+    cie_ingestion::content_hash(&bytes)
+}
 
 #[test]
 fn other_facts_need_another_number() {
@@ -118,7 +178,6 @@ fn other_facts_need_another_number() {
         let hash = cie_ingestion::content_hash(hashes.join("\n").as_bytes());
         found.push((numbers(stage), hash));
     }
-    for ((numbers, hash), recorded) in found.iter().zip(RECORDED) {
-        assert_eq!((numbers.as_str(), hash.as_str()), recorded, "{found:#?}");
-    }
+    found.push((numbers(Stage::Vectors), vectors()));
+    assert_eq!(fault(&RECORDED, &found), None, "{found:#?}");
 }

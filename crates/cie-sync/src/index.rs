@@ -1,6 +1,6 @@
 //! Runs the stages of one revision, one after another.
 
-use crate::facts::{CheckInput, check};
+use crate::facts::{CheckInput, NORMALISER_NUMBER, SET_FORMAT, check};
 use crate::project::Project;
 use crate::store::{StageCoverage, StageInput, StageResult, StoreError, SyncStore};
 use cie_core::ids::{derive_artifact_id, derive_id};
@@ -9,7 +9,7 @@ use cie_core::{
     TenantScope,
 };
 use cie_evidence::ProducerRegistration;
-use cie_indexing::{Chunk, EmbeddingProvider, embed_missing};
+use cie_indexing::{Chunk, EmbeddingProvider, SpaceStatus, embed_missing};
 use cie_ingestion::{IngestionError, RevisionStore, content_hash};
 use cie_parsing::ParseLimits;
 use cie_semantic::{SemanticError, SemanticProvider};
@@ -82,22 +82,24 @@ fn hash(domain: &str, fields: &[(String, String)]) -> String {
     derive_id(domain, &fields).to_hex().to_string()
 }
 
-/// Raised numbers and changed limits make older results useless.
+/// Raised numbers and changed limits make older results useless. Every part of CIE's code that
+/// can change a result belongs to exactly one of them (ADR 0024, section 1).
 pub fn numbers(stage: Stage) -> String {
-    let splitter = ("splitter", cie_indexing::SPLITTER_NUMBER.to_owned());
     if stage == Stage::Vectors {
-        return format!("{}={}", splitter.0, splitter.1);
+        return format!("vectors={}", cie_indexing::VECTOR_NUMBER);
     }
     let limits = ParseLimits::default();
     let mut parts = vec![
         ("graph", cie_graph::GRAPH_MODEL_VERSION.to_string()),
         ("parser", cie_parsing::PARSER_NUMBER.to_owned()),
         ("manifests", cie_parsing::MANIFEST_NUMBER.to_owned()),
+        ("normaliser", NORMALISER_NUMBER.to_owned()),
+        ("sets", SET_FORMAT.to_owned()),
     ];
     if stage == Stage::Syntax {
         parts.push(("documents", cie_documents::READER_NUMBER.to_owned()));
         parts.push(("chunker", cie_indexing::CHUNKER_VERSION.to_owned()));
-        parts.push(splitter);
+        parts.push(("splitter", cie_indexing::SPLITTER_NUMBER.to_owned()));
     } else {
         parts.push(("resolver", cie_semantic::RESOLVER_NUMBER.to_owned()));
     }
@@ -321,7 +323,8 @@ impl<S: SyncStore + RevisionStore> Indexer<'_, S> {
     }
 
     /// Whether the project may be embedded with this model. A project without an active
-    /// model takes this one; another model must have been enabled before.
+    /// model takes this one, and so does one whose active model is the same, but with vectors
+    /// that an older CIE prepared. Another model must have been enabled before.
     async fn accepts(
         &self,
         scope: &TenantScope,
@@ -329,7 +332,11 @@ impl<S: SyncStore + RevisionStore> Indexer<'_, S> {
     ) -> Result<bool, SyncError> {
         let models = self.store.models(scope).await?;
         let space = embedder.space();
-        if models.iter().any(|model| model.active) {
+        let older = |model: &SpaceStatus| {
+            let same = model.model == embedder.model();
+            same && model.dimension == embedder.dimension() && model.space != space
+        };
+        if models.iter().any(|model| model.active && !older(model)) {
             return Ok(models.iter().any(|model| model.space == space));
         }
         self.store.enable_model(scope, embedder).await?;

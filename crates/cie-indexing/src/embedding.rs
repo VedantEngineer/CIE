@@ -10,9 +10,23 @@ use std::collections::BTreeMap;
 /// Texts sent to the model at once.
 const TEXTS_PER_CALL: usize = 64;
 
+/// Raise it when the same answer of a model would be stored as another vector, by `checked` or
+/// by a store. All vectors are then made again, in another space.
+pub const VECTOR_NUMBER: &str = "1";
+
 /// Identifies a model and its settings; vectors of different spaces are never compared.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct SpaceId(pub String);
+
+impl SpaceId {
+    /// `number` is the `VECTOR_NUMBER`. The first vectors were stored without one.
+    fn of(model: &str, dimension: usize, number: &str) -> Self {
+        match number {
+            "1" => Self(format!("{model}:{dimension}")),
+            number => Self(format!("{model}:{dimension}:vectors={number}")),
+        }
+    }
+}
 
 /// One text as a model sees it.
 #[derive(Debug, Clone, PartialEq)]
@@ -73,7 +87,7 @@ pub trait EmbeddingProvider: Send + Sync {
     fn dimension(&self) -> usize;
 
     fn space(&self) -> SpaceId {
-        SpaceId(format!("{}:{}", self.model(), self.dimension()))
+        SpaceId::of(self.model(), self.dimension(), VECTOR_NUMBER)
     }
 
     /// Exactly one embedding for each text, in the same order. The memory for computing
@@ -164,6 +178,12 @@ mod tests {
         let checked = checked(embeddings.collect(), count, 2);
         let vectors = checked.map(|all| all.into_iter().map(|e| e.vector).collect());
         vectors.map_err(|error| error.to_string())
+    }
+
+    #[test]
+    fn vectors_prepared_differently_are_another_space() {
+        assert_eq!(SpaceId::of("m", 2, "1").0, "m:2");
+        assert_eq!(SpaceId::of("m", 2, "2").0, "m:2:vectors=2");
     }
 
     #[test]

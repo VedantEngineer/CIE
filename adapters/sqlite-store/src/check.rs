@@ -8,6 +8,7 @@ use crate::{Result, StoreError};
 use cie_core::{ArtifactId, Stage};
 use cie_ingestion::RepositoryId;
 use cie_ingestion::ids::{artifact_id, content_hash};
+use cie_sync::SET_FORMAT;
 use sqlx::{Row, SqliteConnection};
 
 pub async fn check(project: &Project) -> Result<Vec<String>> {
@@ -78,7 +79,8 @@ pub async fn check(project: &Project) -> Result<Vec<String>> {
             found.push(format!("{broken} {text}"));
         }
     }
-    let sets: Vec<i64> = sqlx::query_scalar("SELECT set_no FROM fact_set")
+    let sets: Vec<i64> = sqlx::query_scalar("SELECT set_no FROM fact_set WHERE format = ?")
+        .bind(SET_FORMAT)
         .fetch_all(&mut *transaction)
         .await?;
     for set in sets {
@@ -87,6 +89,15 @@ pub async fn check(project: &Project) -> Result<Vec<String>> {
         }
     }
     Ok(found)
+}
+
+/// Sets that another version of CIE wrote in another format. They are healthy as far as anybody
+/// can tell, but answer nothing.
+pub async fn older_sets(project: &Project) -> Result<u64> {
+    let query = sqlx::query_scalar("SELECT count(*) FROM fact_set WHERE format <> ?");
+    let mut transaction = project.read().await?;
+    let count: i64 = query.bind(SET_FORMAT).fetch_one(&mut *transaction).await?;
+    Ok(count as u64)
 }
 
 /// Each counts rows that must not exist.

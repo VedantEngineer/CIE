@@ -140,4 +140,9 @@ impl SqliteStore {
     pub async fn check(&self, scope: &TenantScope) -> Result<Vec<String>> {
         check::check(&*self.project(scope, false).await?).await
     }
+
+    /// How many sets of facts have an older format. `check` cannot compare them.
+    pub async fn older_sets(&self, scope: &TenantScope) -> Result<u64> {
+        check::older_sets(&*self.project(scope, false).await?).await
+    }
 }

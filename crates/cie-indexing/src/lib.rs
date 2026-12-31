@@ -11,7 +11,7 @@ mod words;
 
 pub use chunk::{CHUNKER_VERSION, Chunk, MAX_CHUNK_BYTES, SourceFile, chunk_file};
 pub use embedding::{
-    Embedding, EmbeddingProvider, HashingEmbedding, SpaceId, checked, embed_missing,
+    Embedding, EmbeddingProvider, HashingEmbedding, SpaceId, VECTOR_NUMBER, checked, embed_missing,
 };
 pub use memory::{MemorySearch, MemoryVectorStore};
 pub use rank::{best_first, score_words, similarity};
