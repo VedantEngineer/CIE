@@ -1,10 +1,10 @@
 # ADR 0024: When a result may be used again, and who may prove
 
-- Status: Proposed (2026-12-31), second version after the owner's review. Step 4 of the
-  [Phase 5 plan](../phases/phase-5-plan.md) does not start before this is approved.
+- Status: Accepted (2026-12-31), second version after the owner's review. Its corrections come
+  first in step 4 of the [Phase 5 plan](../phases/phase-5-plan.md).
 - Date: 2026-12-31
 - Needs: [ADR 0021](0021-incremental-indexing.md), [ADR 0022](0022-storage-in-sqlite.md)
-- Would amend: RFC 0001 (`Evidence` and its identifier), ADR 0015 (registered producers), 0021
+- Amends: RFC 0001 (`Evidence` and its identifier), ADR 0015 (registered producers), 0021
   (sections 2, 4 and 5) and 0022 (tables)
 
 ## Context

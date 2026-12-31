@@ -2,6 +2,7 @@
 
 - Status: Accepted (2026-12-31)
 - Date: 2026-12-31
+- Amended by: [ADR 0024](0024-reuse-completeness-and-authority.md) (tables)
 - Needs: [RFC 0003](../rfc/0003-sqlite-and-revisions.md),
   [ADR 0021](0021-incremental-indexing.md)
 - Amends: ADR 0003 (no reference counts), 0006 and 0008 (where file lists and contents are

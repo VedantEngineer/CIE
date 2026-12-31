@@ -2,6 +2,8 @@
 
 - Status: Accepted (2026-12-31)
 - Date: 2026-12-31
+- Amended by: [ADR 0024](0024-reuse-completeness-and-authority.md) (inputs, what a result is built
+  on, incomplete results, permissions)
 - Needs: [RFC 0003](../rfc/0003-sqlite-and-revisions.md), [ADR 0022](0022-storage-in-sqlite.md)
 - Amends: ADR 0006 (identity of a revision, file lists), 0010 (version of a producer), 0011 and
   0015 (where and against what facts are checked), 0016 (imports of external packages), 0019

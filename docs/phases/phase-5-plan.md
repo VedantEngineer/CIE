@@ -68,9 +68,9 @@ both in step 2, where nothing would have read or tested them. Cleaning comes las
 it must know bases (step 4), events (step 5) and deployment records (step 6). Until then
 nothing is cleaned up.
 
-**Step 4 waits.** On 2026-12-31 the owner took step 3 as built and held step 4 back until
-[ADR 0024](../decisions/0024-reuse-completeness-and-authority.md) is approved. Its corrections then
-come first in step 4.
+**Step 4 begins with corrections.** The owner approved
+[ADR 0024](../decisions/0024-reuse-completeness-and-authority.md) on 2026-12-31. Its corrections and
+their tests come first, each as a commit of its own, before any work on the editor.
 
 Rules for all steps:
 
