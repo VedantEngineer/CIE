@@ -23,4 +23,4 @@ pub use model::{
 };
 pub use revision::{ReadinessLevel, RevisionKind, RevisionRef, Stage, TenantScope};
 pub use search::{CandidateSource, ContextBundle, ContextItem, EmbeddingUse, InclusionReason};
-pub use standing::StageState;
+pub use standing::{Newer, StageState, Standing};

@@ -3,15 +3,17 @@
 use crate::facts::load_result;
 use crate::pack::{Place, unpack, unpack_span};
 use crate::project::{Project, bytes, hex, json};
-use crate::revisions::{content, revision_no};
+use crate::revisions::{content, now, revision_no};
+use crate::runs::attempt;
 use crate::vectors::{active, space_no};
 use crate::{Result, SqliteStore, StoreError, settings};
 use async_trait::async_trait;
 use cie_core::ids::derive_relationship_id;
 use cie_core::{
     ArtifactId, Attributes, ChunkId, Entity, EntityKey, Evidence, EvidenceGrade, EvidenceId,
-    EvidenceRef, ExtractionBatch, IndexCoverage, ProducerRef, ReadinessLevel, Reading,
-    Relationship, RevisionId, RevisionRef, RuntimeMode, Stage, SymbolId, TenantScope,
+    EvidenceRef, ExtractionBatch, IndexCoverage, Newer, ProducerRef, ReadinessLevel, Reading,
+    Relationship, RevisionId, RevisionKind, RevisionRef, RuntimeMode, Stage, StageState, Standing,
+    SymbolId, TenantScope,
 };
 use cie_graph::{
     Direction, EntityInfo, FoundEdge, GraphError, GraphLevels, GraphNames, PathInfo,
@@ -63,6 +65,9 @@ pub struct Snapshot {
     deadline: Instant,
     pub syntax_result: StageResult,
     pub semantic_result: Option<StageResult>,
+    standing: Standing,
+    /// The syntax result of the newest state of the reference, if another one answers.
+    newer_syntax: Option<i64>,
     /// Keeps the project open.
     _project: Arc<Project>,
 }
@@ -79,34 +84,80 @@ impl SqliteStore {
         Ok(self.newest(scope, reference, needed).await?.ok())
     }
 
-    /// Without a revision that can answer, the first stage that the newest one lacks; `None`
-    /// if nothing is known of the reference.
+    /// Without a revision that can answer, what the newest one lacks; `None` if nothing is known
+    /// of the reference.
     async fn newest(
         &self,
         scope: &TenantScope,
         reference: &RevisionRef,
         needed: &Needed,
-    ) -> Result<std::result::Result<Snapshot, Option<Stage>>> {
+    ) -> Result<std::result::Result<Snapshot, Option<Newer>>> {
         let deadline = Instant::now() + PATIENCE;
         let project = self.project(scope, false).await?;
         let mut transaction = project.read().await?;
         stop_at(&mut transaction, deadline).await?;
-        let sql = "SELECT r.revision_no, r.id FROM reference_move m \
+        let sql = "SELECT r.revision_no, r.id, m.saved, m.time FROM reference_move m \
                    JOIN revision r USING (revision_no) WHERE m.reference = ? \
                    ORDER BY m.number DESC";
         let moves = sqlx::query(sql)
             .bind(reference.to_string())
             .fetch_all(&mut *transaction)
             .await?;
-        let mut lacks = None;
-        for row in moves {
+        let mut newer = None;
+        let mut newer_no = None;
+        for (at, row) in moves.iter().enumerate() {
+            let number: i64 = row.try_get(0)?;
             let id = RevisionId::from_raw(hex(row.try_get(1)?));
-            match results(&mut transaction, row.try_get(0)?, needed).await? {
-                Ok(found) => return Ok(Ok(found.snapshot(transaction, id, project, deadline))),
-                Err(stage) => lacks = lacks.or(Some(stage)),
+            let missing = match results(&mut transaction, number, needed).await? {
+                Err(stage) => stage,
+                Ok(found) => {
+                    // Saving a state that was typed before moves nothing.
+                    let same = moves[at..]
+                        .iter()
+                        .take_while(|row| row.try_get(0).ok() == Some(number));
+                    let since: i64 = same.last().unwrap_or(row).try_get(3)?;
+                    let newer_syntax = match newer_no {
+                        Some(newer) => results(&mut transaction, newer, &Needed::default())
+                            .await?
+                            .ok()
+                            .map(|newer| newer.syntax.0),
+                        None => None,
+                    };
+                    let semantic = found.semantic.as_ref().filter(|_| needed.semantic);
+                    let outdated = semantic.filter(|(_, result)| result.outdated);
+                    let standing = Standing {
+                        age_ms: (now() - since).max(0) as u64,
+                        finished: found.finished(),
+                        outdated: outdated.map(|_| Stage::Semantic).into_iter().collect(),
+                        newer,
+                    };
+                    let mut snapshot = found.snapshot(transaction, id, project, deadline);
+                    snapshot.standing = standing;
+                    snapshot.newer_syntax = newer_syntax;
+                    return Ok(Ok(snapshot));
+                }
+            };
+            if newer.is_none() {
+                let state = match attempt(&mut transaction, number, missing).await? {
+                    Some(attempt) => attempt.state,
+                    None => {
+                        let is_workspace = reference.kind() == RevisionKind::Workspace;
+                        let is_planned = row.try_get(2)? || missing == Stage::Syntax;
+                        match is_workspace && is_planned {
+                            true => StageState::Waiting,
+                            false => StageState::NotPlanned,
+                        }
+                    }
+                };
+                newer_no = Some(number);
+                newer = Some(Newer {
+                    revision: id,
+                    missing,
+                    state,
+                });
             }
         }
-        Ok(Err(lacks))
+        Ok(Err(newer))
     }
 
     /// `None` if the revision is unknown or its syntax stage is not finished.
@@ -156,7 +207,11 @@ impl Snapshots for SqliteStore {
         };
         match found {
             Ok(snapshot) => Ok(Box::new(snapshot)),
-            Err(Some(stage)) => Err(RetrievalError::NotReady { reference, stage }),
+            Err(Some(newest)) => Err(RetrievalError::NotReady {
+                reference,
+                stage: newest.missing,
+                state: newest.state,
+            }),
             Err(None) => Err(RetrievalError::UnknownRevision(reference)),
         }
     }
@@ -179,9 +234,17 @@ pub(crate) struct Results {
     syntax: (i64, StageResult),
     semantic: Option<(i64, StageResult)>,
     vectors: bool,
+    has_model: bool,
 }
 
 impl Results {
+    fn finished(&self) -> Vec<Stage> {
+        let mut out = vec![Stage::Syntax];
+        out.extend(self.semantic.iter().map(|_| Stage::Semantic));
+        out.extend((self.has_model && self.vectors).then_some(Stage::Vectors));
+        out
+    }
+
     fn snapshot(
         self,
         transaction: Transaction<'static, Sqlite>,
@@ -190,7 +253,13 @@ impl Results {
         deadline: Instant,
     ) -> Snapshot {
         let semantic = self.semantic.as_ref().map(|(number, _)| *number);
+        let standing = Standing {
+            finished: self.finished(),
+            ..Standing::default()
+        };
         Snapshot {
+            standing,
+            newer_syntax: None,
             transaction,
             revision,
             revision_no: self.revision,
@@ -246,6 +315,7 @@ pub(crate) async fn results(
         syntax: (syntax_no, syntax),
         semantic,
         vectors: finished[1],
+        has_model: active.is_some(),
     }))
 }
 
@@ -289,6 +359,14 @@ type Ends = (EntityKey, EntityKey);
 
 impl Snapshot {
     async fn entity_numbers(&mut self, keys: &[EntityKey]) -> Result<HashMap<i64, EntityKey>> {
+        self.numbers_in(self.syntax, keys).await
+    }
+
+    async fn numbers_in(
+        &mut self,
+        syntax: i64,
+        keys: &[EntityKey],
+    ) -> Result<HashMap<i64, EntityKey>> {
         let sql = "SELECT e.entity_no, e.key FROM json_each(?) q \
                    CROSS JOIN entity e ON e.key = unhex(q.value) WHERE EXISTS ( \
                    SELECT 1 FROM set_entity s JOIN result_set l USING (set_no) \
@@ -297,7 +375,7 @@ impl Snapshot {
         let keys = json(&keys)?;
         let rows = sqlx::query(sql)
             .bind(keys)
-            .bind(self.syntax)
+            .bind(syntax)
             .fetch_all(&mut *self.transaction)
             .await?;
         let read = |row: &SqliteRow| {
@@ -758,7 +836,24 @@ impl BlobStore for Snapshot {
     }
 }
 
+#[async_trait]
 impl cie_retrieval::Snapshot for Snapshot {
+    fn standing(&self) -> Standing {
+        self.standing.clone()
+    }
+
+    async fn may_come(&mut self, entity: &EntityKey) -> cie_retrieval::Result<bool> {
+        let Some(newer) = &self.standing.newer else {
+            return Ok(false);
+        };
+        let Some(syntax) = self.newer_syntax else {
+            return Ok(newer.missing == Stage::Syntax);
+        };
+        let keys = [entity.clone()];
+        let found = self.numbers_in(syntax, &keys).await.map_err(failed)?;
+        Ok(!found.is_empty())
+    }
+
     fn revision(&self) -> &RevisionId {
         &self.revision
     }

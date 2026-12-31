@@ -2,14 +2,19 @@
 
 mod common;
 
-use cie_core::{Known, RevisionId, RevisionRef, Stage, StageState, TenantScope};
+use cie_core::{
+    ContextBundle, EmbeddingUse, EntityKey, EvidenceGrade, Known, Newer, RevisionId, RevisionRef,
+    Stage, StageState, TenantScope,
+};
 use cie_evidence::{Permission, Permissions};
-use cie_graph::{Direction, TraversalRequest, find_entities, traverse_levels};
+use cie_graph::{
+    Direction, EntityInfo, NameMatch, TraversalRequest, find_entities, traverse_levels,
+};
 use cie_indexing::{Embedding, EmbeddingProvider, HashingEmbedding, IndexingError, SpaceId};
 use cie_ingestion::{
     Accepted, IngestRules, IngestionError, RevisionStore, WorkspaceChange, accept_change,
 };
-use cie_retrieval::Needed;
+use cie_retrieval::{ContextRequest, Lookup, Needed, RetrievalError, Retriever, SubjectRequest};
 use cie_sqlite_store::SqliteStore;
 use cie_sync::{Indexer, ProjectSettings, Runner, RunnerOptions, SyncStore};
 use common::file::{Everything, Guesses, accept, scope, workspace, write};
@@ -751,6 +756,149 @@ async fn the_log_is_emptied_between_runs() -> Test {
     .await;
     runner.stop();
     running.await?;
+    Ok(())
+}
+
+fn key_of(found: &Lookup<(NameMatch, EntityInfo)>) -> EntityKey {
+    found.found[0].1.key.clone()
+}
+
+/// Test 6 of the plan: which revision answers, and what the answer says about it.
+#[tokio::test]
+async fn an_answer_says_how_old_it_is_and_what_is_missing() -> Test {
+    let mut editor = Editor::open(&[("src/lib.rs", LIB)]).await;
+    let (s, at) = (editor.scope.clone(), workspace());
+    let retriever = Retriever {
+        snapshots: Arc::new(editor.store.clone()),
+        embedder: Some(editor.model.clone()),
+    };
+    let lookup = async |name: &str| retriever.symbol_lookup(&s, &at, name, 1).await;
+    let callers = async |key: &EntityKey| {
+        let request = SubjectRequest {
+            min_grade: EvidenceGrade::Inferred,
+            ..SubjectRequest::new(key.clone())
+        };
+        retriever.impact_of(&s, &at, &request).await
+    };
+    let not_ready = |error: RetrievalError| match error {
+        RetrievalError::NotReady { stage, state, .. } => (stage, state),
+        error => panic!("{error}"),
+    };
+    // Nothing has run yet.
+    let error = lookup("demo::a").await.unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        "workspace:project is not ready yet: the syntax stage is waiting"
+    );
+    let runner = editor.runner();
+    runner.settle().await?;
+    let first = editor.at.clone();
+    let found = lookup("demo::a").await?;
+    let a = key_of(&found);
+    let all = vec![Stage::Syntax, Stage::Semantic, Stage::Vectors];
+    assert_eq!(
+        (found.revision, &found.standing.finished),
+        (first.clone(), &all)
+    );
+    assert_eq!(
+        (found.standing.newer, found.standing.outdated),
+        (None, vec![])
+    );
+    assert!(found.standing.age_ms < 60_000);
+
+    // A function is added and saved. First nothing is finished.
+    let second = format!("{LIB}pub fn b() {{}}\npub fn new() {{ b(); }}\n");
+    let second = editor.save("src/lib.rs", &second).await;
+    let newer = |missing, state| Newer {
+        revision: second.clone(),
+        missing,
+        state,
+    };
+    let found = lookup("demo::b").await?;
+    let waits = newer(Stage::Syntax, StageState::Waiting);
+    assert_eq!(
+        (found.revision, found.standing.newer),
+        (first.clone(), Some(waits.clone()))
+    );
+    let bundle = callers(&a).await?;
+    assert_eq!(
+        (bundle.revision, bundle.standing.newer),
+        (first.clone(), Some(waits.clone()))
+    );
+    // Whether the newer state knows it cannot be said yet.
+    let unknown = EntityKey::from_raw("0".repeat(64));
+    let error = callers(&unknown).await.unwrap_err();
+    assert_eq!(not_ready(error), (Stage::Syntax, StageState::Waiting));
+
+    // Then the names are there, and rust-analyzer fails.
+    *editor.provider.during.lock().unwrap() = Some(Box::new(|_| panic!("on purpose")));
+    editor.model.is_off.store(true, Ordering::SeqCst);
+    runner.settle().await?;
+    let found = lookup("demo::b").await?;
+    assert_eq!((&found.revision, &found.standing.newer), (&second, &None));
+    assert_eq!(found.standing.finished, [Stage::Syntax]);
+    let b = key_of(&found);
+    let (stage, state) = not_ready(callers(&b).await.unwrap_err());
+    assert_eq!(stage, Stage::Semantic);
+    assert!(failed(Some(state)).unwrap().contains("panicked"));
+    let error = callers(&unknown).await.unwrap_err();
+    assert!(matches!(error, RetrievalError::UnknownEntity(key) if key == unknown));
+    let bundle = callers(&a).await?;
+    let newest = bundle.standing.newer.unwrap();
+    assert_eq!(
+        (bundle.revision, newest.missing),
+        (first.clone(), Stage::Semantic)
+    );
+    assert_eq!(bundle.items.len(), 2);
+    assert_eq!(bundle.standing.finished, all);
+
+    // The model cannot be asked, so words answer from the newer state.
+    let ask = ContextRequest::new("new");
+    let error_of = |bundle: &ContextBundle| match &bundle.embedding {
+        EmbeddingUse::Unavailable { reason } => reason.clone(),
+        used => panic!("{used:?}"),
+    };
+    let without = Retriever {
+        snapshots: Arc::new(editor.store.clone()),
+        embedder: None,
+    };
+    let bundle = without.context_for_task(&s, &at, &ask).await?;
+    assert_eq!(bundle.revision, second);
+    assert!(error_of(&bundle).contains("no embedding model"));
+    // With a model the older state answers, because only that one has vectors.
+    let bundle = retriever.context_for_task(&s, &at, &ask).await?;
+    let newest = bundle.standing.newer.unwrap();
+    assert_eq!(
+        (bundle.revision, newest.missing),
+        (first.clone(), Stage::Vectors)
+    );
+    assert!(
+        failed(Some(newest.state))
+            .unwrap()
+            .contains("the model is off")
+    );
+
+    // Unsaved typing does not get calls, and the answer says that none are planned.
+    let typed = editor.type_in("src/lib.rs", LIB.trim_end()).await;
+    runner.settle().await?;
+    let bundle = callers(&a).await?;
+    let newest = bundle.standing.newer.unwrap();
+    assert_eq!((bundle.revision, newest.revision), (first.clone(), typed));
+    assert_eq!(
+        (newest.missing, newest.state),
+        (Stage::Semantic, StageState::NotPlanned)
+    );
+
+    // An outdated result says so where it is used.
+    editor.model.is_off.store(false, Ordering::SeqCst);
+    editor.save("src/lib.rs", LIB).await;
+    editor.provider.set_computer(Known::Value("new".into()));
+    *editor.provider.during.lock().unwrap() = Some(Box::new(|_| panic!("on purpose")));
+    runner.settle().await?;
+    let bundle = callers(&a).await?;
+    assert_eq!((bundle.revision, bundle.standing.newer), (first, None));
+    assert_eq!(bundle.standing.outdated, [Stage::Semantic]);
+    assert_eq!(lookup("demo::a").await?.standing.outdated, []);
     Ok(())
 }
 

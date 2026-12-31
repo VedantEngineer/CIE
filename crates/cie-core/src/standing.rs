@@ -1,5 +1,7 @@
 //! What an answer says about the state it describes (ADR 0021, section 9).
 
+use crate::ids::RevisionId;
+use crate::revision::Stage;
 use serde::{Deserialize, Serialize};
 use std::fmt;
 
@@ -25,4 +27,26 @@ impl fmt::Display for StageState {
             Self::Failed { reason } => write!(f, "has failed: {reason}"),
         }
     }
+}
+
+/// The newest state of a reference, if another one answered.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Newer {
+    pub revision: RevisionId,
+    /// The first stage that the question needs and that is missing there.
+    pub missing: Stage,
+    pub state: StageState,
+}
+
+/// How the revision behind an answer stands to its reference.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Standing {
+    /// Milliseconds since the reference moved to this revision.
+    pub age_ms: u64,
+    /// Sorted.
+    pub finished: Vec<Stage>,
+    /// Stages that the answer used, although another run would find other facts, because
+    /// something on the computer has changed.
+    pub outdated: Vec<Stage>,
+    pub newer: Option<Newer>,
 }

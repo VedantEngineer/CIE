@@ -2,7 +2,7 @@
 
 use crate::{
     EntityKey, EntityKind, EvidenceGrade, ReadinessLevel, Reading, RelationshipKind, RevisionId,
-    SemanticCoverage, SourceSpan,
+    SemanticCoverage, SourceSpan, Standing,
 };
 use serde::{Deserialize, Serialize};
 
@@ -70,6 +70,7 @@ pub enum EmbeddingUse {
 pub struct ContextBundle {
     pub revision: RevisionId,
     pub readiness: ReadinessLevel,
+    pub standing: Standing,
     pub items: Vec<ContextItem>,
     /// A limit left something out.
     pub truncated: bool,

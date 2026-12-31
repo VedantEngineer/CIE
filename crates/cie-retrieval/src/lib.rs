@@ -11,7 +11,7 @@ pub use query::{
 };
 pub use snapshot::{Needed, Snapshot, Snapshots};
 
-use cie_core::Stage;
+use cie_core::{EntityKey, Stage, StageState};
 use thiserror::Error;
 
 #[derive(Debug, Error)]
@@ -24,8 +24,15 @@ pub enum RetrievalError {
     Content(#[from] cie_ingestion::IngestionError),
     #[error("unknown revision {0}")]
     UnknownRevision(String),
-    #[error("{reference} is not ready yet: the {} stage is not finished", stage.as_str())]
-    NotReady { reference: String, stage: Stage },
+    #[error("{reference} is not ready yet: the {} stage {state}", stage.as_str())]
+    NotReady {
+        reference: String,
+        stage: Stage,
+        state: StageState,
+    },
+    /// Neither the revision that answered nor a newer one has it.
+    #[error("unknown entity {0}")]
+    UnknownEntity(EntityKey),
     #[error("storage error: {0}")]
     Storage(String),
 }

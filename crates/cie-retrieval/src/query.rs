@@ -1,11 +1,12 @@
 //! The query types of the architecture.
 
-use crate::Result;
 use crate::rank::{Candidate, Candidates, add_graph, add_list, around, best};
 use crate::snapshot::{Needed, Snapshot, Snapshots};
+use crate::{Result, RetrievalError};
 use cie_core::{
     CandidateSource, ContextBundle, ContextItem, EmbeddingUse, EntityKey, EvidenceGrade, Reading,
-    RelationshipKind, RevisionId, RevisionRef, RuntimeMode, SemanticCoverage, TenantScope,
+    RelationshipKind, RevisionId, RevisionRef, RuntimeMode, SemanticCoverage, Standing,
+    TenantScope,
 };
 use cie_graph::{
     Direction, EntityInfo, NameMatch, PathInfo, TraversalLimits, TraversalRequest, find_entities,
@@ -99,6 +100,7 @@ pub struct NeighborhoodRequest {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Lookup<T> {
     pub revision: RevisionId,
+    pub standing: Standing,
     pub found: Vec<T>,
     pub reading: Reading,
 }
@@ -249,6 +251,7 @@ impl Retriever {
         let mut bundle = ContextBundle {
             revision: snapshot.revision().clone(),
             readiness: snapshot.readiness(),
+            standing: snapshot.standing(),
             items: Vec::new(),
             truncated,
             coverage,
@@ -352,19 +355,29 @@ impl Retriever {
         let mut snapshot = self.snapshots.open(scope, revision, &needed).await?;
         let snapshot = snapshot.as_mut();
         let graph = traverse_levels(snapshot, &traversal).await?;
+        // An empty answer would look as if nothing were connected to it.
+        if graph.nodes.is_empty() {
+            let key = subject.subject.clone();
+            let newer = snapshot.standing().newer;
+            return Err(match newer {
+                Some(newer) if snapshot.may_come(&key).await? => RetrievalError::NotReady {
+                    reference: revision.to_string(),
+                    stage: newer.missing,
+                    state: newer.state,
+                },
+                _ => RetrievalError::UnknownEntity(key),
+            });
+        }
         let mut bundle = ContextBundle {
             revision: snapshot.revision().clone(),
             readiness: snapshot.readiness(),
+            standing: snapshot.standing(),
             items: Vec::new(),
             truncated: graph.truncated(),
             coverage: graph.coverage,
             reading: graph.reading.clone(),
             embedding: EmbeddingUse::NotRequested,
         };
-        // An unknown subject gives an empty answer.
-        if graph.nodes.is_empty() {
-            return Ok(bundle);
-        }
         let order = around(&subject.subject, &graph);
         let all = (order.len(), usize::MAX);
         fill(snapshot, &mut bundle, order, &BTreeMap::new(), all).await?;
@@ -417,6 +430,7 @@ impl Retriever {
 async fn lookup<T>(snapshot: &mut dyn Snapshot, found: Vec<T>) -> Result<Lookup<T>> {
     Ok(Lookup {
         revision: snapshot.revision().clone(),
+        standing: snapshot.standing(),
         found,
         reading: snapshot.reading(false).await?,
     })

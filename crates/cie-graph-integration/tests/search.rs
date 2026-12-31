@@ -574,7 +574,8 @@ async fn names_paths_and_connections_are_looked_up() -> TestResult {
     let found = r.neighborhood(&s, &at, &request).await?;
     assert_eq!(found.items[1].text, "pub fn bark(&self) -> u8 { 7 }");
     request.subject.subject = cie_core::EntityKey::from_raw("unknown");
-    assert!(r.neighborhood(&s, &at, &request).await?.items.is_empty());
+    let unknown = r.neighborhood(&s, &at, &request).await;
+    assert!(matches!(unknown, Err(RetrievalError::UnknownEntity(_))));
     Ok(())
 }
 
