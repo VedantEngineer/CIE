@@ -16,7 +16,7 @@ use cie_ingestion::content_hash;
 use cie_parsing::cargo_manifest::{ManifestFile, cargo_packages, extract_manifests};
 use cie_parsing::imports::connect;
 use cie_parsing::{ExtractionContext, LanguageAdapter, ParseLimits, RustAdapter, SourceArtifact};
-use cie_semantic::{ProjectFile, SemanticFile, SemanticInput, SemanticStats, index_coverage};
+use cie_semantic::{ParsedProject, ProjectFile, SemanticFile, SemanticStats, index_coverage};
 use std::collections::{BTreeMap, BTreeSet};
 
 pub struct Project {
@@ -224,7 +224,7 @@ impl Project {
     }
 
     /// Calls `f` with the input for a semantic provider.
-    pub fn with_input<T>(&self, f: impl FnOnce(&SemanticInput) -> T) -> T {
+    pub fn with_input<T>(&self, f: impl FnOnce(&ParsedProject) -> T) -> T {
         let files: Vec<SemanticFile> = self
             .sources
             .iter()
@@ -235,7 +235,7 @@ impl Project {
                 syntax,
             })
             .collect();
-        f(&SemanticInput {
+        f(&ParsedProject {
             revision: &self.revision,
             files: &files,
             entities: &self.batch.entities,

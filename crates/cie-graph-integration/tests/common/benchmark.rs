@@ -169,11 +169,12 @@ impl Bench {
                 project.documents = Default::default();
             }
             if semantic.is_none() {
-                semantic = Some(provider.index(&project.project_files())?);
+                let input = provider.observe(&project.project_files(), 0)?;
+                semantic = Some((provider.analyze(&input)?, input.producer()));
             }
-            let indexes = semantic.as_deref().unwrap_or_default();
+            let (indexes, indexer) = semantic.as_ref().expect("just indexed");
             let resolved =
-                project.with_input(|input| cie_semantic::resolve(input, indexes, &provider.id()));
+                project.with_input(|input| cie_semantic::resolve(input, indexes, indexer));
             let retriever = Retriever {
                 snapshots: Arc::new(store.clone()),
                 embedder: Some(embedder.clone()),
@@ -201,7 +202,7 @@ impl Bench {
                 chunks: &chunks,
                 coverage: project.coverage(&resolved.stats),
                 semantic: resolved.batch,
-                trusted: registrations(provider.id()),
+                trusted: registrations(indexer.clone()),
             };
             publish(store, &s, &revision, facts).await?;
             let model = embedder.as_ref();
@@ -439,7 +440,12 @@ pub async fn search_quality(embedder: Arc<dyn EmbeddingProvider>, about: Value) 
             "project": name,
             "content_hash": revision_of(&bench.project),
         });
-        return record(&model, dataset, &provider.id().to_string(), vec![set]);
+        return record(
+            &model,
+            dataset,
+            &provider.observe(&[], 0)?.producer().to_string(),
+            vec![set],
+        );
     }
 
     let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/benchmark/walkdir");
@@ -543,7 +549,7 @@ pub async fn search_quality(embedder: Arc<dyn EmbeddingProvider>, about: Value) 
         "project": "walkdir",
         "content_hash": revision_of(&full.project),
     });
-    let provider = provider.id().to_string();
+    let provider = provider.observe(&[], 0)?.producer().to_string();
     record(&model, dataset, &provider, vec![tasks, documentation])?;
     // The first baseline was 0.351; word search has no reason to get worse.
     assert!(labelled[0].recall_10 > 0.34, "{:?}", labelled[0]);

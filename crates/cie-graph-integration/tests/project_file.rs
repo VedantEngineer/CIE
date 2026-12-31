@@ -4,8 +4,8 @@
 mod common;
 
 use cie_core::{
-    EntityKey, EvidenceGrade, ExtractionBatch, RelationshipKind, RevisionId, RevisionRef, Stage,
-    TenantScope,
+    EntityKey, EvidenceGrade, ExtractionBatch, Known, RelationshipKind, RevisionId, RevisionRef,
+    Stage, TenantScope,
 };
 use cie_evidence::ProducerRegistration;
 use cie_graph::{Direction, TraversalRequest, find_entities, find_paths, traverse_levels};
@@ -268,7 +268,7 @@ async fn a_document_does_not_start_the_semantic_stage_but_a_download_does() -> T
     assert_eq!(bench.callers("demo::a").await.unwrap(), ["demo::user"]);
     assert_eq!(everything(&bench, &second).await, fresh(&bench).await);
 
-    *bench.provider.computer.lock().unwrap() = "serde 1.0.2".into();
+    *bench.provider.computer.lock().unwrap() = Known::Value("1.94".into());
     let (_, syntax, semantic) = bench.save().await;
     assert_eq!((syntax, semantic), (Outcome::Present, Outcome::Computed));
     assert_ne!(first, second);
@@ -373,6 +373,19 @@ async fn a_result_that_is_not_final_is_computed_once_more() -> Test {
     assert_eq!((syntax, semantic), (Outcome::Computed, Outcome::Present));
     let (_, syntax, _) = bench.save().await;
     assert_eq!((syntax, runs()), (Outcome::Present, 3));
+    Ok(())
+}
+
+#[tokio::test]
+async fn an_update_of_the_tool_is_noticed_while_the_program_runs() -> Test {
+    let bench = Bench::new();
+    bench.write("src/lib.rs", "pub fn a() {}\npub fn user() { a(); }\n");
+    bench.save().await;
+    *bench.provider.version.lock().unwrap() = "2".into();
+    let (_, syntax, semantic) = bench.save().await;
+    assert_eq!((syntax, semantic), (Outcome::Present, Outcome::Computed));
+    let (_, _, semantic) = bench.save().await;
+    assert_eq!(semantic, Outcome::Present);
     Ok(())
 }
 
@@ -643,7 +656,7 @@ async fn walkdir_answers_from_the_file_what_was_found() -> Test {
     let Some(provider) = rust_analyzer() else {
         return Ok(());
     };
-    let trusted: Vec<ProducerRegistration> = registrations(provider.id());
+    let trusted: Vec<ProducerRegistration> = registrations(provider.observe(&[], 0)?.producer());
     let s = scope("whole");
     let data = tempfile::tempdir()?;
     let store = SqliteStore::new(data.path());

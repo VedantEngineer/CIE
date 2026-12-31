@@ -4,6 +4,7 @@
 
 mod facts;
 mod index;
+mod input;
 mod project;
 mod store;
 
@@ -12,5 +13,6 @@ pub use facts::{
     SetRelationship, check,
 };
 pub use index::{EmbeddingOutcome, IndexReport, Indexer, Outcome, SyncError, numbers};
+pub use input::{BuiltOnTexts, SyntaxInput, VectorInput};
 pub use project::Project;
 pub use store::{StageCoverage, StageInput, StageResult, StoreError, StoreResult, SyncStore};

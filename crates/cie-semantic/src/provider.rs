@@ -1,11 +1,11 @@
 //! Runs `rust-analyzer scip` on a private copy of a revision (ADR 0014, ADR 0016).
 
+use crate::computer;
+use crate::input::{SemanticInput, Tool, needed_files};
 use crate::process::{CommandRunner, ProcessError, ProcessLimits};
-use crate::resolve::{SemanticInput, SemanticOutput, resolve};
 use crate::scip::Index;
-use cie_core::ProducerRef;
+use cie_core::{Content, DuplicateKey, Known, Sorted};
 use prost::Message;
-use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 pub const RUST_ANALYZER_PRODUCER: &str = "cie-rust-analyzer-scip";
@@ -25,6 +25,8 @@ pub enum SemanticError {
     Io(#[from] std::io::Error),
     #[error("unsafe project path: {0:?}")]
     UnsafePath(String),
+    #[error("the input is ambiguous: {0}")]
+    Duplicate(#[from] DuplicateKey),
     #[error("index is larger than {MAX_INDEX_BYTES} bytes")]
     IndexTooLarge,
     #[error("unreadable index: {0}")]
@@ -39,48 +41,49 @@ pub struct ProjectFile<'a> {
     pub bytes: &'a [u8],
 }
 
-/// Resolves definitions and references for one language.
+/// Finds definitions and references for one language. It only reports what it found; the
+/// resolver decides what is accepted.
 pub trait SemanticProvider: Send + Sync {
-    /// Must be registered as a verifier for its facts to be accepted.
-    fn id(&self) -> ProducerRef;
-
-    /// Everything that the result depends on besides CIE's own code, as named values in a
-    /// fixed order. Does not run the analysis.
-    fn inputs(&self, project: &[ProjectFile]) -> Result<Vec<(String, String)>, SemanticError>;
-
-    fn analyze(
+    /// Everything that a run now would use. Does not run the analysis. The tool is asked for its
+    /// version each time, because it can be updated while CIE runs.
+    fn observe(
         &self,
         project: &[ProjectFile],
-        input: &SemanticInput,
-    ) -> Result<SemanticOutput, SemanticError>;
+        forced_runs: u64,
+    ) -> Result<SemanticInput, SemanticError>;
+
+    /// Uses nothing but `input`. Gives one index for each platform it looked at.
+    fn analyze(&self, input: &SemanticInput) -> Result<Vec<Index>, SemanticError>;
 }
 
 #[derive(Debug, Clone)]
 pub struct RustAnalyzerProvider {
     program: PathBuf,
     limits: ProcessLimits,
-    version: String,
     targets: Vec<String>,
 }
 
 impl RustAnalyzerProvider {
-    /// Finds out the version of `program`, which becomes part of the producer
-    /// identity, because another version may resolve differently.
+    /// Fails if `program` cannot be run.
     pub fn detect(
         program: impl Into<PathBuf>,
         limits: ProcessLimits,
     ) -> Result<Self, SemanticError> {
-        let program = program.into();
-        let args = ["--version".to_owned()];
-        let out = CommandRunner::new().run(&program, &args, &std::env::temp_dir(), &[], &limits)?;
-        let text = String::from_utf8_lossy(&out.stdout);
-        let version = text.split_whitespace().nth(1).unwrap_or("unknown");
-        Ok(Self {
-            program,
+        let provider = Self {
+            program: program.into(),
             limits,
-            version: version.to_owned(),
             targets: DEFAULT_TARGETS.map(str::to_owned).to_vec(),
-        })
+        };
+        provider.version(&Known::Absent)?;
+        Ok(provider)
+    }
+
+    fn version(&self, toolchain: &Known<String>) -> Result<String, SemanticError> {
+        let args = ["--version".to_owned()];
+        let env = computer::environment(toolchain);
+        let folder = std::env::temp_dir();
+        let out = CommandRunner::new().run(&self.program, &args, &folder, &env, &self.limits)?;
+        Ok(String::from_utf8_lossy(&out.stdout).trim().to_owned())
     }
 
     /// Replaces the build targets, given as Rust target triples. They need not be
@@ -90,34 +93,10 @@ impl RustAnalyzerProvider {
         self
     }
 
-    /// One index for each target, in order. They run at the same time, each with its
-    /// own process limits. A project without a sign of platform-specific code is the
-    /// same on every target, so it is indexed only for the first.
-    pub fn index(&self, project: &[ProjectFile]) -> Result<Vec<Index>, SemanticError> {
-        let needed = match names_a_platform(project) {
-            true => self.targets.len(),
-            false => 1,
-        };
-        std::thread::scope(|scope| {
-            let runs: Vec<_> = self
-                .targets
-                .iter()
-                .take(needed)
-                .map(|target| scope.spawn(|| self.index_target(project, target)))
-                .collect();
-            runs.into_iter()
-                .map(|run| match run.join() {
-                    Ok(index) => index,
-                    Err(panic) => std::panic::resume_unwind(panic),
-                })
-                .collect()
-        })
-    }
-
-    fn index_target(&self, project: &[ProjectFile], target: &str) -> Result<Index, SemanticError> {
+    fn index_target(&self, input: &SemanticInput, target: &str) -> Result<Index, SemanticError> {
         let temp = tempfile::tempdir()?;
         let root = temp.path().join("project");
-        write_project(&root, project)?;
+        write_project(&root, &input.files)?;
         let config = temp.path().join("config.json");
         std::fs::write(&config, indexer_config(&self.program, target))?;
         let output = temp.path().join("index.scip");
@@ -132,9 +111,10 @@ impl RustAnalyzerProvider {
             "--num-threads".to_owned(),
             "2".to_owned(),
         ];
+        let mut env = computer::environment(&input.computer.toolchain);
         // Untrusted manifests must not cause downloads.
-        let env = [("CARGO_NET_OFFLINE".to_owned(), "true".to_owned())];
-        CommandRunner::new().run(&self.program, &args, &root, &env, &self.limits)?;
+        env.push(("CARGO_NET_OFFLINE".to_owned(), "true".to_owned()));
+        CommandRunner::new().run(&self.program, &args, &root, &env, &input.limits)?;
         if std::fs::metadata(&output)?.len() > MAX_INDEX_BYTES {
             return Err(SemanticError::IndexTooLarge);
         }
@@ -143,55 +123,70 @@ impl RustAnalyzerProvider {
 }
 
 impl SemanticProvider for RustAnalyzerProvider {
-    fn id(&self) -> ProducerRef {
-        let version = format!("{}+{}", crate::RESOLVER_NUMBER, self.version);
-        ProducerRef::new(RUST_ANALYZER_PRODUCER, version)
-    }
-
-    fn inputs(&self, project: &[ProjectFile]) -> Result<Vec<(String, String)>, SemanticError> {
-        let mentioned = mentioned_names(project);
-        let name = |path: &str| path.rsplit('/').next().unwrap_or_default().to_owned();
-        let read = project
-            .iter()
-            .filter(|file| is_code(file.path) || mentioned.contains(name(file.path).as_str()));
-        let mut out: Vec<(String, String)> = read
-            .map(|file| {
-                let hash = blake3::hash(file.bytes).to_hex().to_string();
-                (format!("file:{}", file.path), hash)
-            })
-            .collect();
-        out.sort();
-        let mut add = |name: &str, value: String| out.push((name.to_owned(), value));
-        add("indexer", self.id().to_string());
-        add("targets", self.targets.join(" "));
-        add("limits", format!("{:?}", self.limits));
-        for (name, value) in crate::computer::inputs(project, &self.limits) {
-            add(name, value);
-        }
-        Ok(out)
-    }
-
-    fn analyze(
+    fn observe(
         &self,
         project: &[ProjectFile],
-        input: &SemanticInput,
-    ) -> Result<SemanticOutput, SemanticError> {
-        Ok(resolve(input, &self.index(project)?, &self.id()))
+        forced_runs: u64,
+    ) -> Result<SemanticInput, SemanticError> {
+        let files = needed_files(project)?;
+        let toolchain = computer::active_toolchain(&self.limits);
+        let (version, computer) = std::thread::scope(|scope| {
+            let version = scope.spawn(|| self.version(&toolchain));
+            let computer = computer::look_up(&files, toolchain.clone(), &self.limits);
+            let version = version.join();
+            (
+                version.unwrap_or_else(|panic| std::panic::resume_unwind(panic)),
+                computer,
+            )
+        });
+        Ok(SemanticInput {
+            files,
+            indexer: Tool {
+                name: RUST_ANALYZER_PRODUCER.to_owned(),
+                version: version?,
+            },
+            platforms: self.targets.clone(),
+            limits: self.limits.clone(),
+            computer: computer?,
+            forced_runs,
+        })
+    }
+
+    /// One index for each target, in order. They run at the same time, each with its
+    /// own process limits. A project without a sign of platform-specific code is the
+    /// same on every target, so it is indexed only for the first.
+    fn analyze(&self, input: &SemanticInput) -> Result<Vec<Index>, SemanticError> {
+        let needed = match names_a_platform(&input.files) {
+            true => input.platforms.len(),
+            false => 1,
+        };
+        std::thread::scope(|scope| {
+            let targets = input.platforms.iter().take(needed);
+            let runs: Vec<_> = targets
+                .map(|target| scope.spawn(|| self.index_target(input, target)))
+                .collect();
+            runs.into_iter()
+                .map(|run| match run.join() {
+                    Ok(index) => index,
+                    Err(panic) => std::panic::resume_unwind(panic),
+                })
+                .collect()
+        })
     }
 }
 
 /// Whether any Rust file or manifest mentions a platform, in code or not. A false alarm
 /// costs time only, so the words are broad.
-fn names_a_platform(project: &[ProjectFile]) -> bool {
+fn names_a_platform(files: &Sorted<String, Content>) -> bool {
     const WORDS: [&str; 15] = [
         "target_", "[target", "::os::", "windows", "win32", "winapi", "unix", "linux", "libc",
         "macos", "darwin", "apple", "android", "wasm", "bsd",
     ];
-    project
+    files
         .iter()
-        .filter(|file| file.path.ends_with(".rs") || file.path.ends_with("Cargo.toml"))
-        .any(|file| {
-            let text = String::from_utf8_lossy(file.bytes).to_ascii_lowercase();
+        .filter(|(path, _)| path.ends_with(".rs") || path.ends_with("Cargo.toml"))
+        .any(|(_, content)| {
+            let text = String::from_utf8_lossy(&content.0).to_ascii_lowercase();
             WORDS.iter().any(|word| text.contains(word))
         })
 }
@@ -213,24 +208,6 @@ fn indexer_config(program: &Path, target: &str) -> String {
     .to_string()
 }
 
-/// Files that can make Cargo, rustup or rust-analyzer run a chosen program or
-/// download a toolchain. They are left out of the copy.
-fn is_tool_config(path: &str) -> bool {
-    let path = path.to_ascii_lowercase();
-    let mut parts = path.split('/');
-    let file = path.rsplit('/').next().unwrap_or_default();
-    parts.any(|part| part == ".cargo")
-        || matches!(
-            file,
-            "rust-toolchain"
-                | "rust-toolchain.toml"
-                | "rust-analyzer.toml"
-                | ".rust-analyzer.toml"
-                | "rust-project.json"
-                | ".rust-project.json"
-        )
-}
-
 fn is_safe_path(path: &str) -> bool {
     !path.is_empty()
         && !path.contains(['\\', ':', '\0'])
@@ -240,45 +217,17 @@ fn is_safe_path(path: &str) -> bool {
             .all(|part| !part.is_empty() && part != "." && !part.ends_with(['.', ' ']))
 }
 
-fn is_code(path: &str) -> bool {
-    let file = path.rsplit('/').next().unwrap_or_default();
-    file.ends_with(".rs") || matches!(file, "Cargo.toml" | "Cargo.lock")
-}
-
-/// File names that Rust code or a manifest mentions, as in `include_str!("../a.md")`.
-fn mentioned_names<'a>(project: &[ProjectFile<'a>]) -> BTreeSet<&'a str> {
-    let others = project.iter().filter(|file| !is_code(file.path));
-    let names: BTreeSet<&str> = others
-        .filter_map(|file| file.path.rsplit('/').next())
-        .collect();
-    let mut found = BTreeSet::new();
-    for file in project.iter().filter(|file| is_code(file.path)) {
-        let text = String::from_utf8_lossy(file.bytes);
-        let words = text.split(['"', '\'', '/', '\\']);
-        found.extend(words.filter_map(|word| names.get(word)));
-    }
-    found
-}
-
-/// Writes what the indexer reads: code, and files that code mentions. A project can hold
-/// thousands of others, such as documents and images.
-fn write_project(root: &Path, project: &[ProjectFile]) -> Result<(), SemanticError> {
+fn write_project(root: &Path, files: &Sorted<String, Content>) -> Result<(), SemanticError> {
     std::fs::create_dir_all(root)?;
-    let mentioned = mentioned_names(project);
-    for file in project {
-        if !is_safe_path(file.path) {
-            return Err(SemanticError::UnsafePath(file.path.to_owned()));
+    for (path, content) in files.iter() {
+        if !is_safe_path(path) {
+            return Err(SemanticError::UnsafePath(path.clone()));
         }
-        let name = file.path.rsplit('/').next().unwrap_or_default();
-        let needed = is_code(file.path) || mentioned.contains(name);
-        if !needed || is_tool_config(file.path) {
-            continue;
-        }
-        let path = root.join(file.path);
+        let path = root.join(path);
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent)?;
         }
-        std::fs::write(path, file.bytes)?;
+        std::fs::write(path, &content.0)?;
     }
     Ok(())
 }
@@ -287,12 +236,19 @@ fn write_project(root: &Path, project: &[ProjectFile]) -> Result<(), SemanticErr
 mod tests {
     use super::*;
 
+    fn files(files: &[(&str, &str)]) -> Sorted<String, Content> {
+        let content = |text: &str| Content(text.as_bytes().to_vec());
+        Sorted::new(
+            files
+                .iter()
+                .map(|(path, text)| ((*path).to_owned(), content(text))),
+        )
+        .unwrap()
+    }
+
     #[test]
     fn only_a_mention_of_a_platform_needs_every_target() {
-        let names = |path, text: &str| {
-            let bytes = text.as_bytes();
-            names_a_platform(&[ProjectFile { path, bytes }])
-        };
+        let names = |path, text: &str| names_a_platform(&files(&[(path, text)]));
         assert!(!names("src/lib.rs", "#[cfg(test)] mod tests {}"));
         assert!(!names("README.md", "Runs on Windows."));
         assert!(names("src/lib.rs", "#[cfg(windows)] fn f() {}"));
@@ -302,37 +258,10 @@ mod tests {
     }
 
     #[test]
-    fn the_copy_holds_code_and_what_code_mentions() {
+    fn the_copy_is_the_input_and_stays_inside() {
         let temp = tempfile::tempdir().expect("tempdir");
-        let files = [
-            (
-                "src/lib.rs",
-                "const A: &str = include_str!(\"../docs/used.md\");",
-            ),
-            ("docs/used.md", ""),
-            ("docs/other.md", ""),
-            ("Cargo.toml", "[lib]\npath = 'src/odd.in'"),
-            ("src/odd.in", ""),
-        ]
-        .map(|(path, text)| ProjectFile {
-            path,
-            bytes: text.as_bytes(),
-        });
-        write_project(temp.path(), &files).expect("write");
-        for file in &files {
-            let expected = file.path != "docs/other.md";
-            assert_eq!(
-                temp.path().join(file.path).exists(),
-                expected,
-                "{}",
-                file.path
-            );
-        }
-    }
-
-    #[test]
-    fn the_copy_stays_inside_and_leaves_out_tool_configuration() {
-        let temp = tempfile::tempdir().expect("tempdir");
+        write_project(temp.path(), &files(&[("src/a/b.rs", "x")])).expect("write");
+        assert_eq!(std::fs::read(temp.path().join("src/a/b.rs")).unwrap(), b"x");
         for path in [
             "../x",
             "/x",
@@ -343,29 +272,11 @@ mod tests {
             "a//b",
             ".cargo./config",
         ] {
-            let file = ProjectFile { path, bytes: b"" };
-            let result = write_project(temp.path(), &[file]);
+            let result = write_project(temp.path(), &files(&[(path, "")]));
             assert!(
                 matches!(result, Err(SemanticError::UnsafePath(_))),
                 "{path}"
             );
-        }
-        let files = [
-            "src/lib.rs",
-            ".cargo/config.toml",
-            "sub/.Cargo/config",
-            "rust-toolchain.toml",
-            "sub/rust-analyzer.toml",
-        ]
-        // Mentioned by the code, so that only the rule for tools can leave them out.
-        .map(|path| ProjectFile {
-            path,
-            bytes: br#""config.toml" "config" "rust-toolchain.toml" "rust-analyzer.toml""#,
-        });
-        write_project(temp.path(), &files).expect("write");
-        assert!(temp.path().join("src/lib.rs").exists());
-        for file in &files[1..] {
-            assert!(!temp.path().join(file.path).exists(), "{}", file.path);
         }
     }
 }

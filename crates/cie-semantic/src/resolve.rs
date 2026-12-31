@@ -15,7 +15,8 @@ use cie_core::{
 };
 use std::collections::{BTreeMap, BTreeSet};
 
-/// Raise it when the same index would give other facts (ADR 0021).
+/// Raise it when the same index would give other facts, or when the indexer is started in
+/// another way (ADR 0021).
 pub const RESOLVER_NUMBER: &str = "1";
 pub const HEURISTIC_PRODUCER: &str = "cie-semantic-heuristics";
 /// A name shared by more functions than this says nothing useful.
@@ -33,7 +34,7 @@ pub struct SemanticFile<'a> {
 
 /// One revision as the syntax pass left it.
 #[derive(Debug, Clone, Copy)]
-pub struct SemanticInput<'a> {
+pub struct ParsedProject<'a> {
     pub revision: &'a RevisionId,
     pub files: &'a [SemanticFile<'a>],
     pub entities: &'a [Entity],
@@ -78,7 +79,7 @@ pub fn heuristic_producer() -> ProducerRef {
 /// or to the root. `unreadable` are source files missing from the input because they
 /// could not be parsed at all.
 pub fn index_coverage(
-    input: &SemanticInput,
+    input: &ParsedProject,
     stats: &SemanticStats,
     directories: &[String],
     unreadable: &[String],
@@ -159,7 +160,7 @@ fn byte_range(occurrence: &Occurrence, lines: &[usize], text: &str) -> Option<(u
 }
 
 struct Resolver<'a> {
-    input: &'a SemanticInput<'a>,
+    input: &'a ParsedProject<'a>,
     indexer: &'a ProducerRef,
     heuristics: ProducerRef,
     by_key: BTreeMap<&'a EntityKey, &'a Entity>,
@@ -174,7 +175,7 @@ struct Resolver<'a> {
 }
 
 impl<'a> Resolver<'a> {
-    fn new(input: &'a SemanticInput<'a>, indexer: &'a ProducerRef) -> Self {
+    fn new(input: &'a ParsedProject<'a>, indexer: &'a ProducerRef) -> Self {
         let mut by_artifact: BTreeMap<_, Vec<_>> = BTreeMap::new();
         for entity in input.entities {
             if let Some(span) = &entity.location {
@@ -516,7 +517,7 @@ type Covered<'i> = BTreeMap<&'i str, BTreeSet<u32>>;
 /// Resolves one revision from its indexes, one for each build target. A fact is
 /// `Verified` when any target proves it, and a call is guessed only when no target
 /// resolves it. Deterministic for equal input.
-pub fn resolve(input: &SemanticInput, indexes: &[Index], indexer: &ProducerRef) -> SemanticOutput {
+pub fn resolve(input: &ParsedProject, indexes: &[Index], indexer: &ProducerRef) -> SemanticOutput {
     let mut r = Resolver::new(input, indexer);
     let mut names = Names::new();
     let mut covered = Covered::new();

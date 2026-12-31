@@ -1,18 +1,19 @@
 //! Runs the stages of one revision, one after another.
 
 use crate::facts::{CheckInput, NORMALISER_NUMBER, SET_FORMAT, check};
+use crate::input::{BuiltOnTexts, SyntaxInput, VectorInput};
 use crate::project::Project;
 use crate::store::{StageCoverage, StageInput, StageResult, StoreError, SyncStore};
 use cie_core::ids::{derive_artifact_id, derive_id};
 use cie_core::{
-    ArtifactId, CieError, Entity, EntityKey, EntityKind, ExtractionBatch, RevisionId, Stage,
-    TenantScope,
+    ArtifactId, CieError, Entity, EntityKey, EntityKind, ExtractionBatch, Fingerprint, RevisionId,
+    Stage, TenantScope,
 };
 use cie_evidence::ProducerRegistration;
 use cie_indexing::{Chunk, EmbeddingProvider, SpaceStatus, embed_missing};
 use cie_ingestion::{IngestionError, RevisionStore, content_hash};
 use cie_parsing::ParseLimits;
-use cie_semantic::{SemanticError, SemanticProvider};
+use cie_semantic::{ProjectFile, SemanticError, SemanticInput, SemanticProvider, resolve};
 use std::collections::BTreeMap;
 use thiserror::Error;
 
@@ -82,6 +83,13 @@ fn hash(domain: &str, fields: &[(String, String)]) -> String {
     derive_id(domain, &fields).to_hex().to_string()
 }
 
+fn project_files(files: &[(String, Vec<u8>)]) -> Vec<ProjectFile<'_>> {
+    files
+        .iter()
+        .map(|(path, bytes)| ProjectFile { path, bytes })
+        .collect()
+}
+
 /// Raised numbers and changed limits make older results useless. Every part of CIE's code that
 /// can change a result belongs to exactly one of them (ADR 0024, section 1).
 pub fn numbers(stage: Stage) -> String {
@@ -130,15 +138,6 @@ fn code_part(entities: &BTreeMap<EntityKey, Entity>) -> String {
     hash("cie:code", &fields)
 }
 
-/// The texts of all chunks, the part that the vectors are built on.
-fn texts_part(texts: &BTreeMap<String, String>) -> String {
-    let texts: Vec<(String, String)> = texts
-        .keys()
-        .map(|hash| (hash.clone(), String::new()))
-        .collect();
-    hash("cie:texts", &texts)
-}
-
 impl<S: SyncStore + RevisionStore> Indexer<'_, S> {
     pub async fn index(
         &self,
@@ -147,17 +146,16 @@ impl<S: SyncStore + RevisionStore> Indexer<'_, S> {
     ) -> Result<IndexReport, SyncError> {
         let listed = RevisionStore::files(self.store, scope, revision).await?;
         let listed = listed.ok_or_else(|| SyncError::UnknownRevision(revision.clone()))?;
-        // The revision names all its files with their content and labels.
-        let syntax_input = StageInput {
-            numbers: numbers(Stage::Syntax),
-            hash: hash(
-                "cie:input:syntax",
-                &[("revision".into(), revision.as_str().to_owned())],
-            ),
-        };
+        let syntax_input = StageInput::of(
+            Stage::Syntax,
+            &SyntaxInput {
+                revision: revision.clone(),
+            },
+        );
         let present = self.store.result(scope, revision, Stage::Syntax).await?;
         let present = present.filter(|result| result.is_final && result.input == syntax_input);
         let semantic = self.store.result(scope, revision, Stage::Semantic).await?;
+        let semantic = semantic.filter(|result| result.is_final);
 
         let mut files = Vec::with_capacity(listed.files().len());
         let mut ids = BTreeMap::new();
@@ -167,28 +165,23 @@ impl<S: SyncStore + RevisionStore> Indexer<'_, S> {
             ids.insert(file.path.clone(), id);
             files.push((file.path.clone(), bytes));
         }
-        let semantic_input = StageInput {
-            numbers: numbers(Stage::Semantic),
-            hash: {
-                let project: Vec<_> = files
-                    .iter()
-                    .map(|(path, bytes)| cie_semantic::ProjectFile { path, bytes })
-                    .collect();
-                hash("cie:input:semantic", &self.provider.inputs(&project)?)
-            },
-        };
-        let semantic = semantic.filter(|result| result.is_final && result.input == semantic_input);
+        // Asked here only if it can save all work. Else the syntax stage need not wait for it.
+        let mut observed = None;
         if let (Some(syntax), Some(semantic)) = (&present, &semantic)
             && syntax.code == semantic.code
             && let Some(vectors) = self
                 .present_vectors(scope, revision, syntax.texts.as_deref())
                 .await?
         {
-            return Ok(IndexReport {
-                syntax: Outcome::Present,
-                vectors,
-                semantic: Outcome::Present,
-            });
+            let input = self.provider.observe(&project_files(&files), 0)?;
+            if semantic.input == StageInput::of(Stage::Semantic, &input) {
+                return Ok(IndexReport {
+                    syntax: Outcome::Present,
+                    vectors,
+                    semantic: Outcome::Present,
+                });
+            }
+            observed = Some(input);
         }
 
         let repository = self.store.repository_name(scope, revision).await?;
@@ -214,7 +207,10 @@ impl<S: SyncStore + RevisionStore> Indexer<'_, S> {
             (content_hash(text.as_bytes()), text.clone())
         });
         let texts: BTreeMap<String, String> = texts.collect();
-        let (code, all) = (code_part(&known), texts_part(&texts));
+        let built_on_texts = BuiltOnTexts {
+            texts: texts.keys().cloned().collect(),
+        };
+        let (code, all) = (code_part(&known), built_on_texts.fingerprint());
         let found = (Some(code.clone()), Some(all.clone()));
         let same = |result: &StageResult| (&result.code, &result.texts) == (&found.0, &found.1);
         let syntax = match present.filter(same) {
@@ -229,7 +225,13 @@ impl<S: SyncStore + RevisionStore> Indexer<'_, S> {
             Some(vectors) => vectors,
             None => self.publish_vectors(&project, &texts, all).await?,
         };
-        if semantic.is_some_and(|result| result.code == found.0) {
+        let input = match observed {
+            Some(input) => input,
+            None => self.provider.observe(&project.project_files(), 0)?,
+        };
+        let semantic_input = StageInput::of(Stage::Semantic, &input);
+        let fits = |result: StageResult| result.input == semantic_input && result.code == found.0;
+        if semantic.is_some_and(fits) {
             return Ok(IndexReport {
                 syntax,
                 vectors,
@@ -250,7 +252,7 @@ impl<S: SyncStore + RevisionStore> Indexer<'_, S> {
                 semantic: Outcome::TakenOver,
             });
         }
-        self.publish_semantic(&project, &ids, &known, semantic_input, code)
+        self.publish_semantic(&project, &ids, &known, &input, code)
             .await?;
         Ok(IndexReport {
             syntax,
@@ -306,11 +308,12 @@ impl<S: SyncStore + RevisionStore> Indexer<'_, S> {
             let reason = error.to_string();
             return Ok(EmbeddingOutcome::Failed { embedded, reason });
         }
+        let input = VectorInput {
+            texts: texts.keys().cloned().collect(),
+            model: space.0.clone(),
+        };
         let result = StageResult {
-            input: StageInput {
-                numbers: numbers(Stage::Vectors),
-                hash: hash("cie:input:vectors", &[("space".into(), space.0.clone())]),
-            },
+            input: StageInput::of(Stage::Vectors, &input),
             code: None,
             texts: Some(all),
             is_final: project.is_final(),
@@ -393,16 +396,16 @@ impl<S: SyncStore + RevisionStore> Indexer<'_, S> {
         project: &Project,
         files: &BTreeMap<String, ArtifactId>,
         known: &BTreeMap<EntityKey, Entity>,
-        input: StageInput,
+        input: &SemanticInput,
         code: String,
     ) -> Result<(), SyncError> {
-        let out =
-            project.with_input(|input| self.provider.analyze(&project.project_files(), input))?;
+        let indexes = self.provider.analyze(input)?;
+        let out = project.with_input(|parsed| resolve(parsed, &indexes, &input.producer()));
         // What it depends on can have changed while it ran, such as a download.
-        let after = hash(
-            "cie:input:semantic",
-            &self.provider.inputs(&project.project_files())?,
-        );
+        let after = self
+            .provider
+            .observe(&project.project_files(), input.forced_runs)?;
+        let unchanged = after == *input && !input.has_unknown();
         let symbols = out.batch.entities.iter().filter_map(|entity| {
             let symbol = entity.symbol.clone()?;
             Some((entity.key.clone(), symbol))
@@ -423,8 +426,8 @@ impl<S: SyncStore + RevisionStore> Indexer<'_, S> {
             trusted: self.trusted,
         })?;
         let result = StageResult {
-            is_final: project.is_final() && after == input.hash,
-            input,
+            input: StageInput::of(Stage::Semantic, input),
+            is_final: project.is_final() && unchanged,
             code: Some(code),
             texts: None,
             coverage: StageCoverage {

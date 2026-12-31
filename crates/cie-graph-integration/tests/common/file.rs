@@ -2,8 +2,7 @@
 
 use cie_core::ids::{derive_project_id, derive_tenant_id};
 use cie_core::{
-    EntityKey, ExtractionBatch, IndexCoverage, ProducerRef, RevisionId, RevisionRef, Stage,
-    TenantScope,
+    EntityKey, ExtractionBatch, IndexCoverage, Known, RevisionId, RevisionRef, Stage, TenantScope,
 };
 use cie_evidence::ProducerRegistration;
 use cie_indexing::{Chunk, EmbeddingProvider, embed_missing};
@@ -11,9 +10,10 @@ use cie_ingestion::ids::artifact_id;
 use cie_ingestion::{
     IngestRules, LocalFilesystemConnector, RevisionStore, SourceConnector, SourceRef, accept_state,
 };
-use cie_semantic::{
-    ProjectFile, SemanticError, SemanticInput, SemanticOutput, SemanticProvider, resolve,
-};
+use cie_semantic::input::needed_files;
+use cie_semantic::process::ProcessLimits;
+use cie_semantic::scip::Index;
+use cie_semantic::{Computer, ProjectFile, SemanticError, SemanticInput, SemanticProvider, Tool};
 use cie_sqlite_store::SqliteStore;
 use cie_sync::{CheckInput, StageCoverage, StageInput, StageResult, SyncStore, check, numbers};
 use std::collections::BTreeMap;
@@ -24,34 +24,48 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 type AnyResult<T> = Result<T, Box<dyn std::error::Error>>;
 
 /// Stands in for rust-analyzer. It proves nothing, so every call becomes a guess.
-#[derive(Default)]
 pub struct Guesses {
     pub runs: AtomicUsize,
-    /// Something on the computer, such as a downloaded package.
-    pub computer: Mutex<String>,
+    pub version: Mutex<String>,
+    /// Something on the computer.
+    pub computer: Mutex<Known<String>>,
+}
+
+impl Default for Guesses {
+    fn default() -> Self {
+        Self {
+            runs: AtomicUsize::new(0),
+            version: Mutex::new("1".into()),
+            computer: Mutex::new(Known::Absent),
+        }
+    }
 }
 
 impl SemanticProvider for Guesses {
-    fn id(&self) -> ProducerRef {
-        ProducerRef::new("stand-in", "1")
-    }
-
-    fn inputs(&self, project: &[ProjectFile]) -> Result<Vec<(String, String)>, SemanticError> {
-        let code = |path: &str| path.ends_with(".rs") || path.ends_with("Cargo.toml");
-        let files = project.iter().filter(|file| code(file.path));
-        let hash = |file: &ProjectFile| blake3::hash(file.bytes).to_hex().to_string();
-        let mut out: Vec<_> = files.map(|f| (f.path.to_owned(), hash(f))).collect();
-        out.push(("computer".into(), self.computer.lock().unwrap().clone()));
-        Ok(out)
-    }
-
-    fn analyze(
+    fn observe(
         &self,
-        _: &[ProjectFile],
-        input: &SemanticInput,
-    ) -> Result<SemanticOutput, SemanticError> {
+        project: &[ProjectFile],
+        forced: u64,
+    ) -> Result<SemanticInput, SemanticError> {
+        Ok(SemanticInput {
+            files: needed_files(project)?,
+            indexer: Tool {
+                name: "stand-in".into(),
+                version: self.version.lock().unwrap().clone(),
+            },
+            platforms: Vec::new(),
+            limits: ProcessLimits::default(),
+            computer: Computer {
+                rust: self.computer.lock().unwrap().clone(),
+                ..Computer::unused()
+            },
+            forced_runs: forced,
+        })
+    }
+
+    fn analyze(&self, _: &SemanticInput) -> Result<Vec<Index>, SemanticError> {
         self.runs.fetch_add(1, Ordering::Relaxed);
-        Ok(resolve(input, &[], &self.id()))
+        Ok(Vec::new())
     }
 }
 

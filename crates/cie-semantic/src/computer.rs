@@ -1,9 +1,15 @@
-//! What on this computer can change the result of rust-analyzer: the toolchain, Cargo's settings
-//! and the packages that Cargo has downloaded. Nothing else is seen (ADR 0021, section 6).
+//! Looks up what on this computer can change the result of rust-analyzer: the toolchain, Cargo's
+//! settings and the packages that Cargo has downloaded.
 
-use crate::process::{CommandRunner, ProcessLimits};
-use crate::provider::ProjectFile;
+use crate::input::{Computer, LockedPackage};
+use crate::process::{CommandRunner, ProcessError, ProcessLimits};
+use cie_core::{Content, DuplicateKey, Known, Sorted};
+use std::collections::BTreeSet;
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
+
+/// Every program of a run uses this Rust, whatever is chosen meanwhile.
+const TOOLCHAIN: &str = "RUSTUP_TOOLCHAIN";
 
 fn folder(variable: &str, default: &str) -> Option<PathBuf> {
     if let Some(path) = std::env::var_os(variable) {
@@ -13,11 +19,48 @@ fn folder(variable: &str, default: &str) -> Option<PathBuf> {
     Some(PathBuf::from(home).join(default))
 }
 
-fn rustc(argument: &[&str], limits: &ProcessLimits) -> Option<String> {
-    let arguments: Vec<String> = argument.iter().map(|text| (*text).to_owned()).collect();
+fn ask(
+    program: &str,
+    arguments: &[&str],
+    toolchain: &Known<String>,
+    limits: &ProcessLimits,
+) -> Known<String> {
+    let arguments: Vec<String> = arguments.iter().map(|text| (*text).to_owned()).collect();
     let folder = std::env::temp_dir();
-    let run = CommandRunner::new().run(Path::new("rustc"), &arguments, &folder, &[], limits);
-    Some(String::from_utf8_lossy(&run.ok()?.stdout).trim().to_owned())
+    let environment = environment(toolchain);
+    let run = CommandRunner::new().run(program, &arguments, &folder, &environment, limits);
+    match run {
+        Ok(run) => Known::Value(String::from_utf8_lossy(&run.stdout).trim().to_owned()),
+        Err(ProcessError::NotFound(_)) => Known::Absent,
+        Err(_) => Known::Unknown,
+    }
+}
+
+/// What makes a program of the run use the toolchain that was found before it.
+pub fn environment(toolchain: &Known<String>) -> Vec<(String, String)> {
+    let name = toolchain.value();
+    name.map(|name| (TOOLCHAIN.to_owned(), name.clone()))
+        .into_iter()
+        .collect()
+}
+
+/// The toolchain that rustup would choose now.
+pub fn active_toolchain(limits: &ProcessLimits) -> Known<String> {
+    let found = ask(
+        "rustup",
+        &["show", "active-toolchain"],
+        &Known::Absent,
+        limits,
+    );
+    // `stable-x86_64-pc-windows-msvc (default)`
+    found.map(|text| {
+        let line = text.lines().next().unwrap_or_default();
+        line.split(" (")
+            .next()
+            .unwrap_or_default()
+            .trim()
+            .to_owned()
+    })
 }
 
 /// Sub-folders of `parent`; Cargo has one for each registry.
@@ -26,72 +69,94 @@ fn folders(parent: &Path) -> Vec<PathBuf> {
     entries.map(|entry| entry.path()).collect()
 }
 
-/// One line for each package of the lockfiles that comes from outside, with a mark whether it
-/// is there. Of a Git source, only the folder of its commit can be looked for.
-fn packages(project: &[ProjectFile], cargo: &Path) -> String {
+/// Every package of the lockfiles that comes from outside.
+fn locked<'a>(files: impl Iterator<Item = (&'a String, &'a Content)>) -> BTreeSet<LockedPackage> {
+    let mut out = BTreeSet::new();
+    for (_, content) in files.filter(|(path, _)| path.rsplit('/').next() == Some("Cargo.lock")) {
+        let text = String::from_utf8_lossy(&content.0);
+        // Its content is part of the input, so a broken one needs nothing more here.
+        let Ok(lock) = text.parse::<toml::Table>() else {
+            continue;
+        };
+        let packages = lock.get("package").and_then(|list| list.as_array());
+        out.extend(packages.into_iter().flatten().filter_map(|package| {
+            let field = |name: &str| Some(package.get(name)?.as_str()?.to_owned());
+            Some(LockedPackage {
+                name: field("name")?,
+                version: field("version")?,
+                source: field("source")?,
+            })
+        }));
+    }
+    out
+}
+
+/// Whether each package is there. Of a Git source, only the folder of its commit can be looked
+/// for.
+fn packages(
+    locked: BTreeSet<LockedPackage>,
+    cargo: &Path,
+) -> Result<Sorted<LockedPackage, bool>, DuplicateKey> {
     let sources = folders(&cargo.join("registry/src"));
     let archives = folders(&cargo.join("registry/cache"));
     let checkouts: Vec<PathBuf> = folders(&cargo.join("git/checkouts"))
         .iter()
         .flat_map(|repository| folders(repository))
         .collect();
-    let mut lines = Vec::new();
-    for file in project {
-        if file.path.rsplit('/').next() != Some("Cargo.lock") {
-            continue;
+    let is_there = |package: &LockedPackage| match package.source.strip_prefix("git+") {
+        Some(git) => {
+            let commit = git.rsplit('#').next().unwrap_or_default();
+            checkouts.iter().any(|path| {
+                let folder = path.file_name().and_then(|name| name.to_str());
+                folder.is_some_and(|folder| commit.starts_with(folder))
+            })
         }
-        let text = String::from_utf8_lossy(file.bytes);
-        let Ok(lock) = text.parse::<toml::Table>() else {
-            continue;
-        };
-        let packages = lock.get("package").and_then(|list| list.as_array());
-        for package in packages.into_iter().flatten() {
-            let field = |name: &str| package.get(name).and_then(|value| value.as_str());
-            let (Some(name), Some(version), Some(source)) =
-                (field("name"), field("version"), field("source"))
-            else {
-                continue;
-            };
-            let there = match source.strip_prefix("git+") {
-                Some(git) => {
-                    let commit = git.rsplit('#').next().unwrap_or_default();
-                    checkouts.iter().any(|path| {
-                        let folder = path.file_name().and_then(|name| name.to_str());
-                        folder.is_some_and(|folder| commit.starts_with(folder))
-                    })
-                }
-                None => {
-                    let folder = format!("{name}-{version}");
-                    let archive = format!("{folder}.crate");
-                    sources.iter().any(|path| path.join(&folder).is_dir())
-                        || archives.iter().any(|path| path.join(&archive).is_file())
-                }
-            };
-            lines.push(format!("{name} {version} {source} {there}"));
+        None => {
+            let folder = format!("{}-{}", package.name, package.version);
+            let archive = format!("{folder}.crate");
+            sources.iter().any(|path| path.join(&folder).is_dir())
+                || archives.iter().any(|path| path.join(&archive).is_file())
         }
-    }
-    lines.sort();
-    lines.dedup();
-    lines.join("\n")
+    };
+    Sorted::new(locked.into_iter().map(|package| {
+        let there = is_there(&package);
+        (package, there)
+    }))
 }
 
-pub fn inputs(project: &[ProjectFile], limits: &ProcessLimits) -> Vec<(&'static str, String)> {
-    let version = rustc(&["-vV"], limits).unwrap_or_default();
-    let sysroot = rustc(&["--print", "sysroot"], limits).unwrap_or_default();
-    let library = Path::new(&sysroot).join("lib/rustlib/src/rust/library");
-    let cargo = folder("CARGO_HOME", ".cargo").unwrap_or_default();
-    let settings = ["config.toml", "config"].map(|name| {
-        let bytes = std::fs::read(cargo.join(name));
-        bytes.map_or(String::new(), |bytes| {
-            blake3::hash(&bytes).to_hex().to_string()
-        })
+fn file_hash(path: &Path) -> Known<String> {
+    match std::fs::read(path) {
+        Ok(bytes) => Known::Value(blake3::hash(&bytes).to_hex().to_string()),
+        Err(error) if error.kind() == ErrorKind::NotFound => Known::Absent,
+        Err(_) => Known::Unknown,
+    }
+}
+
+/// Looks everything up for a run with `toolchain`.
+pub fn look_up(
+    files: &Sorted<String, Content>,
+    toolchain: Known<String>,
+    limits: &ProcessLimits,
+) -> Result<Computer, DuplicateKey> {
+    let (rust, sysroot) = std::thread::scope(|scope| {
+        let rust = scope.spawn(|| ask("rustc", &["-vV"], &toolchain, limits));
+        let sysroot = ask("rustc", &["--print", "sysroot"], &toolchain, limits);
+        (rust.join().unwrap_or(Known::Unknown), sysroot)
     });
-    vec![
-        ("rust", version),
-        ("standard library", library.is_dir().to_string()),
-        ("cargo settings", settings.join(" ")),
-        ("packages", packages(project, &cargo)),
-    ]
+    let standard_library = sysroot.map(|path| {
+        Path::new(&path)
+            .join("lib/rustlib/src/rust/library")
+            .is_dir()
+    });
+    let cargo = folder("CARGO_HOME", ".cargo").unwrap_or_default();
+    Ok(Computer {
+        rust,
+        standard_library,
+        cargo_config_toml: file_hash(&cargo.join("config.toml")),
+        cargo_config: file_hash(&cargo.join("config")),
+        packages: packages(locked(files.iter()), &cargo)?,
+        toolchain,
+    })
 }
 
 #[cfg(test)]
@@ -114,18 +179,28 @@ mod tests {
             version = "0.3.0"
             source = "git+https://example.invalid/forked#0123456789abcdef"
         "#;
-        let project = [ProjectFile {
-            path: "Cargo.lock",
-            bytes: lock.as_bytes(),
-        }];
-        let before = packages(&project, cargo.path());
-        assert_eq!(before.lines().count(), 2, "{before}");
-        assert!(before.lines().all(|line| line.ends_with("false")));
+        let content = Content(lock.as_bytes().to_vec());
+        // Two workspaces of one project can use the same packages.
+        let paths = ["Cargo.lock".to_owned(), "sub/Cargo.lock".to_owned()];
+        let locked = || locked(paths.iter().map(|path| (path, &content)));
+        let before = packages(locked(), cargo.path()).unwrap();
+        assert_eq!(before.values().collect::<Vec<_>>(), [&false, &false]);
         let registry = cargo.path().join("registry/src/index-1/serde-1.0.2");
         std::fs::create_dir_all(registry).unwrap();
         let checkout = cargo.path().join("git/checkouts/forked-1/0123456");
         std::fs::create_dir_all(checkout).unwrap();
-        let after = packages(&project, cargo.path());
-        assert!(after.lines().all(|line| line.ends_with("true")), "{after}");
+        let after = packages(locked(), cargo.path()).unwrap();
+        assert_eq!(after.values().collect::<Vec<_>>(), [&true, &true]);
+    }
+
+    #[test]
+    fn a_settings_file_can_be_empty_absent_or_unreadable() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("config.toml");
+        assert_eq!(file_hash(&path), Known::Absent);
+        std::fs::write(&path, "").unwrap();
+        assert!(matches!(file_hash(&path), Known::Value(_)));
+        // A folder cannot be read as a file.
+        assert_eq!(file_hash(folder.path()), Known::Unknown);
     }
 }

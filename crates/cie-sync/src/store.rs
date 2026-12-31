@@ -1,8 +1,9 @@
 //! What the stages need from a storage.
 
 use crate::facts::CheckedFacts;
+use crate::index::numbers;
 use async_trait::async_trait;
-use cie_core::{ChunkId, IndexCoverage, RevisionId, Stage, TenantScope};
+use cie_core::{ChunkId, Fingerprint, IndexCoverage, RevisionId, Stage, TenantScope};
 use cie_indexing::{EmbeddingProvider, SpaceId, SpaceStatus, VectorStore};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
@@ -18,8 +19,17 @@ pub type StoreResult<T> = std::result::Result<T, StoreError>;
 pub struct StageInput {
     /// Numbers in CIE's code, and limits. A result with others answers nothing.
     pub numbers: String,
-    /// Hash of all else.
+    /// Fingerprint of the one value that the stage was given.
     pub hash: String,
+}
+
+impl StageInput {
+    pub fn of(stage: Stage, input: &impl Fingerprint) -> Self {
+        Self {
+            numbers: numbers(stage),
+            hash: input.fingerprint(),
+        }
+    }
 }
 
 /// What a stage could not look at.

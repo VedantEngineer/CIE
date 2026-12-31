@@ -2,6 +2,7 @@
 
 pub mod coverage;
 pub mod error;
+pub mod fingerprint;
 pub mod ids;
 pub mod model;
 pub mod revision;
@@ -10,6 +11,7 @@ pub mod syntax;
 
 pub use coverage::{IndexCoverage, PackageCoverage, SemanticCoverage};
 pub use error::{CieError, Result};
+pub use fingerprint::{Content, DuplicateKey, Fingerprint, Known, Sorted};
 pub use ids::{
     ArtifactId, ChunkId, EntityKey, EvidenceId, ProjectId, RelationshipId, RevisionId, TenantId,
 };

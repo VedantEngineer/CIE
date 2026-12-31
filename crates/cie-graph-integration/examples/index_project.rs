@@ -62,7 +62,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let accepted = accept_state(&store, &s, &state, &IngestRules::default(), true).await?;
     let revision = accepted.revision_id;
     step("accept", format!("revision {revision}"));
-    let trusted = registrations(provider.id());
+    let trusted = registrations(provider.observe(&[], 0)?.producer());
     let indexer = Indexer {
         store: &store,
         provider: &provider,

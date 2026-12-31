@@ -19,7 +19,7 @@ pub const DEFAULT_WALL_TIMEOUT: Duration = Duration::from_secs(180);
 /// Default per-stream stdout/stderr cap.
 pub const DEFAULT_MAX_OUTPUT_BYTES: usize = 16 * 1024 * 1024;
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct ProcessLimits {
     pub cpu_seconds: u64,
     pub memory_bytes: u64,
@@ -40,6 +40,8 @@ impl Default for ProcessLimits {
 
 #[derive(Debug, Clone, thiserror::Error, PartialEq, Eq)]
 pub enum ProcessError {
+    #[error("program not found: {0}")]
+    NotFound(String),
     #[error("failed to spawn command: {0}")]
     SpawnFailed(String),
     #[error("failed to install process limits: {0}")]
@@ -168,9 +170,12 @@ impl CommandRunner {
         sys::configure_pre_exec(&mut cmd, limits);
 
         let start = Instant::now();
-        let mut child = cmd
-            .spawn()
-            .map_err(|e| ProcessError::SpawnFailed(e.to_string()))?;
+        let mut child = cmd.spawn().map_err(|e| match e.kind() {
+            std::io::ErrorKind::NotFound => {
+                ProcessError::NotFound(program.as_ref().display().to_string())
+            }
+            _ => ProcessError::SpawnFailed(e.to_string()),
+        })?;
 
         // Install hard limits; fail closed (kill immediately) if limits cannot be applied.
         let guard = match sys::attach_guard(&child, limits) {

@@ -121,7 +121,9 @@ fn indexing_never_runs_project_code() {
         path,
         bytes: text.as_bytes(),
     });
-    let index = provider.with_targets([DEFAULT_TARGETS[0]]).index(&files);
+    let provider = provider.with_targets([DEFAULT_TARGETS[0]]);
+    let input = provider.observe(&files, 0).expect("input");
+    let index = provider.analyze(&input);
     let index = index.expect("index").remove(0);
     assert!(!mark("build").exists(), "the build script ran");
     assert!(!mark("macro").exists(), "the procedural macro ran");
@@ -140,17 +142,20 @@ fn walkdir_relationships_match_the_labels() {
     assert!(project.problems.is_empty(), "{:?}", project.problems);
 
     let started = std::time::Instant::now();
-    let indexes = provider.index(&project.project_files()).expect("index");
+    let input = provider
+        .observe(&project.project_files(), 0)
+        .expect("input");
+    let indexes = provider.analyze(&input).expect("index");
     let indexed = started.elapsed();
     let started = std::time::Instant::now();
-    let run = || project.with_input(|i| cie_semantic::resolve(i, &indexes, &provider.id()));
+    let run = || project.with_input(|i| cie_semantic::resolve(i, &indexes, &input.producer()));
     let out = run();
     let resolved = started.elapsed();
     assert_eq!(out, run(), "resolution must be deterministic");
 
     let batch = project.combined(&out.batch);
     let known = BTreeMap::new();
-    let registrations = registrations(provider.id());
+    let registrations = registrations(input.producer());
     let options = ValidationOptions::new(&project.revision, &known, &registrations);
     let (batch, _) = validate_batch(&batch, &options).expect("valid batch");
     let edges = edges(&batch);
@@ -158,7 +163,7 @@ fn walkdir_relationships_match_the_labels() {
     println!("=== Phase 3 benchmark (walkdir 2.5.0) ===");
     println!(
         "producer={} index={indexed:?} resolve={resolved:?}",
-        provider.id().version
+        input.producer().version
     );
     println!("{:?}", out.stats);
     let mut counts: BTreeMap<(EvidenceGrade, &str), usize> = BTreeMap::new();
