@@ -652,28 +652,23 @@ impl<'a> Extractor<'a> {
         owner_key: &EntityKey,
         depth: usize,
     ) -> Result<(), AdapterError> {
-        fn collect<'tree>(
-            node: Node<'tree>,
-            text: &str,
-            out: &mut Vec<(String, Option<String>, Node<'tree>)>,
-        ) {
-            let mut cursor = node.walk();
-            for child in node.named_children(&mut cursor) {
-                match child.kind() {
-                    "function_item" => {
-                        if let Some(name_node) = child.child_by_field_name("name")
-                            && let Ok(name) = name_node.utf8_text(text.as_bytes())
-                        {
-                            out.push((name.to_owned(), cfg_label(child, text), child));
-                        }
-                    }
-                    "impl_item" | "trait_item" => {}
-                    _ => collect(child, text, out),
-                }
-            }
-        }
         let mut nested = Vec::new();
-        collect(body, self.text, &mut nested);
+        // A loop, because expressions can be nested deeper than any stack is.
+        let mut stack = vec![body];
+        while let Some(node) = stack.pop() {
+            if node.kind() == "function_item" {
+                if let Some(name) = field_text(node, "name", self.text) {
+                    nested.push((name.to_owned(), cfg_label(node, self.text), node));
+                }
+                continue;
+            }
+            let start = stack.len();
+            let mut cursor = node.walk();
+            let inside = node.named_children(&mut cursor);
+            stack
+                .extend(inside.filter(|child| !matches!(child.kind(), "impl_item" | "trait_item")));
+            stack[start..].reverse();
+        }
         let mut counts: BTreeMap<String, usize> = BTreeMap::new();
         for (name, _, _) in &nested {
             *counts.entry(name.clone()).or_default() += 1;
