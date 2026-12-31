@@ -2,12 +2,12 @@
 //! own, because the highest memory use belongs to the whole process.
 //! `CIE_EMBEDDING_MODEL` is the folder of the model; without it this is skipped.
 
-#[path = "../../../crates/cie-graph-integration/tests/common/mod.rs"]
-mod common;
+#[path = "../../../crates/cie-graph-integration/tests/common/memory.rs"]
+mod memory;
 
 use cie_indexing::EmbeddingProvider;
 use cie_local_embeddings::{BGE_QUERY_PREFIX, LocalEmbedding};
-use common::benchmark::memory;
+use memory::memory;
 use std::sync::Arc;
 
 const CALLERS: usize = 16;

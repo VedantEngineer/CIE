@@ -18,16 +18,4 @@ tokenizers = { version = "0.23", default-features = false, features = ["fancy-re
 tokio = { workspace = true, features = ["sync"] }
 
 [dev-dependencies]
-cie-core.workspace = true
-cie-documents.workspace = true
-cie-evidence.workspace = true
-cie-graph.workspace = true
-cie-ingestion.workspace = true
-cie-parsing.workspace = true
-cie-relationships.workspace = true
-cie-retrieval.workspace = true
-cie-semantic.workspace = true
-cie-sync.workspace = true
-serde.workspace = true
-sqlx.workspace = true
 tempfile.workspace = true

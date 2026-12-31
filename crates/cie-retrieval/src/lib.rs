@@ -4,11 +4,12 @@
 
 mod query;
 mod rank;
+mod snapshot;
 
-pub use query::{
-    ContextRequest, NeighborhoodRequest, Retriever, RevisionFilter, SearchSources, SubjectRequest,
-};
+pub use query::{ContextRequest, NeighborhoodRequest, Retriever, SearchSources, SubjectRequest};
+pub use snapshot::{Needed, Snapshot, Snapshots};
 
+use cie_core::Stage;
 use thiserror::Error;
 
 #[derive(Debug, Error)]
@@ -21,9 +22,10 @@ pub enum RetrievalError {
     Content(#[from] cie_ingestion::IngestionError),
     #[error("unknown revision {0}")]
     UnknownRevision(String),
-    /// The revision has no chunks yet, or the vector store lost them.
-    #[error("revision {0} is not ready for search")]
-    NotIndexed(String),
+    #[error("{reference} is not ready yet: the {} stage is not finished", stage.as_str())]
+    NotReady { reference: String, stage: Stage },
+    #[error("storage error: {0}")]
+    Storage(String),
 }
 
 pub type Result<T> = std::result::Result<T, RetrievalError>;

@@ -1,19 +1,18 @@
 //! Dense vectors of text.
 
-use crate::sparse::terms;
+use crate::store::VectorStore;
+use crate::words::terms;
 use crate::{IndexingError, Result};
 use async_trait::async_trait;
+use cie_core::TenantScope;
+use std::collections::BTreeMap;
+
+/// Texts sent to the model at once.
+const TEXTS_PER_CALL: usize = 64;
 
 /// Identifies a model and its settings; vectors of different spaces are never compared.
-/// Words have a space of their own, so they do not depend on any model.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct SpaceId(pub String);
-
-impl SpaceId {
-    pub fn words() -> Self {
-        Self("words".into())
-    }
-}
 
 /// One text as a model sees it.
 #[derive(Debug, Clone, PartialEq)]
@@ -83,6 +82,32 @@ pub trait EmbeddingProvider: Send + Sync {
 
     /// Some models encode a question differently from a text.
     async fn embed_query(&self, text: &str) -> Result<Embedding>;
+}
+
+/// Gives every text a vector that has none yet. Texts are given by their hash. Counts in
+/// `embedded` what is stored, also when it fails later; the next run goes on from there.
+pub async fn embed_missing(
+    vectors: &dyn VectorStore,
+    embedder: &dyn EmbeddingProvider,
+    scope: &TenantScope,
+    texts: &BTreeMap<String, String>,
+    embedded: &mut usize,
+) -> Result<()> {
+    let space = embedder.space();
+    let hashes: Vec<&str> = texts.keys().map(String::as_str).collect();
+    let missing = vectors.missing(scope, &space, &hashes).await?;
+    for part in missing.chunks(TEXTS_PER_CALL) {
+        let part = part
+            .iter()
+            .map(|hash| (hash.as_str(), texts[hash].as_str()));
+        let (hashes, texts): (Vec<&str>, Vec<&str>) = part.unzip();
+        let found = embedder.embed_documents(&texts).await?;
+        let found = checked(found, texts.len(), embedder.dimension())?;
+        let new: Vec<_> = hashes.into_iter().zip(found).collect();
+        vectors.store(scope, &space, &new).await?;
+        *embedded += new.len();
+    }
+    Ok(())
 }
 
 /// Deterministic stand-in for tests. It only counts words, so it knows nothing about

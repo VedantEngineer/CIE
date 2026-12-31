@@ -9,7 +9,8 @@ use cie_core::{
     TenantScope,
 };
 use cie_evidence::ProducerRegistration;
-use cie_ingestion::{IngestionError, RevisionStore};
+use cie_indexing::{Chunk, EmbeddingProvider, embed_missing};
+use cie_ingestion::{IngestionError, RevisionStore, content_hash};
 use cie_parsing::ParseLimits;
 use cie_semantic::{SemanticError, SemanticProvider};
 use std::collections::BTreeMap;
@@ -39,9 +40,28 @@ pub enum Outcome {
     Computed,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum EmbeddingOutcome {
+    NoModel,
+    /// Every text has a vector; `embedded` of them are new. The model did not read
+    /// `truncated` of all chunks to their end, so their ends are found only by words; see
+    /// `SyncStore::truncated_chunks`.
+    Complete {
+        embedded: usize,
+        truncated: usize,
+    },
+    /// The revision can still be searched by words and names. Indexing it again goes on
+    /// where this stopped.
+    Failed {
+        embedded: usize,
+        reason: String,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct IndexReport {
     pub syntax: Outcome,
+    pub vectors: EmbeddingOutcome,
     pub semantic: Outcome,
 }
 
@@ -49,6 +69,8 @@ pub struct IndexReport {
 pub struct Indexer<'a, S> {
     pub store: &'a S,
     pub provider: &'a dyn SemanticProvider,
+    /// Without one, search works on words and names alone.
+    pub embedder: Option<&'a dyn EmbeddingProvider>,
     pub trusted: &'a [ProducerRegistration],
 }
 
@@ -62,15 +84,22 @@ fn hash(domain: &str, fields: &[(String, String)]) -> String {
 
 /// Raised numbers and changed limits make older results useless.
 pub fn numbers(stage: Stage) -> String {
+    let splitter = ("splitter", cie_indexing::SPLITTER_NUMBER.to_owned());
+    if stage == Stage::Vectors {
+        return format!("{}={}", splitter.0, splitter.1);
+    }
     let limits = ParseLimits::default();
     let mut parts = vec![
         ("graph", cie_graph::GRAPH_MODEL_VERSION.to_string()),
         ("parser", cie_parsing::PARSER_NUMBER.to_owned()),
         ("manifests", cie_parsing::MANIFEST_NUMBER.to_owned()),
     ];
-    match stage {
-        Stage::Syntax => parts.push(("documents", cie_documents::READER_NUMBER.to_owned())),
-        Stage::Semantic => parts.push(("resolver", cie_semantic::RESOLVER_NUMBER.to_owned())),
+    if stage == Stage::Syntax {
+        parts.push(("documents", cie_documents::READER_NUMBER.to_owned()));
+        parts.push(("chunker", cie_indexing::CHUNKER_VERSION.to_owned()));
+        parts.push(splitter);
+    } else {
+        parts.push(("resolver", cie_semantic::RESOLVER_NUMBER.to_owned()));
     }
     for (name, value) in [
         ("bytes", limits.max_bytes as u64),
@@ -97,6 +126,15 @@ fn code_part(entities: &BTreeMap<EntityKey, Entity>) -> String {
         })
         .collect();
     hash("cie:code", &fields)
+}
+
+/// The texts of all chunks, the part that the vectors are built on.
+fn texts_part(texts: &BTreeMap<String, String>) -> String {
+    let texts: Vec<(String, String)> = texts
+        .keys()
+        .map(|hash| (hash.clone(), String::new()))
+        .collect();
+    hash("cie:texts", &texts)
 }
 
 impl<S: SyncStore + RevisionStore> Indexer<'_, S> {
@@ -138,10 +176,15 @@ impl<S: SyncStore + RevisionStore> Indexer<'_, S> {
             },
         };
         let semantic = semantic.filter(|result| result.input == semantic_input);
-        let codes = [&present, &semantic].map(|r| r.as_ref().map(|r| &r.code));
-        if codes[0].is_some() && codes[0] == codes[1] {
+        if let (Some(syntax), Some(semantic)) = (&present, &semantic)
+            && syntax.code == semantic.code
+            && let Some(vectors) = self
+                .present_vectors(scope, revision, syntax.texts.as_deref())
+                .await?
+        {
             return Ok(IndexReport {
                 syntax: Outcome::Present,
+                vectors,
                 semantic: Outcome::Present,
             });
         }
@@ -157,19 +200,32 @@ impl<S: SyncStore + RevisionStore> Indexer<'_, S> {
             .chain(&project.documents.entities)
             .map(|entity| (entity.key.clone(), entity.clone()))
             .collect();
-        let code = code_part(&known);
+        let chunks = project.chunks(true);
+        let texts = chunks.iter().map(|chunk| {
+            let text = &chunk.indexed_text;
+            (content_hash(text.as_bytes()), text.clone())
+        });
+        let texts: BTreeMap<String, String> = texts.collect();
+        let (code, all) = (code_part(&known), texts_part(&texts));
+        let found = (Some(code.clone()), Some(all.clone()));
         // A time limit can make this run see less, or more, than the stored result.
-        let syntax = match present.filter(|result| result.code == code) {
+        let same = |result: &StageResult| (&result.code, &result.texts) == (&found.0, &found.1);
+        let syntax = match present.filter(same) {
             Some(_) => Outcome::Present,
             None => {
-                self.publish_syntax(&project, &ids, syntax_input, &code)
+                self.publish_syntax(&project, &chunks, &ids, syntax_input, found.clone())
                     .await?;
                 Outcome::Computed
             }
         };
-        if semantic.is_some_and(|result| result.code == code) {
+        let vectors = match self.present_vectors(scope, revision, Some(&all)).await? {
+            Some(vectors) => vectors,
+            None => self.publish_vectors(&project, &texts, all).await?,
+        };
+        if semantic.is_some_and(|result| result.code == found.0) {
             return Ok(IndexReport {
                 syntax,
+                vectors,
                 semantic: Outcome::Present,
             });
         }
@@ -183,6 +239,7 @@ impl<S: SyncStore + RevisionStore> Indexer<'_, S> {
         if taken {
             return Ok(IndexReport {
                 syntax,
+                vectors,
                 semantic: Outcome::TakenOver,
             });
         }
@@ -190,16 +247,103 @@ impl<S: SyncStore + RevisionStore> Indexer<'_, S> {
             .await?;
         Ok(IndexReport {
             syntax,
+            vectors,
             semantic: Outcome::Computed,
         })
+    }
+
+    /// `None` if there is a model whose vectors are not finished for these texts.
+    async fn present_vectors(
+        &self,
+        scope: &TenantScope,
+        revision: &RevisionId,
+        texts: Option<&str>,
+    ) -> Result<Option<EmbeddingOutcome>, SyncError> {
+        let Some(embedder) = self.embedder else {
+            return Ok(Some(EmbeddingOutcome::NoModel));
+        };
+        let space = embedder.space();
+        let result = self.store.vector_result(scope, revision, &space).await?;
+        let numbers = numbers(Stage::Vectors);
+        let fits = |result: &StageResult| {
+            result.input.numbers == numbers && result.texts.as_deref() == texts
+        };
+        if !result.as_ref().is_some_and(fits) {
+            return Ok(None);
+        }
+        let truncated = self.store.truncated_chunks(scope, revision, &space).await?;
+        Ok(Some(EmbeddingOutcome::Complete {
+            embedded: 0,
+            truncated: truncated.len(),
+        }))
+    }
+
+    /// A failing model is reported, but takes nothing away.
+    async fn publish_vectors(
+        &self,
+        project: &Project,
+        texts: &BTreeMap<String, String>,
+        all: String,
+    ) -> Result<EmbeddingOutcome, SyncError> {
+        let Some(embedder) = self.embedder else {
+            return Ok(EmbeddingOutcome::NoModel);
+        };
+        let (scope, revision, space) = (&project.scope, &project.revision, embedder.space());
+        let mut embedded = 0;
+        if !self.accepts(scope, embedder).await? {
+            let reason = format!("model {} is not enabled for this project", space.0);
+            return Ok(EmbeddingOutcome::Failed { embedded, reason });
+        }
+        let done = embed_missing(self.store, embedder, scope, texts, &mut embedded).await;
+        if let Err(error) = done {
+            let reason = error.to_string();
+            return Ok(EmbeddingOutcome::Failed { embedded, reason });
+        }
+        let result = StageResult {
+            input: StageInput {
+                numbers: numbers(Stage::Vectors),
+                hash: hash("cie:input:vectors", &[("space".into(), space.0.clone())]),
+            },
+            code: None,
+            texts: Some(all),
+            // Another revision finds the vectors by its texts.
+            reusable: false,
+            coverage: StageCoverage::default(),
+        };
+        self.store
+            .publish_vectors(scope, revision, &space, &result)
+            .await?;
+        let truncated = self.store.truncated_chunks(scope, revision, &space).await?;
+        Ok(EmbeddingOutcome::Complete {
+            embedded,
+            truncated: truncated.len(),
+        })
+    }
+
+    /// Whether the project may be embedded with this model. A project without an active
+    /// model takes this one; another model must have been enabled before.
+    async fn accepts(
+        &self,
+        scope: &TenantScope,
+        embedder: &dyn EmbeddingProvider,
+    ) -> Result<bool, SyncError> {
+        let models = self.store.models(scope).await?;
+        let space = embedder.space();
+        if models.iter().any(|model| model.active) {
+            return Ok(models.iter().any(|model| model.space == space));
+        }
+        self.store.enable_model(scope, embedder).await?;
+        self.store.activate_model(scope, &space).await?;
+        Ok(true)
     }
 
     async fn publish_syntax(
         &self,
         project: &Project,
+        chunks: &[Chunk],
         files: &BTreeMap<String, ArtifactId>,
         input: StageInput,
-        code: &str,
+        (code, texts): (Option<String>, Option<String>),
     ) -> Result<(), SyncError> {
         let mut batch = project.batch.clone();
         batch.entities.extend(project.documents.entities.clone());
@@ -212,13 +356,15 @@ impl<S: SyncStore + RevisionStore> Indexer<'_, S> {
             stage: Stage::Syntax,
             batch: &batch,
             symbols: Vec::new(),
+            chunks,
             known: &BTreeMap::new(),
             files,
             trusted: self.trusted,
         })?;
         let result = StageResult {
             input,
-            code: code.to_owned(),
+            code,
+            texts,
             reusable: project.cut_short.is_empty(),
             coverage: StageCoverage {
                 partial_files: project.partial_files(),
@@ -255,6 +401,7 @@ impl<S: SyncStore + RevisionStore> Indexer<'_, S> {
             revision: &project.revision,
             stage: Stage::Semantic,
             symbols: symbols.collect(),
+            chunks: &[],
             batch: &ExtractionBatch {
                 entities: Vec::new(),
                 relationships: out.batch.relationships.clone(),
@@ -267,7 +414,8 @@ impl<S: SyncStore + RevisionStore> Indexer<'_, S> {
         let result = StageResult {
             reusable: project.cut_short.is_empty() && after == input.hash,
             input,
-            code,
+            code: Some(code),
+            texts: None,
             coverage: StageCoverage {
                 partial_files: project.partial_files(),
                 index: Some(project.coverage(&out.stats)),

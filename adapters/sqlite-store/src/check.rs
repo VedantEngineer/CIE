@@ -118,9 +118,10 @@ const RULES: &[(&str, &str)] = &[
         "sets belong to a file that is not in the revision",
     ),
     (
-        "SELECT count(*) FROM result r WHERE r.stage = 1 AND NOT EXISTS (SELECT 1 FROM result s \
-         WHERE s.revision_no = r.revision_no AND s.stage = 0 AND s.code = r.code)",
-        "semantic results do not fit their syntax result",
+        "SELECT count(*) FROM result r WHERE r.stage <> 0 AND NOT EXISTS (SELECT 1 FROM result s \
+         WHERE s.revision_no = r.revision_no AND s.stage = 0 \
+         AND (s.code = r.code OR r.code IS NULL) AND (s.texts = r.texts OR r.texts IS NULL))",
+        "results do not fit their syntax result",
     ),
     (
         "WITH known AS (SELECT r.revision_no, s.entity_no FROM result r \
@@ -130,6 +131,43 @@ const RULES: &[(&str, &str)] = &[
          WHERE (r.revision_no, x.source_no) NOT IN known \
          OR (r.revision_no, x.target_no) NOT IN known",
         "relationships lead to an entity that is not in the revision",
+    ),
+    (
+        "WITH known AS (SELECT r.revision_no, s.entity_no FROM result r \
+         JOIN result_set l USING (result_no) JOIN set_entity s USING (set_no) WHERE r.stage = 0) \
+         SELECT count(*) FROM result r JOIN result_set l USING (result_no) \
+         JOIN set_chunk c USING (set_no) WHERE (r.revision_no, c.entity_no) NOT IN known",
+        "chunks belong to an entity that is not in the revision",
+    ),
+    (
+        "SELECT count(*) FROM set_chunk WHERE text_no NOT IN (SELECT text_no FROM text)",
+        "chunks have no text",
+    ),
+    (
+        "SELECT count(*) FROM text t WHERE t.word_count <> \
+         (SELECT count(*) FROM text_word w WHERE w.text_no = t.text_no)",
+        "texts lack words",
+    ),
+    (
+        "SELECT count(*) FROM text_word WHERE term_no NOT IN (SELECT term_no FROM term)",
+        "words of texts are unknown",
+    ),
+    (
+        "SELECT count(*) FROM result \
+         WHERE stage = 2 AND space_no NOT IN (SELECT space_no FROM embedding_space)",
+        "vector results have an unknown model",
+    ),
+    (
+        "SELECT count(*) FROM result v JOIN result s USING (revision_no) \
+         JOIN result_set l ON l.result_no = s.result_no JOIN set_chunk c USING (set_no) \
+         WHERE v.stage = 2 AND s.stage = 0 AND NOT EXISTS (SELECT 1 FROM text_vector t \
+         WHERE t.text_no = c.text_no AND t.space_no = v.space_no)",
+        "chunks of a finished vector stage have no vector",
+    ),
+    (
+        "SELECT count(*) FROM text_vector v JOIN embedding_space s USING (space_no) \
+         WHERE length(v.vector) <> 4 * s.dimension",
+        "vectors have the wrong size",
     ),
 ];
 

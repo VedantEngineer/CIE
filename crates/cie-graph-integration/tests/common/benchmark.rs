@@ -2,23 +2,23 @@
 //! another Rust project instead, with its documentation as the questions.
 //! Needs rust-analyzer; skipped without it unless `CIE_REQUIRE_RUST_ANALYZER` is set.
 
-use super::db::{EphemeralPg, TestBlobStore, ingest_into, scope};
+use super::db::scope;
+use super::file::{Facts, accept, publish, publish_vectors, workspace};
+use super::memory::memory;
 use super::{Project, registrations};
 use cie_core::{
     ContextBundle, EmbeddingUse, EntityKind, EvidenceGrade, RelationshipKind, RevisionRef,
 };
 use cie_core::{RuntimeMode, TenantScope};
-use cie_graph::{Direction, GraphStore, PostgresGraphStore};
-use cie_indexing::{
-    CHUNKER_VERSION, EmbeddingOutcome, EmbeddingProvider, MAX_CHUNK_BYTES, MemoryVectorStore,
-    PostgresChunkStore, index_chunks,
-};
+use cie_graph::Direction;
+use cie_indexing::{CHUNKER_VERSION, EmbeddingProvider, MAX_CHUNK_BYTES};
 use cie_ingestion::content_hash;
 use cie_retrieval::{
-    ContextRequest, NeighborhoodRequest, Retriever, RevisionFilter, SearchSources, SubjectRequest,
+    ContextRequest, NeighborhoodRequest, Retriever, SearchSources, SubjectRequest,
 };
 use cie_semantic::process::ProcessLimits;
 use cie_semantic::{RustAnalyzerProvider, SemanticProvider};
+use cie_sqlite_store::SqliteStore;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
@@ -49,13 +49,6 @@ struct Question {
     min_grade: EvidenceGrade,
     relevant: BTreeSet<String>,
 }
-
-const WITHOUT_GRAPH: SearchSources = SearchSources {
-    dense: true,
-    sparse: true,
-    name: true,
-    graph: false,
-};
 
 const NONE: SearchSources = SearchSources {
     dense: false,
@@ -102,31 +95,6 @@ fn score(found: &[String], relevant: &BTreeSet<String>) -> Scores {
 fn names(bundle: &ContextBundle) -> Vec<String> {
     let names = bundle.items.iter().map(|i| i.qualified_name.clone());
     names.collect()
-}
-
-/// Memory of this process in MB: now, and the highest so far.
-pub fn memory() -> Option<(u64, u64)> {
-    if cfg!(windows) {
-        let command = format!(
-            "$p = Get-Process -Id {}; \"$($p.WorkingSet64) $($p.PeakWorkingSet64)\"",
-            std::process::id()
-        );
-        let output = std::process::Command::new("powershell")
-            .args(["-NoProfile", "-Command", &command])
-            .output()
-            .ok()?;
-        let text = String::from_utf8(output.stdout).ok()?;
-        let mut sizes = text.split_whitespace().map(str::parse::<u64>);
-        let mut next = || Some(sizes.next()?.ok()? / 1_000_000);
-        return Some((next()?, next()?));
-    }
-    let status = std::fs::read_to_string("/proc/self/status").ok()?;
-    let size = |name: &str| {
-        let line = status.lines().find_map(|line| line.strip_prefix(name))?;
-        let kilobytes: u64 = line.split_whitespace().next()?.parse().ok()?;
-        Some(kilobytes * 1_024 / 1_000_000)
-    };
-    Some((size("VmRSS:")?, size("VmHWM:")?))
 }
 
 struct Bench {
@@ -186,10 +154,9 @@ fn record(model: &Value, dataset: Value, provider: &str, sets: Vec<Value>) -> An
 impl Bench {
     /// `docs: false` leaves documentation out of chunks and graph.
     async fn new(
-        db: &EphemeralPg,
+        store: &SqliteStore,
         provider: &RustAnalyzerProvider,
         root: &Path,
-        blobs: &TestBlobStore,
         docs: &[bool],
         embedder: &Arc<dyn EmbeddingProvider>,
     ) -> AnyResult<Vec<Self>> {
@@ -197,7 +164,7 @@ impl Bench {
         let mut semantic = None;
         for &docs in docs {
             let s = scope(&format!("search-benchmark-{docs}"));
-            let (revision, files) = ingest_into(db, &s, root, blobs).await?;
+            let (revision, files) = accept(store, &s, root).await?;
             let mut project = Project::at(s.clone(), revision.clone(), files);
             if !docs {
                 project.documents = Default::default();
@@ -208,18 +175,9 @@ impl Bench {
             let indexes = semantic.as_deref().unwrap_or_default();
             let resolved =
                 project.with_input(|input| cie_semantic::resolve(input, indexes, &provider.id()));
-            let batch = project.combined(&resolved.batch);
-            let pool = || db.pool.clone();
-            let graph = PostgresGraphStore::with_producers(pool(), registrations(provider.id()));
-            graph.commit_extraction(&s, &revision, &batch).await?;
-            let coverage = project.coverage(&resolved.stats);
-            graph.commit_coverage(&s, &revision, &coverage).await?;
             let retriever = Retriever {
-                graph: Arc::new(graph),
-                chunks: Arc::new(PostgresChunkStore::new(pool())),
-                vectors: Arc::new(MemoryVectorStore::default()),
+                snapshots: Arc::new(store.clone()),
                 embedder: Some(embedder.clone()),
-                content: Arc::new(blobs.clone()),
             };
             let chunks = project.chunks(docs);
             if !docs {
@@ -234,19 +192,21 @@ impl Bench {
                 }
             }
             let started = Instant::now();
-            let report = index_chunks(
-                &retriever.chunks,
-                retriever.vectors.as_ref(),
-                retriever.embedder.as_deref(),
-                &s,
-                &revision,
-                &chunks,
-                Some("main"),
-            )
-            .await?;
-            let EmbeddingOutcome::Complete { truncated, .. } = report.embedding else {
-                panic!("{report:?}");
+            let mut syntax = project.batch.clone();
+            let documents = project.documents.clone();
+            syntax.entities.extend(documents.entities);
+            syntax.relationships.extend(documents.relationships);
+            syntax.evidence.extend(documents.evidence);
+            let facts = Facts {
+                syntax,
+                chunks: &chunks,
+                coverage: project.coverage(&resolved.stats),
+                semantic: resolved.batch,
+                trusted: registrations(provider.id()),
             };
+            publish(store, &s, &revision, facts).await?;
+            let model = embedder.as_ref();
+            let truncated = publish_vectors(store, &s, &revision, &chunks, model).await?;
             let indexed = (chunks.len(), truncated, started.elapsed().as_secs_f64());
             println!(
                 "docs={docs} files={} chunks={} truncated={truncated} indexed in {:.1?}",
@@ -257,9 +217,7 @@ impl Bench {
             out.push(Self {
                 retriever,
                 scope: s,
-                at: RevisionRef::Workspace {
-                    id: "project".into(),
-                },
+                at: workspace(),
                 project,
                 indexed,
             });
@@ -267,16 +225,10 @@ impl Bench {
         Ok(out)
     }
 
-    async fn ask(
-        &self,
-        question: &Question,
-        sources: SearchSources,
-        filter: RevisionFilter,
-    ) -> AnyResult<Vec<String>> {
+    async fn ask(&self, question: &Question, sources: SearchSources) -> AnyResult<Vec<String>> {
         let mut request = ContextRequest::new(&question.text);
         request.min_grade = question.min_grade;
         request.sources = sources;
-        request.filter = filter;
         let found = self
             .retriever
             .context_for_task(&self.scope, &self.at, &request)
@@ -310,15 +262,12 @@ impl Bench {
         let mut each = vec![Vec::new(); CONFIGURATIONS.len()];
         let mut times: Vec<Vec<Duration>> = vec![Vec::new(); CONFIGURATIONS.len()];
         if let Some(first) = questions.first() {
-            self.ask(first, on("dsng"), RevisionFilter::default())
-                .await?;
+            self.ask(first, on("dsng")).await?;
         }
         for question in questions {
             for (at, (_, list)) in CONFIGURATIONS.iter().enumerate() {
                 let started = Instant::now();
-                let found = self
-                    .ask(question, on(list), RevisionFilter::default())
-                    .await?;
+                let found = self.ask(question, on(list)).await?;
                 times[at].push(started.elapsed());
                 each[at].push(score(&found, &question.relevant));
             }
@@ -478,12 +427,11 @@ pub async fn search_quality(embedder: Arc<dyn EmbeddingProvider>, about: Value) 
             return Ok(());
         }
     };
-    let db = EphemeralPg::start().await?;
-    let blobs = tempfile::tempdir()?;
-    let blobs = TestBlobStore::new(blobs.path());
+    let folder = tempfile::tempdir()?;
+    let store = SqliteStore::new(folder.path());
     if let Some(folder) = std::env::var_os("CIE_SEARCH_PROJECT") {
         let folder = PathBuf::from(folder);
-        let bench = Bench::new(&db, &provider, &folder, &blobs, &[false], &embedder).await?;
+        let bench = Bench::new(&store, &provider, &folder, &[false], &embedder).await?;
         let bench = &bench[0];
         let questions = documentation_questions(&bench.project);
         let (_, set) = bench.measure("documentation", &questions).await?;
@@ -500,15 +448,7 @@ pub async fn search_quality(embedder: Arc<dyn EmbeddingProvider>, about: Value) 
     for part in ["src", "walkdir-list", "Cargo.toml", "README.md"] {
         copy(&fixture.join(part), &root.path().join(part))?;
     }
-    let bench = Bench::new(
-        &db,
-        &provider,
-        root.path(),
-        &blobs,
-        &[true, false],
-        &embedder,
-    )
-    .await?;
+    let bench = Bench::new(&store, &provider, root.path(), &[true, false], &embedder).await?;
     let (full, plain) = (&bench[0], &bench[1]);
 
     let mut questions = Vec::new();
@@ -589,9 +529,7 @@ pub async fn search_quality(embedder: Arc<dyn EmbeddingProvider>, about: Value) 
             };
             println!("? {}", question.text);
             for (label, sources) in [("words", words), ("graph", with)] {
-                let found = full
-                    .ask(question, sources, RevisionFilter::default())
-                    .await?;
+                let found = full.ask(question, sources).await?;
                 let mark = |name: &String| {
                     let hit = question.relevant.contains(name);
                     format!("{}{name}", if hit { "*" } else { "" })
@@ -602,28 +540,6 @@ pub async fn search_quality(embedder: Arc<dyn EmbeddingProvider>, about: Value) 
         }
     }
 
-    // Both ways to stay within a revision must agree.
-    for filter in [
-        RevisionFilter::OverFetch,
-        RevisionFilter::Head("main".into()),
-    ] {
-        let started = Instant::now();
-        for question in &questions {
-            full.ask(question, WITHOUT_GRAPH, filter.clone()).await?;
-        }
-        println!(
-            "{filter:?}: {:.1?} for each question",
-            started.elapsed() / questions.len() as u32
-        );
-    }
-    for question in &questions {
-        let all = WITHOUT_GRAPH;
-        let one = full.ask(question, all, RevisionFilter::OverFetch).await?;
-        let other = full
-            .ask(question, all, RevisionFilter::Head("main".into()))
-            .await?;
-        assert_eq!(one, other, "{}", question.text);
-    }
     let dataset = json!({
         "project": "walkdir",
         "content_hash": revision_of(&full.project),

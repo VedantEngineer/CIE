@@ -47,6 +47,8 @@ pub enum Stage {
     Syntax,
     /// What a semantic index knows, such as calls.
     Semantic,
+    /// One vector for each text, from one embedding model.
+    Vectors,
 }
 
 impl Stage {
@@ -54,6 +56,7 @@ impl Stage {
         match self {
             Self::Syntax => "syntax",
             Self::Semantic => "semantic",
+            Self::Vectors => "vectors",
         }
     }
 }

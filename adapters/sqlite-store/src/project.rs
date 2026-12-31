@@ -94,6 +94,13 @@ fn pool(paths: &Paths, reads_only: bool) -> SqlitePool {
                 checked.map_err(|error| sqlx::Error::Configuration(error.into()))
             })
         })
+        // A question that was here before may have set a time limit.
+        .before_acquire(|connection, _| {
+            Box::pin(async move {
+                connection.lock_handle().await?.remove_progress_handler();
+                Ok(true)
+            })
+        })
         .connect_lazy_with(options)
 }
 
@@ -239,4 +246,8 @@ impl Project {
         self.guard(&mut transaction).await?;
         Ok(transaction)
     }
+}
+
+pub fn json<T: serde::Serialize>(value: &T) -> Result<String> {
+    serde_json::to_string(value).map_err(|error| StoreError::Refused(error.to_string()))
 }

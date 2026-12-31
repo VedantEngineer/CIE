@@ -2,26 +2,35 @@
 
 use crate::facts::load_result;
 use crate::pack::{Place, unpack, unpack_span};
-use crate::project::{Project, bytes, hex};
-use crate::revisions::revision_no;
+use crate::project::{Project, hex, json};
+use crate::revisions::{content, revision_no};
+use crate::vectors::{active, space_no};
 use crate::{Result, SqliteStore, StoreError};
 use async_trait::async_trait;
 use cie_core::ids::{canonical_evidence_ref, derive_evidence_id, derive_relationship_id};
 use cie_core::{
-    ArtifactId, Attributes, Entity, EntityKey, Evidence, EvidenceGrade, EvidenceRef,
-    ExtractionBatch, IndexCoverage, ProducerRef, Relationship, RevisionId, RevisionRange,
-    RevisionRef, RuntimeMode, Stage, SymbolId, TenantScope,
+    ArtifactId, Attributes, ChunkId, Entity, EntityKey, Evidence, EvidenceGrade, EvidenceRef,
+    ExtractionBatch, IndexCoverage, ProducerRef, ReadinessLevel, Relationship, RevisionId,
+    RevisionRange, RevisionRef, RuntimeMode, Stage, SymbolId, TenantScope,
 };
 use cie_graph::{
     Direction, EntityInfo, FoundEdge, GraphError, GraphLevels, GraphNames, PathInfo,
     TraversalRequest, TraversedEdge, parse_entity_kind, parse_relationship_kind,
 };
-use cie_sync::{FactSet, SetEvidence, SetRelationship, StageCoverage, numbers};
+use cie_indexing::SpaceId;
+use cie_ingestion::BlobStore;
+use cie_retrieval::{Needed, RetrievalError, Snapshots};
+use cie_sync::{
+    FactSet, SetChunk, SetEvidence, SetRelationship, StageCoverage, StageResult, numbers,
+};
 use sqlx::sqlite::SqliteRow;
 use sqlx::{Row, Sqlite, SqliteConnection, Transaction};
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
+
+/// A question that takes longer fails, because half of what it found would look like all of it.
+const PATIENCE: Duration = Duration::from_secs(30);
 
 const GRADES: [EvidenceGrade; 4] = [
     EvidenceGrade::Inferred,
@@ -43,12 +52,15 @@ impl From<StoreError> for GraphError {
 
 /// One revision, read in one transaction. Nothing that is written or deleted meanwhile shows.
 pub struct Snapshot {
-    transaction: Transaction<'static, Sqlite>,
+    pub(crate) transaction: Transaction<'static, Sqlite>,
     revision: RevisionId,
-    revision_no: i64,
-    syntax: i64,
+    pub(crate) revision_no: i64,
+    pub(crate) syntax: i64,
     /// Missing if that stage is not finished, or was built on another syntax result.
     semantic: Option<i64>,
+    /// Whether the active model has a vector for every text. True without an active model.
+    vectors: bool,
+    deadline: Instant,
     pub syntax_coverage: StageCoverage,
     pub semantic_coverage: Option<StageCoverage>,
     /// Keeps the project open.
@@ -62,10 +74,23 @@ impl SqliteStore {
         &self,
         scope: &TenantScope,
         reference: &RevisionRef,
-        needed: &[Stage],
+        needed: &Needed,
     ) -> Result<Option<Snapshot>> {
+        Ok(self.newest(scope, reference, needed).await?.ok())
+    }
+
+    /// Without a revision that can answer, the first stage that the newest one lacks; `None`
+    /// if nothing is known of the reference.
+    async fn newest(
+        &self,
+        scope: &TenantScope,
+        reference: &RevisionRef,
+        needed: &Needed,
+    ) -> Result<std::result::Result<Snapshot, Option<Stage>>> {
+        let deadline = Instant::now() + PATIENCE;
         let project = self.project(scope, false).await?;
         let mut transaction = project.read().await?;
+        stop_at(&mut transaction, deadline).await?;
         let sql = "SELECT r.revision_no, r.id FROM reference_move m \
                    JOIN revision r USING (revision_no) WHERE m.reference = ? \
                    ORDER BY m.number DESC";
@@ -73,17 +98,15 @@ impl SqliteStore {
             .bind(reference.to_string())
             .fetch_all(&mut *transaction)
             .await?;
-        let needs_semantic = needed.contains(&Stage::Semantic);
+        let mut lacks = None;
         for row in moves {
             let id = RevisionId::from_raw(hex(row.try_get(1)?));
-            let found = results(&mut transaction, row.try_get(0)?).await?;
-            if let Some(found) = found
-                && (found.semantic.is_some() || !needs_semantic)
-            {
-                return Ok(Some(found.snapshot(transaction, id, project)));
+            match results(&mut transaction, row.try_get(0)?, needed).await? {
+                Ok(found) => return Ok(Ok(found.snapshot(transaction, id, project, deadline))),
+                Err(stage) => lacks = lacks.or(Some(stage)),
             }
         }
-        Ok(None)
+        Ok(Err(lacks))
     }
 
     /// `None` if the revision is unknown or its syntax stage is not finished.
@@ -92,20 +115,70 @@ impl SqliteStore {
         scope: &TenantScope,
         revision: &RevisionId,
     ) -> Result<Option<Snapshot>> {
+        let deadline = Instant::now() + PATIENCE;
         let project = self.project(scope, false).await?;
         let mut transaction = project.read().await?;
+        stop_at(&mut transaction, deadline).await?;
         let Some(number) = revision_no(&mut transaction, revision).await? else {
             return Ok(None);
         };
-        let found = results(&mut transaction, number).await?;
-        Ok(found.map(|found| found.snapshot(transaction, revision.clone(), project)))
+        let found = results(&mut transaction, number, &Needed::default()).await?;
+        Ok(found
+            .ok()
+            .map(|found| found.snapshot(transaction, revision.clone(), project, deadline)))
     }
+}
+
+#[async_trait]
+impl Snapshots for SqliteStore {
+    async fn active_model(&self, scope: &TenantScope) -> cie_retrieval::Result<Option<SpaceId>> {
+        let found = async {
+            let project = self.project(scope, false).await?;
+            active(&mut *project.read().await?).await
+        };
+        match found.await {
+            Err(StoreError::UnknownProject) => Ok(None),
+            found => found.map_err(failed),
+        }
+    }
+
+    async fn open(
+        &self,
+        scope: &TenantScope,
+        reference: &RevisionRef,
+        needed: &Needed,
+    ) -> cie_retrieval::Result<Box<dyn cie_retrieval::Snapshot>> {
+        let found = self.newest(scope, reference, needed).await;
+        let reference = reference.to_string();
+        let found = match found {
+            Err(StoreError::UnknownProject) => Err(None),
+            found => found.map_err(failed)?,
+        };
+        match found {
+            Ok(snapshot) => Ok(Box::new(snapshot)),
+            Err(Some(stage)) => Err(RetrievalError::NotReady { reference, stage }),
+            Err(None) => Err(RetrievalError::UnknownRevision(reference)),
+        }
+    }
+}
+
+fn failed(error: StoreError) -> RetrievalError {
+    RetrievalError::Storage(error.to_string())
+}
+
+/// SQLite asks every so many steps whether it may go on. The connection forgets this before
+/// anybody else uses it (see `project.rs`).
+async fn stop_at(transaction: &mut Transaction<'static, Sqlite>, end: Instant) -> Result<()> {
+    let mut handle = transaction.lock_handle().await?;
+    handle.set_progress_handler(1_000, move || Instant::now() < end);
+    Ok(())
 }
 
 struct Results {
     revision: i64,
     syntax: (i64, StageCoverage),
     semantic: Option<(i64, StageCoverage)>,
+    vectors: bool,
 }
 
 impl Results {
@@ -114,6 +187,7 @@ impl Results {
         transaction: Transaction<'static, Sqlite>,
         revision: RevisionId,
         project: Arc<Project>,
+        deadline: Instant,
     ) -> Snapshot {
         let semantic = self.semantic.as_ref().map(|(number, _)| *number);
         Snapshot {
@@ -122,6 +196,8 @@ impl Results {
             revision_no: self.revision,
             syntax: self.syntax.0,
             semantic,
+            vectors: self.vectors,
+            deadline,
             syntax_coverage: self.syntax.1,
             semantic_coverage: self.semantic.map(|(_, coverage)| coverage),
             _project: project,
@@ -129,26 +205,42 @@ impl Results {
     }
 }
 
-/// The results of a revision that may answer: made with the present numbers, and fitting
-/// together.
+/// The results of a revision that may answer, or the first needed stage without one. They
+/// were made with the present numbers and fit together.
 async fn results(
     transaction: &mut Transaction<'static, Sqlite>,
     revision: i64,
-) -> Result<Option<Results>> {
-    let current = |stage: Stage, found: Option<(i64, cie_sync::StageResult)>| {
+    needed: &Needed,
+) -> Result<std::result::Result<Results, Stage>> {
+    let current = |stage: Stage, found: Option<(i64, StageResult)>| {
         found.filter(|(_, result)| result.input.numbers == numbers(stage))
     };
-    let syntax = load_result(transaction, revision, Stage::Syntax).await?;
+    let syntax = load_result(transaction, revision, Stage::Syntax, 0).await?;
     let Some((syntax_no, syntax)) = current(Stage::Syntax, syntax) else {
-        return Ok(None);
+        return Ok(Err(Stage::Syntax));
     };
-    let semantic = load_result(transaction, revision, Stage::Semantic).await?;
-    let semantic =
-        current(Stage::Semantic, semantic).filter(|(_, result)| result.code == syntax.code);
-    Ok(Some(Results {
+    let semantic = load_result(transaction, revision, Stage::Semantic, 0).await?;
+    let semantic = current(Stage::Semantic, semantic).filter(|(_, result)| result.fits(&syntax));
+    if needed.semantic && semantic.is_none() {
+        return Ok(Err(Stage::Semantic));
+    }
+    let mut finished = [true, true];
+    let active = active(transaction).await?;
+    for (space, finished) in [&needed.vectors, &active].into_iter().zip(&mut finished) {
+        let Some(space) = space else { continue };
+        let number = space_no(transaction, space).await?.unwrap_or_default();
+        let found = load_result(transaction, revision, Stage::Vectors, number).await?;
+        let found = current(Stage::Vectors, found);
+        *finished = found.is_some_and(|(_, result)| result.fits(&syntax));
+    }
+    if !finished[0] {
+        return Ok(Err(Stage::Vectors));
+    }
+    Ok(Ok(Results {
         revision,
         syntax: (syntax_no, syntax.coverage),
         semantic: semantic.map(|(number, result)| (number, result.coverage)),
+        vectors: finished[1],
     }))
 }
 
@@ -168,19 +260,22 @@ fn info(row: &SqliteRow) -> Result<EntityInfo> {
     let place: Option<&[u8]> = row.try_get(7)?;
     let location = match (artifact.map(ArtifactId::from_raw), place) {
         (Some(artifact), Some(place)) => Some(unpack_span(place, &artifact)?),
-        _ => None,
+        (None, Some(_)) => return Err(StoreError::Damaged("an entity has lost its file".into())),
+        (_, None) => None,
     };
-    let file = |at: usize| location.is_some().then_some(at);
+    let content = row.try_get::<Option<&[u8]>, _>(5)?.map(hex);
+    if location.is_some() && content.is_none() {
+        return Err(StoreError::Damaged("a file has lost its content".into()));
+    }
+    let content = content.filter(|_| location.is_some());
+    let path = location.is_some().then(|| row.try_get(4)).transpose()?;
     Ok(EntityInfo {
         key: EntityKey::from_raw(hex(row.try_get(0)?)),
         kind: parse_entity_kind(row.try_get(1)?),
         name: row.try_get(2)?,
         qualified_name: row.try_get(3)?,
-        path: file(4).map(|at| row.try_get(at)).transpose()?,
-        content_hash: match file(5) {
-            Some(at) => row.try_get::<Option<&[u8]>, _>(at)?.map(hex),
-            None => None,
-        },
+        path,
+        content_hash: content,
         location,
     })
 }
@@ -188,37 +283,23 @@ fn info(row: &SqliteRow) -> Result<EntityInfo> {
 type Ends = (EntityKey, EntityKey);
 
 impl Snapshot {
-    pub fn revision(&self) -> &RevisionId {
-        &self.revision
-    }
-
-    pub fn finished(&self) -> Vec<Stage> {
-        let semantic = self.semantic.map(|_| Stage::Semantic);
-        [Some(Stage::Syntax), semantic]
-            .into_iter()
-            .flatten()
-            .collect()
-    }
-
     async fn entity_numbers(&mut self, keys: &[EntityKey]) -> Result<HashMap<i64, EntityKey>> {
-        let mut out = HashMap::new();
-        for key in keys {
-            let sql = "SELECT e.entity_no FROM entity e WHERE e.key = ? AND EXISTS ( \
-                       SELECT 1 FROM set_entity s JOIN result_set l USING (set_no) \
-                       WHERE s.entity_no = e.entity_no AND l.result_no = ?)";
-            let Ok(hash) = bytes(key.as_str()) else {
-                continue;
-            };
-            let number: Option<i64> = sqlx::query_scalar(sql)
-                .bind(hash)
-                .bind(self.syntax)
-                .fetch_optional(&mut *self.transaction)
-                .await?;
-            if let Some(number) = number {
-                out.insert(number, key.clone());
-            }
-        }
-        Ok(out)
+        let sql = "SELECT e.entity_no, e.key FROM json_each(?) q \
+                   CROSS JOIN entity e ON e.key = unhex(q.value) WHERE EXISTS ( \
+                   SELECT 1 FROM set_entity s JOIN result_set l USING (set_no) \
+                   WHERE s.entity_no = e.entity_no AND l.result_no = ?)";
+        let keys: Vec<&str> = keys.iter().map(EntityKey::as_str).collect();
+        let keys = json(&keys)?;
+        let rows = sqlx::query(sql)
+            .bind(keys)
+            .bind(self.syntax)
+            .fetch_all(&mut *self.transaction)
+            .await?;
+        let read = |row: &SqliteRow| {
+            let key = EntityKey::from_raw(hex(row.try_get(1)?));
+            Ok((row.try_get(0)?, key))
+        };
+        rows.iter().map(read).collect()
     }
 
     async fn edges(
@@ -239,8 +320,7 @@ impl Snapshot {
             .collect();
         let ids: Vec<i64> = numbers.keys().copied().collect();
         let kinds: Vec<&str> = request.kinds.iter().map(|kind| kind.as_str()).collect();
-        let kinds =
-            serde_json::to_string(&kinds).map_err(|e| StoreError::Refused(e.to_string()))?;
+        let kinds = json(&kinds)?;
         let mut found: Vec<(usize, i64, FoundEdge)> = Vec::new();
         for incoming in [false, true] {
             let unwanted = match incoming {
@@ -463,6 +543,23 @@ pub(crate) async fn load_set(
         let key = EntityKey::from_raw(hex(row.try_get(0)?));
         set.symbols.push((key, SymbolId(row.try_get(1)?)));
     }
+    let sql = "SELECT c.chunk_id, e.key, t.hash, t.splitter, c.start_byte, c.end_byte \
+               FROM set_chunk c JOIN entity e USING (entity_no) JOIN text t USING (text_no) \
+               WHERE c.set_no = ? ORDER BY c.chunk_id";
+    for row in sqlx::query(sql)
+        .bind(set_no)
+        .fetch_all(&mut *connection)
+        .await?
+    {
+        set.chunks.push(SetChunk {
+            id: ChunkId::from_raw(hex(row.try_get(0)?)),
+            entity: EntityKey::from_raw(hex(row.try_get(1)?)),
+            text: hex(row.try_get(2)?),
+            splitter: row.try_get(3)?,
+            start_byte: row.try_get(4)?,
+            end_byte: row.try_get(5)?,
+        });
+    }
     let origins = origins(connection).await?;
     let sql = "SELECT s.key, t.key, k.name, r.attributes, r.evidence, r.qualifier \
                FROM set_relationship r JOIN kind k USING (kind_no) \
@@ -576,25 +673,40 @@ impl GraphLevels for Snapshot {
         if Instant::now() >= deadline {
             return Ok(None);
         }
-        // SQLite asks every so many steps whether it may go on.
-        let mut handle = self.transaction.lock_handle().await?;
-        handle.set_progress_handler(1_000, move || Instant::now() < deadline);
-        drop(handle);
+        stop_at(&mut self.transaction, deadline).await?;
         let found = self.edges(request, frontier, per_node).await;
-        self.transaction
-            .lock_handle()
-            .await?
-            .remove_progress_handler();
+        stop_at(&mut self.transaction, self.deadline).await?;
         match found {
-            Err(StoreError::Database(error)) if is_interrupted(&error) => Ok(None),
+            Err(StoreError::Late) => Ok(None),
             found => Ok(Some(found?)),
         }
     }
 }
 
-fn is_interrupted(error: &sqlx::Error) -> bool {
+pub(crate) fn is_interrupted(error: &sqlx::Error) -> bool {
     let code = error.as_database_error().and_then(|error| error.code());
     code.is_some_and(|code| code == "9")
+}
+
+#[async_trait]
+impl BlobStore for Snapshot {
+    async fn content(&mut self, hash: &str) -> cie_ingestion::Result<Vec<u8>> {
+        Ok(content(&mut self.transaction, hash).await?)
+    }
+}
+
+impl cie_retrieval::Snapshot for Snapshot {
+    fn revision(&self) -> &RevisionId {
+        &self.revision
+    }
+
+    fn readiness(&self) -> ReadinessLevel {
+        match (self.semantic, self.vectors) {
+            (None, _) => ReadinessLevel::SyntaxReady,
+            (Some(_), false) => ReadinessLevel::SemanticReady,
+            (Some(_), true) => ReadinessLevel::IndexReady,
+        }
+    }
 }
 
 #[async_trait]

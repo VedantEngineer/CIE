@@ -15,7 +15,7 @@ pub mod revision;
 pub mod rules;
 pub mod store;
 
-pub use blob::{BlobStore, BlobWrite, hash_bytes, verify_hash};
+pub use blob::{BlobStore, BlobWrite, BlobWriter, hash_bytes, verify_hash};
 pub use connector::{ChangeSet, SkippedFile, SourceConnector, SourceFile, SourceKind, SourceRef};
 pub use error::{IngestionError, Result};
 pub use git::GitConnector;

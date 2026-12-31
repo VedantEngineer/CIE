@@ -15,7 +15,7 @@ pub use lookup::{EntityInfo, GraphNames, NameMatch, PathInfo, find_entities, fin
 pub use state::GRAPH_MODEL_VERSION;
 pub use traversal::{
     Direction, FoundEdge, GraphLevels, Traversal, TraversalLimit, TraversalLimits,
-    TraversalRequest, TraversedEdge, TraversedNode, traverse_levels,
+    TraversalRequest, TraversedEdge, TraversedNode, needs_index, traverse_levels,
 };
 
 use graph::{ROWS_PER_STATEMENT, analyze_if_new, column};

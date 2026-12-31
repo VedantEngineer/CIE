@@ -2,7 +2,8 @@
 
 use crate::facts::CheckedFacts;
 use async_trait::async_trait;
-use cie_core::{IndexCoverage, RevisionId, Stage, TenantScope};
+use cie_core::{ChunkId, IndexCoverage, RevisionId, Stage, TenantScope};
+use cie_indexing::{EmbeddingProvider, SpaceId, SpaceStatus, VectorStore};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
@@ -36,14 +37,26 @@ pub struct StageResult {
     pub input: StageInput,
     /// Hash of the code entities: of the syntax stage those it found, of the semantic stage
     /// those it was built on. Only results with the same value may be used together.
-    pub code: String,
+    pub code: Option<String>,
+    /// The same for the texts of all chunks: of the syntax stage those it found, of the
+    /// vector stage those that have vectors.
+    pub texts: Option<String>,
     /// Whether another revision with the same input may use it.
     pub reusable: bool,
     pub coverage: StageCoverage,
 }
 
+impl StageResult {
+    /// Whether this result of a later stage was built on what `syntax` holds.
+    pub fn fits(&self, syntax: &StageResult) -> bool {
+        let same = |own: &Option<String>, other| own.is_none() || own == other;
+        same(&self.code, &syntax.code) && same(&self.texts, &syntax.texts)
+    }
+}
+
 #[async_trait]
-pub trait SyncStore: Send + Sync {
+pub trait SyncStore: VectorStore {
+    /// The result of the syntax or the semantic stage.
     async fn result(
         &self,
         scope: &TenantScope,
@@ -70,4 +83,43 @@ pub trait SyncStore: Send + Sync {
         input: &StageInput,
         code: &str,
     ) -> StoreResult<bool>;
+
+    async fn vector_result(
+        &self,
+        scope: &TenantScope,
+        revision: &RevisionId,
+        space: &SpaceId,
+    ) -> StoreResult<Option<StageResult>>;
+
+    /// Refused if a text of the revision has no vector of this model.
+    async fn publish_vectors(
+        &self,
+        scope: &TenantScope,
+        revision: &RevisionId,
+        space: &SpaceId,
+        result: &StageResult,
+    ) -> StoreResult<()>;
+
+    /// Allows this model for the project. Indexing then makes its vectors, but questions use
+    /// them only after `activate_model`. The first model of a project needs neither call.
+    async fn enable_model(
+        &self,
+        scope: &TenantScope,
+        embedder: &dyn EmbeddingProvider,
+    ) -> StoreResult<()>;
+
+    /// Makes an enabled model the one that answers questions, in place of the one before,
+    /// whose vectors stay. See `models` for how many revisions have vectors of it.
+    async fn activate_model(&self, scope: &TenantScope, space: &SpaceId) -> StoreResult<()>;
+
+    /// Every model of the project, sorted, with how far its index has come.
+    async fn models(&self, scope: &TenantScope) -> StoreResult<Vec<SpaceStatus>>;
+
+    /// Chunks of the revision that the model did not read to their end.
+    async fn truncated_chunks(
+        &self,
+        scope: &TenantScope,
+        revision: &RevisionId,
+        space: &SpaceId,
+    ) -> StoreResult<Vec<ChunkId>>;
 }

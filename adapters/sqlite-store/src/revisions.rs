@@ -281,12 +281,11 @@ async fn moves(project: &Project, reference: &RevisionRef) -> Result<Vec<Referen
     rows.iter().map(read).collect()
 }
 
-async fn content(project: &Project, hash: &str) -> Result<Vec<u8>> {
-    let mut transaction = project.read().await?;
+pub(crate) async fn content(connection: &mut SqliteConnection, hash: &str) -> Result<Vec<u8>> {
     let sql = "SELECT bytes FROM content WHERE hash = ?";
     let found: Option<Vec<u8>> = sqlx::query_scalar(sql)
         .bind(bytes(hash)?)
-        .fetch_optional(&mut *transaction)
+        .fetch_optional(connection)
         .await?;
     match found {
         Some(content) if content_hash(&content) == hash => Ok(content),
@@ -350,6 +349,6 @@ impl RevisionStore for SqliteStore {
 
     async fn content(&self, scope: &TenantScope, hash: &str) -> cie_ingestion::Result<Vec<u8>> {
         let project = self.project(scope, false).await?;
-        Ok(content(&project, hash).await?)
+        Ok(content(&mut *project.read().await?, hash).await?)
     }
 }

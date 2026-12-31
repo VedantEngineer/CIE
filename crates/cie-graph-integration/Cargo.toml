@@ -18,6 +18,7 @@ cie-evidence.workspace = true
 cie-relationships.workspace = true
 cie-semantic.workspace = true
 cie-sync.workspace = true
+cie-local-embeddings = { path = "../../adapters/local-embeddings" }
 cie-sqlite-store = { path = "../../adapters/sqlite-store" }
 blake3.workspace = true
 cie-entities.workspace = true

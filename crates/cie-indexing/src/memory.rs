@@ -1,96 +1,41 @@
-//! A vector store in memory, for tests and measurements. It compares every point.
+//! A vector store in memory, for tests.
 
-use crate::embedding::SpaceId;
-use crate::sparse::SparseVector;
-use crate::vector::{ChunkPoint, QueryVector, ScoredChunk, VectorQuery, VectorStore};
+use crate::embedding::{Embedding, SpaceId};
+use crate::rank::{best_first, similarity};
+use crate::store::{RevisionChunk, VectorSearch, VectorStore, vectors_missing};
 use crate::{IndexingError, Result};
 use async_trait::async_trait;
 use cie_core::{ChunkId, TenantScope};
-use std::collections::{BTreeMap, BTreeSet};
-use std::sync::RwLock;
+use std::collections::BTreeMap;
+use std::sync::{Arc, RwLock, RwLockWriteGuard};
 
-struct Point {
-    dense: Vec<f32>,
-    sparse: SparseVector,
-    heads: BTreeSet<String>,
+/// Tenant, project, model and hash of the text.
+type Key = (String, String, SpaceId, String);
+
+#[derive(Clone, Default)]
+pub struct MemoryVectorStore {
+    vectors: Arc<RwLock<BTreeMap<Key, Vec<f32>>>>,
 }
 
-type Points = BTreeMap<ChunkId, Point>;
-
-#[derive(Default)]
-pub struct MemoryVectorStore {
-    points: RwLock<BTreeMap<(String, String, SpaceId), Points>>,
+fn key(scope: &TenantScope, space: &SpaceId, text: &str) -> Key {
+    let (tenant, project) = (scope.tenant_id.to_string(), scope.project_id.to_string());
+    (tenant, project, space.clone(), text.to_owned())
 }
 
 impl MemoryVectorStore {
-    fn with<T>(
-        &self,
-        scope: &TenantScope,
-        space: &SpaceId,
-        f: impl FnOnce(&mut Points) -> T,
-    ) -> Result<T> {
-        let key = (
-            scope.tenant_id.to_string(),
-            scope.project_id.to_string(),
-            space.clone(),
-        );
-        let mut points = self
-            .points
-            .write()
-            .map_err(|_| IndexingError::Vectors("a writer failed".into()))?;
-        Ok(f(points.entry(key).or_default()))
+    fn lock(&self) -> Result<RwLockWriteGuard<'_, BTreeMap<Key, Vec<f32>>>> {
+        let lock = self.vectors.write();
+        lock.map_err(|_| IndexingError::Vectors("a writer failed".into()))
     }
-}
 
-/// Weight of `term` in a sorted vector.
-fn weight(vector: &SparseVector, term: u32) -> Option<f32> {
-    let at = vector.0.binary_search_by_key(&term, |(id, _)| *id).ok()?;
-    Some(vector.0[at].1)
-}
-
-fn score(points: &Points, query: &VectorQuery) -> Vec<ScoredChunk> {
-    let wanted = points.iter().filter(|(_, point)| {
-        let head = query.head.as_ref();
-        head.is_none_or(|head| point.heads.contains(head))
-    });
-    let mut out: Vec<ScoredChunk> = match &query.vector {
-        QueryVector::Dense(vector) => wanted
-            .map(|(id, point)| ScoredChunk {
-                id: id.clone(),
-                score: point.dense.iter().zip(vector).map(|(a, b)| a * b).sum(),
-            })
-            .collect(),
-        QueryVector::Sparse(vector) => {
-            let total = points.len() as f32;
-            let terms: Vec<(u32, f32)> = vector
-                .0
-                .iter()
-                .map(|(term, count)| {
-                    let with = points
-                        .values()
-                        .filter(|p| weight(&p.sparse, *term).is_some());
-                    let with = with.count() as f32;
-                    (
-                        *term,
-                        count * (1.0 + (total - with + 0.5) / (with + 0.5)).ln(),
-                    )
-                })
-                .collect();
-            wanted
-                .map(|(id, point)| ScoredChunk {
-                    id: id.clone(),
-                    score: terms
-                        .iter()
-                        .filter_map(|(term, rarity)| Some(weight(&point.sparse, *term)? * rarity))
-                        .sum(),
-                })
-                .collect()
+    /// Searches the revision that has these chunks.
+    pub fn at(&self, scope: &TenantScope, chunks: Vec<RevisionChunk>) -> MemorySearch {
+        MemorySearch {
+            store: self.clone(),
+            scope: scope.clone(),
+            chunks,
         }
-    };
-    out.retain(|chunk| chunk.score > 0.0);
-    out.sort_by(|a, b| b.score.total_cmp(&a.score).then_with(|| a.id.cmp(&b.id)));
-    out.truncate(query.limit);
-    out
+    }
 }
 
 #[async_trait]
@@ -99,66 +44,67 @@ impl VectorStore for MemoryVectorStore {
         &self,
         scope: &TenantScope,
         space: &SpaceId,
-        ids: &[ChunkId],
-    ) -> Result<Vec<ChunkId>> {
-        self.with(scope, space, |points| {
-            let missing = ids.iter().filter(|id| !points.contains_key(id));
-            missing.cloned().collect()
-        })
+        texts: &[&str],
+    ) -> Result<Vec<String>> {
+        let vectors = self.lock()?;
+        let is_missing = |text: &&&str| !vectors.contains_key(&key(scope, space, text));
+        let missing = texts.iter().filter(is_missing);
+        Ok(missing.map(|text| (*text).to_owned()).collect())
     }
 
-    async fn upsert(
+    async fn store(
         &self,
         scope: &TenantScope,
         space: &SpaceId,
-        new: Vec<ChunkPoint>,
+        new: &[(&str, Embedding)],
     ) -> Result<()> {
-        self.with(scope, space, |points| {
-            for point in new {
-                let heads = points.remove(&point.id).map(|old| old.heads);
-                let stored = Point {
-                    dense: point.dense,
-                    sparse: point.sparse,
-                    heads: heads.unwrap_or_default(),
-                };
-                points.insert(point.id, stored);
-            }
-        })
+        let mut vectors = self.lock()?;
+        for (text, embedding) in new {
+            vectors.insert(key(scope, space, text), embedding.vector.clone());
+        }
+        Ok(())
     }
+}
 
-    async fn set_head(
-        &self,
-        scope: &TenantScope,
+pub struct MemorySearch {
+    store: MemoryVectorStore,
+    scope: TenantScope,
+    chunks: Vec<RevisionChunk>,
+}
+
+#[async_trait]
+impl VectorSearch for MemorySearch {
+    async fn nearest(
+        &mut self,
         space: &SpaceId,
-        head: &str,
-        ids: &[ChunkId],
-    ) -> Result<()> {
-        let ids: BTreeSet<&ChunkId> = ids.iter().collect();
-        self.with(scope, space, |points| {
-            for (id, point) in points {
-                if ids.contains(id) {
-                    point.heads.insert(head.to_owned());
-                } else {
-                    point.heads.remove(head);
+        question: &[f32],
+        limit: usize,
+    ) -> Result<Vec<RevisionChunk>> {
+        let vectors = self.store.lock()?;
+        let mut missing = 0;
+        let mut scores: BTreeMap<&ChunkId, f32> = BTreeMap::new();
+        for chunk in &self.chunks {
+            match vectors.get(&key(&self.scope, space, &chunk.text)) {
+                Some(vector) => {
+                    let score = similarity(question, vector.iter().copied());
+                    scores.insert(&chunk.id, score);
                 }
+                None => missing += 1,
             }
-        })
-    }
-
-    async fn delete(&self, scope: &TenantScope, space: &SpaceId, ids: &[ChunkId]) -> Result<()> {
-        self.with(scope, space, |points| {
-            for id in ids {
-                points.remove(id);
+        }
+        if missing > 0 {
+            return Err(vectors_missing(space, missing));
+        }
+        let mut out = Vec::new();
+        for id in best_first(scores) {
+            let mut same: Vec<_> = self.chunks.iter().filter(|c| c.id == *id).collect();
+            same.sort_by(|a, b| a.artifact_id.cmp(&b.artifact_id));
+            out.extend(same.into_iter().cloned());
+            if out.len() >= limit {
+                break;
             }
-        })
-    }
-
-    async fn search(
-        &self,
-        scope: &TenantScope,
-        space: &SpaceId,
-        query: &VectorQuery,
-    ) -> Result<Vec<ScoredChunk>> {
-        self.with(scope, space, |points| score(points, query))
+        }
+        out.truncate(limit);
+        Ok(out)
     }
 }

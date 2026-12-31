@@ -1,11 +1,14 @@
-//! Keyword vectors. An identifier counts as a whole and by its words, so `max_open`
-//! is found by "max open" and the reverse.
+//! Words of a text and their weights. An identifier counts as a whole and by its words, so
+//! `max_open` is found by "max open" and the reverse.
 
 use std::collections::BTreeMap;
 
-/// Sorted by term.
+/// Raise it when a text would give other words or weights.
+pub const SPLITTER_NUMBER: &str = "1";
+
+/// Each different word with its weight, sorted by word.
 #[derive(Debug, Clone, Default, PartialEq)]
-pub struct SparseVector(pub Vec<(u32, f32)>);
+pub struct Words(pub Vec<(String, f32)>);
 
 /// Lower-case words of `text`, repeated as often as they occur.
 pub fn terms(text: &str) -> Vec<String> {
@@ -38,33 +41,29 @@ pub fn terms(text: &str) -> Vec<String> {
     out
 }
 
-fn counts(text: &str) -> BTreeMap<u32, f32> {
+fn counts(text: &str) -> BTreeMap<String, f32> {
     let mut counts = BTreeMap::new();
     for term in terms(text) {
-        let hash = blake3::hash(term.as_bytes());
-        let bytes = hash.as_bytes();
-        let id = u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]);
-        *counts.entry(id).or_insert(0.0) += 1.0;
+        *counts.entry(term).or_insert(0.0) += 1.0;
     }
     counts
 }
 
-/// BM25 term weights without the rarity of a term, which the vector store applies
-/// because it changes as chunks are added.
-pub fn sparse_document(text: &str) -> SparseVector {
+/// BM25 weights without the rarity of a word, which depends on the revision (see `rank`).
+pub fn words_of_text(text: &str) -> Words {
     const K1: f32 = 1.2;
     const B: f32 = 0.75;
-    /// Typical number of terms in a chunk. A measured mean would change all vectors.
+    /// Typical number of words in a chunk. A measured mean would change all weights.
     const LENGTH: f32 = 150.0;
     let counts = counts(text);
     let length: f32 = counts.values().sum();
     let norm = K1 * (1.0 - B + B * length / LENGTH);
     let weight = |count: f32| count * (K1 + 1.0) / (count + norm);
-    SparseVector(counts.into_iter().map(|(id, n)| (id, weight(n))).collect())
+    Words(counts.into_iter().map(|(w, n)| (w, weight(n))).collect())
 }
 
-pub fn sparse_query(text: &str) -> SparseVector {
-    SparseVector(counts(text).into_iter().collect())
+pub fn words_of_question(text: &str) -> Words {
+    Words(counts(text).into_iter().collect())
 }
 
 #[cfg(test)]
@@ -86,7 +85,7 @@ mod tests {
 
     #[test]
     fn repeating_a_word_helps_less_each_time() {
-        let weight = |text: &str| sparse_document(text).0[0].1;
+        let weight = |text: &str| words_of_text(text).0[0].1;
         assert!(weight("a a") > weight("a"));
         assert!(weight("a a") < 2.0 * weight("a"));
     }

@@ -1,8 +1,8 @@
 use cie_core::{ProjectId, TenantId, TenantScope};
 use cie_graph::{PostgresIngestionStore, migrate};
 use cie_ingestion::{
-    BlobStore, GitConnector, IngestRules, Ingestor, LocalFilesystemConnector, SkipReason,
-    SourceConnector, SourceRef, content_hash,
+    GitConnector, IngestRules, Ingestor, LocalFilesystemConnector, SkipReason, SourceConnector,
+    SourceRef, content_hash,
 };
 use cie_local_blob_store::LocalBlobStore;
 use sqlx::{PgPool, Row};

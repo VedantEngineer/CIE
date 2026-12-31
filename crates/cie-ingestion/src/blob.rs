@@ -9,13 +9,18 @@ pub struct BlobWrite {
     pub created: bool,
 }
 
+/// The contents of files, by their hash.
+#[async_trait]
+pub trait BlobStore: Send {
+    /// A content that is missing or has another hash is an error.
+    async fn content(&mut self, content_hash: &str) -> Result<Vec<u8>>;
+}
+
 /// Content-addressed byte storage. Implementations live under `adapters/`.
 #[async_trait]
-pub trait BlobStore: Send + Sync {
+pub trait BlobWriter: Send + Sync {
     async fn put(&self, scope: &TenantScope, content_hash: &str, bytes: &[u8])
     -> Result<BlobWrite>;
-
-    async fn get(&self, scope: &TenantScope, content_hash: &str) -> Result<Option<Vec<u8>>>;
 }
 
 /// Shared validation so every implementation stores bytes under their hash.

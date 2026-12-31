@@ -9,9 +9,12 @@ rust-version.workspace = true
 [dependencies]
 cie-core.workspace = true
 cie-graph.workspace = true
+cie-indexing.workspace = true
 cie-ingestion.workspace = true
+cie-retrieval.workspace = true
 cie-sync.workspace = true
 async-trait.workspace = true
+futures-util.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sqlx.workspace = true

@@ -37,6 +37,7 @@ fn checked(
         stage,
         batch,
         symbols: Vec::new(),
+        chunks: &project.chunks(true),
         known: &BTreeMap::new(),
         files,
         trusted: &[],
@@ -93,6 +94,11 @@ fn facts_that_must_not_be_stored_are_refused() {
         evidence.static_grade = None;
     }
     refused(Stage::Syntax, &batch, &ids);
+
+    let mut batch = project.batch.clone();
+    batch.entities[0].symbol = Some(cie_core::SymbolId::new("s"));
+    let message = refused(Stage::Syntax, &batch, &ids);
+    assert!(message.contains("must stand apart"), "{message}");
 
     let mut files = ids.clone();
     files.remove("src/m.rs");

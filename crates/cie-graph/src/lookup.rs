@@ -201,9 +201,13 @@ pub async fn find_paths(
 const MIN_SIMILARITY: f32 = 0.3;
 
 /// Pieces of three characters, as PostgreSQL's `pg_trgm` cuts them: every word of letters
-/// and digits in lower case, with two spaces in front and one behind.
+/// and digits in lower case, with two spaces in front and one behind. Characters that are
+/// numbers but no digits (`½`) and marks that Unicode does not call letters are counted
+/// differently there.
 fn trigrams(text: &str) -> BTreeSet<[char; 3]> {
-    let text = text.to_lowercase();
+    // One character for each, as there: `İ` stays one letter, and `Σ` becomes `σ` at the end.
+    let lower = |c: char| c.to_lowercase().next().unwrap_or(c);
+    let text: String = text.chars().map(lower).collect();
     let mut out = BTreeSet::new();
     for word in text.split(|c: char| !c.is_alphanumeric()) {
         if word.is_empty() {
@@ -376,5 +380,51 @@ impl PostgresGraphStore {
         });
         found.truncate(limit);
         Ok(found)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Answers of `similarity` of pg_trgm in PostgreSQL 16, recorded in Phase 5.
+    #[test]
+    fn similar_names_are_those_of_pg_trgm() {
+        for (a, b, expected) in [
+            ("open_gate", "k::open_gate", 0.8333333),
+            ("open_gat", "k::open_gate", 0.61538464),
+            ("opengate", "k::open_gate", 0.5),
+            ("__init__", "init", 1.0),
+            ("WalkDir::new", "walkdir::WalkDir::new", 1.0),
+            ("walkdir::walkdir::new", "walkdir::WalkDir::new", 1.0),
+            ("WalkDri", "walkdir::WalkDir", 0.45454547),
+            ("HTTPServer2", "k::HttpServer", 0.6666667),
+            ("utf8", "k::utf8_to_utf16", 0.3846154),
+            ("r2", "k::r2::R2", 0.6),
+            ("x", "k::x::X", 0.5),
+            ("größe", "k::Größe", 0.75),
+            ("GRÖSSE", "k::Größe", 0.25),
+            ("ÉCOLE", "école::École", 1.0),
+            ("название", "k::Название", 0.8181818),
+            ("ИМЯ", "имя", 1.0),
+            ("変数", "k::変数名", 0.2857143),
+            ("İstanbul", "istanbul", 1.0),
+            ("ΣΑΣ", "σας", 0.33333334),
+            ("ß", "ẞ", 1.0),
+            ("a", "b", 0.0),
+            ("::", "k::a", 0.0),
+            ("_", "_", 0.0),
+            ("", "", 0.0),
+            ("docs/guide.md#Guide", "docs/guide.md#Guides", 0.875),
+            ("pkg:cargo/serde@1.0.2", "pkg:cargo/serde", 0.72727275),
+            ("e\u{301}cole", "école", 0.3),
+            ("aaaa", "aaaaaa", 1.0),
+            ("l'ami", "lami", 0.375),
+            ("x٣", "k::x٣y", 0.2857143),
+            ("naïve_Ñandú9", "k::NAÏVE", 0.4),
+        ] {
+            let found = similarity(&trigrams(a), &trigrams(b));
+            assert!((found - expected).abs() < 1e-6, "{a} {b}: {found}");
+        }
     }
 }

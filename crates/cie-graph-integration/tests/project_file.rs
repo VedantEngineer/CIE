@@ -4,62 +4,40 @@
 mod common;
 
 use cie_core::{
-    EntityKey, EvidenceGrade, ExtractionBatch, ProducerRef, RelationshipKind, RevisionId,
-    RevisionRef, RuntimeMode, Stage, TenantScope,
+    EntityKey, EvidenceGrade, ExtractionBatch, RelationshipKind, RevisionId, RevisionRef,
+    RuntimeMode, TenantScope,
 };
 use cie_evidence::ProducerRegistration;
 use cie_graph::{
     Direction, GraphStore, PostgresGraphStore, TraversalLimits, TraversalRequest, find_entities,
     find_paths, traverse_levels,
 };
+use cie_indexing::{
+    Embedding, EmbeddingProvider, HashingEmbedding, MemoryVectorStore, RevisionChunk, VectorSearch,
+    VectorStore, Words,
+};
 use cie_ingestion::{
     ChangeSet, IngestRules, LocalFilesystemConnector, SourceConnector, SourceRef, accept_state,
 };
+use cie_retrieval::{Needed, Snapshot as _};
 use cie_semantic::process::ProcessLimits;
-use cie_semantic::{
-    ProjectFile, RustAnalyzerProvider, SemanticError, SemanticInput, SemanticOutput,
-    SemanticProvider, resolve,
-};
+use cie_semantic::{RustAnalyzerProvider, SemanticProvider};
 use cie_sqlite_store::SqliteStore;
 use cie_sync::{Indexer, Outcome};
 use common::db::{EphemeralPg, ingest, scope};
+use common::file::Guesses;
 use common::registrations;
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Instant;
 
 type Test = Result<(), Box<dyn std::error::Error>>;
 
-/// Stands in for rust-analyzer. It proves nothing, so every call becomes a guess.
-#[derive(Default)]
-struct Guesses {
-    runs: AtomicUsize,
-    /// Something on the computer, such as a downloaded package.
-    computer: Mutex<String>,
-}
-
-impl SemanticProvider for Guesses {
-    fn id(&self) -> ProducerRef {
-        ProducerRef::new("stand-in", "1")
-    }
-
-    fn inputs(&self, project: &[ProjectFile]) -> Result<Vec<(String, String)>, SemanticError> {
-        let code = |path: &str| path.ends_with(".rs") || path.ends_with("Cargo.toml");
-        let files = project.iter().filter(|file| code(file.path));
-        let hash = |file: &ProjectFile| blake3::hash(file.bytes).to_hex().to_string();
-        let mut out: Vec<_> = files.map(|f| (f.path.to_owned(), hash(f))).collect();
-        out.push(("computer".into(), self.computer.lock().unwrap().clone()));
-        Ok(out)
-    }
-
-    fn analyze(
-        &self,
-        _: &[ProjectFile],
-        input: &SemanticInput,
-    ) -> Result<SemanticOutput, SemanticError> {
-        self.runs.fetch_add(1, Ordering::Relaxed);
-        Ok(resolve(input, &[], &self.id()))
+fn with_calls() -> Needed {
+    Needed {
+        semantic: true,
+        vectors: None,
     }
 }
 
@@ -119,6 +97,7 @@ impl Bench {
         let indexer = Indexer {
             store: &self.store,
             provider: &self.provider,
+            embedder: Some(&HashingEmbedding),
             trusted: &[],
         };
         let report = indexer.index(&self.scope, &revision).await.unwrap();
@@ -131,7 +110,7 @@ impl Bench {
 
     /// Names of the functions that call `name`, as the workspace says now.
     async fn callers(&self, name: &str) -> Option<Vec<String>> {
-        let needs = [Stage::Syntax, Stage::Semantic];
+        let needs = with_calls();
         let editor = editor();
         let snapshot = self.store.answering(&self.scope, &editor, &needs);
         let mut snapshot = snapshot.await.unwrap()?;
@@ -157,8 +136,17 @@ impl Bench {
     }
 }
 
+/// Everything that a revision holds.
+#[derive(Debug, PartialEq)]
+struct Everything {
+    facts: ExtractionBatch,
+    chunks: Vec<RevisionChunk>,
+    words: BTreeMap<String, Words>,
+    vectors: BTreeMap<String, Vec<f32>>,
+}
+
 /// What a full index of the present folder gives: another file that knows nothing else.
-async fn fresh(bench: &Bench) -> ExtractionBatch {
+async fn fresh(bench: &Bench) -> Everything {
     let other = Bench {
         scope: bench.scope.clone(),
         tree: tempfile::tempdir().unwrap(),
@@ -171,8 +159,7 @@ async fn fresh(bench: &Bench) -> ExtractionBatch {
         other.write(&file.path, std::str::from_utf8(&file.bytes).unwrap());
     }
     let (revision, ..) = other.save().await;
-    let snapshot = other.store.snapshot(&other.scope, &revision).await.unwrap();
-    snapshot.unwrap().facts().await.unwrap()
+    everything(&other, &revision).await
 }
 
 fn uuid() -> String {
@@ -180,9 +167,19 @@ fn uuid() -> String {
     NEXT.fetch_add(1, Ordering::Relaxed).to_string()
 }
 
-async fn facts(bench: &Bench, revision: &RevisionId) -> ExtractionBatch {
+async fn everything(bench: &Bench, revision: &RevisionId) -> Everything {
     let snapshot = bench.store.snapshot(&bench.scope, revision).await.unwrap();
-    snapshot.unwrap().facts().await.unwrap()
+    let mut snapshot = snapshot.unwrap();
+    let chunks = snapshot.chunks().await.unwrap();
+    let texts: Vec<&str> = chunks.iter().map(|chunk| chunk.text.as_str()).collect();
+    let vectors = snapshot.vectors(&HashingEmbedding.space()).await.unwrap();
+    assert!(texts.iter().all(|text| vectors.contains_key(*text)));
+    Everything {
+        facts: snapshot.facts().await.unwrap(),
+        words: snapshot.words(&texts).await.unwrap(),
+        chunks,
+        vectors,
+    }
 }
 
 #[tokio::test]
@@ -206,7 +203,7 @@ async fn an_undo_gives_the_old_answers_without_any_work() -> Test {
     assert_eq!(bench.callers("demo::a").await.unwrap(), ["demo::user"]);
     assert_eq!(bench.callers("demo::b").await, None);
     assert_eq!(bench.provider.runs.load(Ordering::Relaxed), 2);
-    let all = facts(&bench, &undone).await.entities;
+    let all = everything(&bench, &undone).await.facts.entities;
     let is_repository = |e: &&cie_core::Entity| e.kind == cie_core::EntityKind::Repository;
     let names: Vec<_> = all.iter().filter(is_repository).map(|e| &e.name).collect();
     assert_eq!(names, ["project"]);
@@ -232,7 +229,7 @@ async fn a_document_does_not_start_the_semantic_stage_but_a_download_does() -> T
     assert_eq!((syntax, semantic), (Outcome::Computed, Outcome::TakenOver));
     assert_eq!(bench.provider.runs.load(Ordering::Relaxed), 1);
     assert_eq!(bench.callers("demo::a").await.unwrap(), ["demo::user"]);
-    assert_eq!(facts(&bench, &second).await, fresh(&bench).await);
+    assert_eq!(everything(&bench, &second).await, fresh(&bench).await);
 
     *bench.provider.computer.lock().unwrap() = "serde 1.0.2".into();
     let (_, syntax, semantic) = bench.save().await;
@@ -250,7 +247,7 @@ async fn an_unfinished_revision_does_not_answer() -> Test {
     let state = read(&bench.scope, bench.tree.path()).await;
     let rules = IngestRules::default();
     let next = accept_state(&bench.store, &bench.scope, &state, &rules, true).await?;
-    let needs = [Stage::Syntax, Stage::Semantic];
+    let needs = with_calls();
     let snapshot = bench
         .store
         .answering(&bench.scope, &editor(), &needs)
@@ -304,10 +301,70 @@ async fn incremental_equals_full_after_every_edit() -> Test {
         edit();
         let (revision, ..) = bench.save().await;
         assert_eq!(
-            facts(&bench, &revision).await,
+            everything(&bench, &revision).await,
             fresh(&bench).await,
             "edit {at}"
         );
+    }
+    Ok(())
+}
+
+/// The store in memory and the file rank the same chunks in the same order.
+#[tokio::test]
+async fn both_vector_stores_answer_alike() -> Test {
+    let bench = Bench::new();
+    let code: String = (0..40)
+        .map(|i| {
+            format!(
+                "/// Opens gate {}.\npub fn open_{i}() {{ step({i}); }}\n",
+                i % 7
+            )
+        })
+        .collect();
+    // The same content at two paths, and a vendored file that must not be found.
+    for path in ["src/lib.rs", "src/copy.rs", "vendor/gate.rs"] {
+        bench.write(path, &code);
+    }
+    let (revision, ..) = bench.save().await;
+    let snapshot = bench.store.snapshot(&bench.scope, &revision).await?;
+    let mut snapshot = snapshot.expect("indexed");
+    let space = HashingEmbedding.space();
+    let vectors = snapshot.vectors(&space).await?;
+    let vectors: Vec<(&str, Embedding)> = vectors
+        .iter()
+        .map(|(text, vector)| {
+            let vector = vector.clone();
+            let truncated = false;
+            (text.as_str(), Embedding { vector, truncated })
+        })
+        .collect();
+    let memory = MemoryVectorStore::default();
+    memory.store(&bench.scope, &space, &vectors).await?;
+    let files = cie_ingestion::RevisionStore::files(&bench.store, &bench.scope, &revision);
+    let files = files.await?.expect("accepted");
+    let vendored = files.files().iter().filter(|file| file.vendored);
+    let project = &bench.scope.project_id;
+    let vendored: Vec<_> = vendored
+        .map(|f| cie_ingestion::ids::artifact_id(project, &f.path, &f.content_hash))
+        .collect();
+    assert_eq!(vendored.len(), 1);
+    let mut chunks = snapshot.chunks().await?;
+    chunks.retain(|chunk| !vendored.contains(&chunk.artifact_id));
+    let mut memory = memory.at(&bench.scope, chunks.clone());
+    for question in [
+        "open the gate",
+        "gate 3",
+        "step 12",
+        "pub fn",
+        "nothing of it",
+    ] {
+        let question = HashingEmbedding.embed_query(question).await?.vector;
+        for limit in [1, 2, 7, 1_000] {
+            let one = memory.nearest(&space, &question, limit).await?;
+            let two = snapshot.nearest(&space, &question, limit).await?;
+            assert_eq!(one, two);
+            assert!(one.len() <= limit);
+        }
     }
     Ok(())
 }
@@ -336,6 +393,7 @@ async fn child_that_indexes_until_it_is_killed() {
         let indexer = Indexer {
             store: &bench.store,
             provider: &bench.provider,
+            embedder: Some(&HashingEmbedding),
             trusted: &[],
         };
         indexer.index(&bench.scope, &revision).await.unwrap();
@@ -363,7 +421,7 @@ async fn a_killed_program_leaves_whole_stages_only() -> Test {
             continue;
         };
         assert_eq!(found, Vec::<String>::new(), "round {round}");
-        let needs = [Stage::Syntax, Stage::Semantic];
+        let needs = with_calls();
         if let Some(mut snapshot) = store.answering(&s, &editor(), &needs).await? {
             assert_eq!(snapshot.facts().await?.entities.len(), 14 + 12 * 40);
             answered += 1;
@@ -387,6 +445,69 @@ fn rust_analyzer() -> Option<RustAnalyzerProvider> {
     }
 }
 
+/// The whole way with rust-analyzer: read, index, store, open again and ask.
+#[tokio::test(flavor = "multi_thread")]
+async fn walkdir_answers_from_the_file_what_was_found() -> Test {
+    let Some(provider) = rust_analyzer() else {
+        return Ok(());
+    };
+    let trusted: Vec<ProducerRegistration> = registrations(provider.id());
+    let s = scope("whole");
+    let data = tempfile::tempdir()?;
+    let store = SqliteStore::new(data.path());
+    let root = repository().join("tests/benchmark/walkdir");
+    let state = read(&s, &root).await;
+    let accepted = accept_state(&store, &s, &state, &IngestRules::default(), true).await?;
+    let revision = accepted.revision_id;
+    let indexer = Indexer {
+        store: &store,
+        provider: &provider,
+        embedder: None,
+        trusted: &trusted,
+    };
+    indexer.index(&s, &revision).await?;
+    assert_eq!(store.check(&s).await?, Vec::<String>::new());
+    store.close().await;
+
+    let store = SqliteStore::new(data.path());
+    let mut snapshot = store.snapshot(&s, &revision).await?.expect("indexed");
+    let facts = snapshot.facts().await?;
+    assert!(facts.entities.iter().any(|entity| entity.symbol.is_some()));
+    let named = |name: &str| {
+        let mut entities = facts.entities.iter();
+        entities
+            .find(|e| e.qualified_name == name)
+            .expect(name)
+            .key
+            .clone()
+    };
+    // What is affected by changing `Error::from_path`?
+    let request = TraversalRequest {
+        start: vec![named("walkdir::error::Error::from_path")],
+        direction: Direction::Incoming,
+        kinds: vec![RelationshipKind::Calls],
+        min_grade: EvidenceGrade::Verified,
+        ..Default::default()
+    };
+    let found = traverse_levels(&mut snapshot, &request).await?;
+    let next = named("walkdir::IntoIter::<Iterator>::next");
+    assert!(found.nodes.iter().any(|n| n.key == next && n.depth == 1));
+
+    // The best answers, the same as those of PostgreSQL before it was replaced.
+    for (name, best) in [
+        ("WalkDir::new", "walkdir::WalkDir::new"),
+        ("walkdir::WalkDir", "walkdir::WalkDir"),
+        ("WalkDri", "walkdir"),
+        ("Error::pth", "walkdir::error::Error::path"),
+    ] {
+        let found = find_entities(&mut snapshot, name, 20).await?;
+        assert_eq!(found[0].1.qualified_name, best, "{name}");
+    }
+    let found = find_paths(&mut snapshot, "lib.rs", 20).await?;
+    assert_eq!(found[0].path, "src/lib.rs");
+    Ok(())
+}
+
 /// The old storage and the new one get the same project, each on its own.
 async fn both_storages_agree(root: &Path, names: &[&str]) -> Test {
     let Some(provider) = rust_analyzer() else {
@@ -403,6 +524,7 @@ async fn both_storages_agree(root: &Path, names: &[&str]) -> Test {
     let indexer = Indexer {
         store: &store,
         provider: &provider,
+        embedder: None,
         trusted: &trusted,
     };
     indexer.index(&s, &revision).await?;
@@ -419,6 +541,7 @@ async fn both_storages_agree(root: &Path, names: &[&str]) -> Test {
     let mut new = store.snapshot(&s, &revision).await?.expect("indexed");
     let batch = new.facts().await?;
     let coverage = new.semantic_coverage.clone().unwrap().index.unwrap();
+    drop(new);
 
     // The old storage names its revisions differently, and with them its evidence.
     let db = EphemeralPg::start().await?;
@@ -505,7 +628,9 @@ async fn both_storages_agree(root: &Path, names: &[&str]) -> Test {
             let clock = Instant::now();
             let one = old.traverse(&s, &old_revision, &request).await?;
             times[0].push(clock.elapsed());
+            // Each question opens a snapshot of its own, as in use.
             let clock = Instant::now();
+            let mut new = store.snapshot(&s, &revision).await?.expect("indexed");
             let two = traverse_levels(&mut new, &request).await?;
             times[1].push(clock.elapsed());
             assert_eq!(one, two, "{} {direction:?}", entity.qualified_name);
@@ -520,14 +645,15 @@ async fn both_storages_agree(root: &Path, names: &[&str]) -> Test {
 
     for name in names {
         let one = old.find_entities(&s, &old_revision, name, 20).await?;
+        let mut new = store.snapshot(&s, &revision).await?.expect("indexed");
         let two = find_entities(&mut new, name, 20).await?;
         assert_eq!(one, two, "{name}");
     }
     for path in ["lib.rs", "src", "Cargo.toml", "s/", "_", "%", "nothing"] {
         let one = old.find_paths(&s, &old_revision, path, 20).await?;
+        let mut new = store.snapshot(&s, &revision).await?.expect("indexed");
         assert_eq!(one, find_paths(&mut new, path, 20).await?, "{path}");
     }
-    drop(new);
     store.close().await;
     let tenant = data.path().join(s.tenant_id.as_str());
     let size = std::fs::metadata(tenant.join(format!("{}.db", s.project_id.as_str())))?.len();

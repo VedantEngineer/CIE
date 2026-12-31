@@ -171,6 +171,12 @@ async fn labels_and_skipped_files_belong_to_a_revision_but_ignored_files_do_not(
     ];
     assert_eq!(skipped, wanted);
     assert!(store.content(&s, &content_hash(b"SECRET=1")).await.is_err());
+    let mut other = direct(&database(data.path(), &s)).await;
+    let contents: i64 = sqlx::query_scalar("SELECT count(*) FROM content")
+        .fetch_one(&mut other)
+        .await?;
+    assert_eq!(contents, 2, "the same bytes are stored once");
+    other.close().await?;
 
     write("target/debug/x.rs", "built");
     let state = read(&s, tree.path(), "editor", &rules).await;

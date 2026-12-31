@@ -1,53 +1,57 @@
-//! Search over PostgreSQL and the vector store in memory.
+//! Search in the project file.
 
 mod common;
 
 use cie_core::{
     CandidateSource, EmbeddingUse, EntityKind, EvidenceGrade, InclusionReason, RelationshipKind,
-    RevisionId, RevisionRef, RuntimeMode, SemanticCoverage, TenantScope,
+    RevisionId, RuntimeMode, SemanticCoverage, Stage, TenantScope,
 };
-use cie_graph::{Direction, GraphStore, NameMatch, PostgresGraphStore};
-use cie_indexing::{
-    Embedding, EmbeddingOutcome, EmbeddingProvider, HashingEmbedding, IndexReport, IndexingError,
-    MemoryVectorStore, PostgresChunkStore, index_chunks,
-};
+use cie_graph::{Direction, NameMatch};
+use cie_indexing::{Embedding, EmbeddingProvider, HashingEmbedding, IndexingError};
 use cie_retrieval::{
-    ContextRequest, NeighborhoodRequest, RetrievalError, Retriever, RevisionFilter, SubjectRequest,
+    ContextRequest, NeighborhoodRequest, RetrievalError, Retriever, SubjectRequest,
 };
-use common::Project;
-use common::db::{EphemeralPg, TestBlobStore, ingest_into, scope};
-use std::path::Path;
+use cie_sqlite_store::SqliteStore;
+use cie_sync::{EmbeddingOutcome, IndexReport, Indexer, SyncStore};
+use common::db::scope;
+use common::file::{Guesses, accept, workspace, write};
+use sqlx::{Connection, SqliteConnection};
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
-const HEAD: &str = "main";
-
 struct Setup {
-    db: EphemeralPg,
-    blobs: TestBlobStore,
-    _folder: tempfile::TempDir,
+    folder: tempfile::TempDir,
+    store: SqliteStore,
     retriever: Retriever,
 }
 
 impl Setup {
-    async fn new() -> Result<Self, Box<dyn std::error::Error>> {
-        let db = EphemeralPg::start().await?;
+    fn new() -> Result<Self, std::io::Error> {
         let folder = tempfile::tempdir()?;
-        let blobs = TestBlobStore::new(folder.path());
+        let store = SqliteStore::new(folder.path());
         let retriever = Retriever {
-            graph: Arc::new(PostgresGraphStore::new(db.pool.clone())),
-            chunks: Arc::new(PostgresChunkStore::new(db.pool.clone())),
-            vectors: Arc::new(MemoryVectorStore::default()),
+            snapshots: Arc::new(store.clone()),
             embedder: Some(Arc::new(HashingEmbedding)),
-            content: Arc::new(blobs.clone()),
         };
         Ok(Self {
-            db,
-            blobs,
-            _folder: folder,
+            folder,
+            store,
             retriever,
         })
+    }
+
+    /// The same files, opened by a program that has just started.
+    async fn restart(&mut self) {
+        self.store.close().await;
+        self.store = SqliteStore::new(self.folder.path());
+        self.retriever.snapshots = Arc::new(self.store.clone());
+    }
+
+    fn file(&self, s: &TenantScope) -> PathBuf {
+        let folder = self.folder.path().join(s.tenant_id.as_str());
+        folder.join(format!("{}.db", s.project_id))
     }
 
     /// Indexes the files.
@@ -57,27 +61,26 @@ impl Setup {
         files: &[(&str, &str)],
     ) -> Result<(RevisionId, IndexReport), Box<dyn std::error::Error>> {
         let root = tempfile::tempdir()?;
-        for (path, text) in files {
-            let path = root.path().join(path);
-            std::fs::create_dir_all(path.parent().unwrap_or(Path::new("")))?;
-            std::fs::write(path, text)?;
-        }
-        let (revision, files) = ingest_into(&self.db, s, root.path(), &self.blobs).await?;
-        let project = Project::at(s.clone(), revision.clone(), files);
-        let batch = project.combined(&project.batch);
-        let r = &self.retriever;
-        r.graph.commit_extraction(s, &revision, &batch).await?;
-        let report = index_chunks(
-            &r.chunks,
-            r.vectors.as_ref(),
-            r.embedder.as_deref(),
-            s,
-            &revision,
-            &project.chunks(true),
-            Some(HEAD),
-        )
-        .await?;
+        write(root.path(), files)?;
+        let (revision, _) = accept(&self.store, s, root.path()).await?;
+        let indexer = Indexer {
+            store: &self.store,
+            provider: &Guesses::default(),
+            embedder: self.retriever.embedder.as_deref(),
+            trusted: &[],
+        };
+        let report = indexer.index(s, &revision).await?;
+        assert_eq!(self.store.check(s).await?, Vec::<String>::new());
         Ok((revision, report))
+    }
+
+    async fn chunks(
+        &self,
+        s: &TenantScope,
+        revision: &RevisionId,
+    ) -> Result<usize, Box<dyn std::error::Error>> {
+        let snapshot = self.store.snapshot(s, revision).await?;
+        Ok(snapshot.ok_or("not indexed")?.chunks().await?.len())
     }
 }
 
@@ -147,12 +150,6 @@ impl EmbeddingProvider for Fragile {
     }
 }
 
-fn workspace() -> RevisionRef {
-    RevisionRef::Workspace {
-        id: "project".into(),
-    }
-}
-
 const MANIFEST: &str = "[package]\nname='k'\nversion='0.1.0'\n[dependencies]\nserde='1'\n";
 const LIB: &str = "//! Counts sheep.\n\npub mod farm;\n\n/// Opens the gate for the flock.\n\
                    pub fn open_gate() { let x = 1; }\n\npub struct Dog;\n\nimpl Dog {\n    \
@@ -162,7 +159,7 @@ const GUIDE: &str = "# Guide\n\nHow to feed llamas. See `farm::shear_wool`.\n";
 
 #[tokio::test]
 async fn answers_come_from_the_requested_revision_and_say_why() -> TestResult {
-    let setup = Setup::new().await?;
+    let setup = Setup::new()?;
     let r = &setup.retriever;
     let s = scope("search");
     let files = [
@@ -171,9 +168,10 @@ async fn answers_come_from_the_requested_revision_and_say_why() -> TestResult {
         ("src/farm.rs", FARM),
         ("docs/guide.md", GUIDE),
     ];
-    let (_, report) = setup.index(&s, &files).await?;
-    assert!(report.new_chunks >= 6, "{report:?}");
-    assert_eq!(report.embedding, complete(report.new_chunks));
+    let (first, report) = setup.index(&s, &files).await?;
+    let all = setup.chunks(&s, &first).await?;
+    assert!(all >= 6, "{all}");
+    assert_eq!(report.vectors, complete(all));
     let ask = |text: &str| {
         let mut request = ContextRequest::new(text);
         request.sources.sparse = true;
@@ -216,8 +214,12 @@ async fn answers_come_from_the_requested_revision_and_say_why() -> TestResult {
     llamas.sources.graph = true;
     let found = r.context_for_task(&s, &workspace(), &llamas).await?;
     assert_eq!(found.items[0].qualified_name, "docs/guide.md#Guide");
-    // No coverage was stored for this revision, so the answer cannot claim to be whole.
-    assert_eq!(found.coverage, SemanticCoverage::Unknown);
+    // The stand-in indexes no file, and the answer says so.
+    let nothing = SemanticCoverage::Partial {
+        unindexed_files: 2,
+        unresolved_calls: 0,
+    };
+    assert_eq!(found.coverage, nothing);
     let wool = found
         .items
         .iter()
@@ -255,45 +257,37 @@ async fn answers_come_from_the_requested_revision_and_say_why() -> TestResult {
     let mut files = files;
     files[2].1 = new_farm;
     let (second, report) = setup.index(&s, &files).await?;
-    assert_eq!((report.new_chunks, report.embedding), (1, complete(1)));
-    for filter in [RevisionFilter::OverFetch, RevisionFilter::Head(HEAD.into())] {
-        let mut request = ask("shear comb wool");
-        request.filter = filter;
-        let found = r.context_for_task(&s, &workspace(), &request).await?;
-        assert_eq!(found.revision, second);
-        let names = names(&found);
-        assert!(
-            names.contains(&"k::farm::comb_wool".to_owned()),
-            "{names:?}"
-        );
-        assert!(
-            !names.contains(&"k::farm::shear_wool".to_owned()),
-            "{names:?}"
-        );
-    }
+    assert_eq!(report.vectors, complete(1));
+    let found = r
+        .context_for_task(&s, &workspace(), &ask("shear comb wool"))
+        .await?;
+    assert_eq!(found.revision, second);
+    let found = names(&found);
+    let has = |name: &str| found.iter().any(|found| found == name);
+    assert!(has("k::farm::comb_wool") && !has("k::farm::shear_wool"));
 
     // Another project sees nothing of this one, and an index is never assumed.
     let other = scope("search-other");
     let error = r.context_for_task(&other, &workspace(), &ask("gate")).await;
     assert!(matches!(error, Err(RetrievalError::UnknownRevision(_))));
+    let root = tempfile::tempdir()?;
+    write(root.path(), &[("src/lib.rs", "fn b() {}")])?;
+    accept(&setup.store, &other, root.path()).await?;
+    let error = r.context_for_task(&other, &workspace(), &ask("gate")).await;
+    let stage = Stage::Syntax;
+    assert!(matches!(error, Err(RetrievalError::NotReady { stage: s, .. }) if s == stage));
     let (_, report) = setup.index(&other, &[("src/lib.rs", "fn a() {}")]).await?;
-    assert_eq!(report.embedding, complete(1));
+    assert_eq!(report.vectors, complete(1));
     let found = r
         .context_for_task(&other, &workspace(), &ask("gate wool a"))
         .await?;
     assert_eq!(names(&found), ["root::a"]);
-    sqlx::query("UPDATE revision SET readiness = 'syntax_ready' WHERE project_id = $1")
-        .bind(other.project_id.as_str())
-        .execute(&setup.db.pool)
-        .await?;
-    let error = r.context_for_task(&other, &workspace(), &ask("gate")).await;
-    assert!(matches!(error, Err(RetrievalError::NotIndexed(_))));
     Ok(())
 }
 
 #[tokio::test]
 async fn a_missing_or_failing_model_leaves_the_other_searches_working() -> TestResult {
-    let mut setup = Setup::new().await?;
+    let mut setup = Setup::new()?;
     let s = scope("fragile");
     let at = workspace();
     let files = [("Cargo.toml", MANIFEST), ("src/lib.rs", LIB)];
@@ -301,9 +295,9 @@ async fn a_missing_or_failing_model_leaves_the_other_searches_working() -> TestR
 
     // No model.
     setup.retriever.embedder = None;
-    let (_, report) = setup.index(&s, &files).await?;
-    let all = report.new_chunks;
-    assert!(all > 0 && report.embedding == EmbeddingOutcome::NoModel);
+    let (first, report) = setup.index(&s, &files).await?;
+    let all = setup.chunks(&s, &first).await?;
+    assert!(all > 0 && report.vectors == EmbeddingOutcome::NoModel);
     let found = setup.retriever.context_for_task(&s, &at, &ask).await?;
     assert_eq!(found.items[0].qualified_name, "k::open_gate");
     assert!(unavailable(&found, "no embedding model"));
@@ -312,19 +306,19 @@ async fn a_missing_or_failing_model_leaves_the_other_searches_working() -> TestR
     let model = Fragile::new("fragile", 0);
     setup.retriever.embedder = Some(model.clone());
     let (_, report) = setup.index(&s, &files).await?;
-    assert_eq!(report.new_chunks, 0);
-    let EmbeddingOutcome::Failed { embedded, reason } = &report.embedding else {
+    let EmbeddingOutcome::Failed { embedded, reason } = &report.vectors else {
         panic!("{report:?}");
     };
     assert!(*embedded == 0 && reason.contains("the model broke"));
+    *model.left.lock().expect("lock") = 1;
     let found = setup.retriever.context_for_task(&s, &at, &ask).await?;
     assert_eq!(found.items[0].qualified_name, "k::open_gate");
-    assert!(unavailable(&found, "has no vectors"));
+    assert!(unavailable(&found, "vectors"));
 
     // It works again, and then fails on a question.
     *model.left.lock().expect("lock") = all + 1;
     let (_, report) = setup.index(&s, &files).await?;
-    assert_eq!(report.embedding, complete(all));
+    assert_eq!(report.vectors, complete(all));
     let r = &setup.retriever;
     let found = r.context_for_task(&s, &at, &ask).await?;
     assert_eq!(found.embedding, USED);
@@ -338,7 +332,21 @@ async fn a_missing_or_failing_model_leaves_the_other_searches_working() -> TestR
     assert_eq!(found.items[0].qualified_name, "k::open_gate");
     assert!(unavailable(&found, "the model broke"));
 
+    // While the newest revision has no vectors, the one before answers by meaning.
+    let changed = [
+        files[0],
+        ("src/lib.rs", "/// Opens a door.\nfn open_door() {}\n"),
+    ];
+    let (second, report) = setup.index(&s, &changed).await?;
+    assert!(matches!(report.vectors, EmbeddingOutcome::Failed { .. }));
+    *model.left.lock().expect("lock") = 1;
+    let found = r.context_for_task(&s, &at, &ask).await?;
+    assert_eq!((found.revision, found.embedding), (first, USED));
+    let found = r.context_for_task(&s, &at, &ask).await?;
+    assert_eq!(found.revision, second, "words need no vectors");
+
     // Names and the graph never needed it.
+    setup.index(&s, &files).await?;
     let gate = r.symbol_lookup(&s, &at, "open_gate", 1).await?;
     let request = SubjectRequest::new(gate[0].1.key.clone());
     let found = r.impact_of(&s, &at, &request).await?;
@@ -348,26 +356,27 @@ async fn a_missing_or_failing_model_leaves_the_other_searches_working() -> TestR
 
 #[tokio::test]
 async fn indexing_goes_on_where_the_model_stopped() -> TestResult {
-    let mut setup = Setup::new().await?;
+    let mut setup = Setup::new()?;
     let s = scope("resume");
     let code: String = (0..100).map(|i| format!("fn f{i}() {{}}\n")).collect();
     let files = [("src/lib.rs", code.as_str())];
     let model = Fragile::new("fragile", 70);
     setup.retriever.embedder = Some(model.clone());
-    let (_, report) = setup.index(&s, &files).await?;
-    let EmbeddingOutcome::Failed { embedded, .. } = report.embedding else {
+    let (revision, report) = setup.index(&s, &files).await?;
+    let EmbeddingOutcome::Failed { embedded, .. } = report.vectors else {
         panic!("{report:?}");
     };
-    assert!(embedded > 0 && embedded < report.new_chunks);
+    let all = setup.chunks(&s, &revision).await?;
+    assert!(embedded > 0 && embedded < all);
     *model.left.lock().expect("lock") = 1_000;
     let (_, again) = setup.index(&s, &files).await?;
-    assert_eq!(again.embedding, complete(report.new_chunks - embedded));
+    assert_eq!(again.vectors, complete(all - embedded));
     Ok(())
 }
 
 #[tokio::test]
-async fn cut_off_texts_and_lost_vectors_are_reported() -> TestResult {
-    let mut setup = Setup::new().await?;
+async fn cut_off_texts_are_reported_and_vectors_outlive_the_program() -> TestResult {
+    let mut setup = Setup::new()?;
     let s = scope("observable");
     let at = workspace();
     let ask = ContextRequest::new("open the gate");
@@ -387,16 +396,20 @@ async fn cut_off_texts_and_lost_vectors_are_reported() -> TestResult {
             embedded: expected,
             truncated: 1,
         };
-        assert_eq!(report.embedding, complete);
+        assert_eq!(report.vectors, complete);
         revision = Some(id);
     }
     let revision = revision.expect("indexed");
     let r = &setup.retriever;
-    let space = model.space();
-    let cut = r.chunks.truncated_chunks(&s, &revision, &space).await?;
-    let cut = r.chunks.at_revision(&s, &revision, &cut).await?;
-    assert!(cut.len() == 1 && cut[0].end_byte > 200, "{cut:?}");
-    assert_eq!(r.chunks.spaces(&s).await?[0].truncated_chunks, 1);
+    let store = &setup.store;
+    let cut = store
+        .truncated_chunks(&s, &revision, &model.space())
+        .await?;
+    let mut chunks = store.snapshot(&s, &revision).await?.expect("indexed");
+    let mut chunks = chunks.chunks().await?;
+    chunks.retain(|chunk| cut.contains(&chunk.id));
+    assert!(chunks.len() == 1 && chunks[0].end_byte > 200, "{chunks:?}");
+    assert_eq!(store.models(&s).await?[0].truncated_chunks, 1);
     let found = r.context_for_task(&s, &at, &ask).await?;
     assert_eq!(found.embedding, USED);
     let long_question = ContextRequest::new("open the gate ".repeat(40));
@@ -404,23 +417,24 @@ async fn cut_off_texts_and_lost_vectors_are_reported() -> TestResult {
     let question_truncated = true;
     assert_eq!(found.embedding, EmbeddingUse::Used { question_truncated });
 
-    // The database outlives the vectors: first those of the model are gone, then all.
-    let ids = r.chunks.chunk_ids(&s, &revision).await?;
-    r.vectors.delete(&s, &space, &ids).await?;
-    let found = r.context_for_task(&s, &at, &ask).await?;
-    assert!(unavailable(&found, "were lost") && !found.items.is_empty());
-    setup.retriever.vectors = Arc::new(MemoryVectorStore::default());
-    let error = setup.retriever.context_for_task(&s, &at, &ask).await;
-    assert!(matches!(error, Err(RetrievalError::NotIndexed(_))));
-    setup.index(&s, &files).await?;
-    let found = setup.retriever.context_for_task(&s, &at, &ask).await?;
-    assert_eq!(found.embedding, USED);
+    // Nothing is computed again after a restart.
+    let before = setup.retriever.context_for_task(&s, &at, &ask).await?;
+    setup.restart().await;
+    *model.left.lock().expect("lock") = 1;
+    let after = setup.retriever.context_for_task(&s, &at, &ask).await?;
+    assert_eq!(after.embedding, USED);
+    assert_eq!(after, before);
+    let (_, report) = setup.index(&s, &files).await?;
+    assert!(matches!(
+        report.vectors,
+        EmbeddingOutcome::Complete { embedded: 0, .. }
+    ));
     Ok(())
 }
 
 #[tokio::test]
 async fn a_model_is_changed_only_on_purpose() -> TestResult {
-    let mut setup = Setup::new().await?;
+    let mut setup = Setup::new()?;
     let s = scope("change");
     let at = workspace();
     let ask = ContextRequest::new("open the gate");
@@ -435,14 +449,14 @@ async fn a_model_is_changed_only_on_purpose() -> TestResult {
     setup.retriever.embedder = Some(new.clone());
     let (_, report) = setup.index(&s, &files).await?;
     assert!(
-        matches!(&report.embedding, EmbeddingOutcome::Failed { reason, .. }
+        matches!(&report.vectors, EmbeddingOutcome::Failed { reason, .. }
             if reason.contains("not enabled"))
     );
     assert_eq!(*new.left.lock().expect("lock"), 1_000);
-    let chunks = setup.retriever.chunks.clone();
-    let error = chunks.activate_space(&s, &new.space()).await;
+    let store = &setup.store;
+    let error = store.activate_model(&s, &new.space()).await;
     assert!(error.is_err());
-    let spaces = chunks.spaces(&s).await?;
+    let spaces = store.models(&s).await?;
     assert!(spaces.len() == 1 && spaces[0].active);
     assert_eq!(
         (spaces[0].embedded_revisions, spaces[0].searchable_revisions),
@@ -450,11 +464,9 @@ async fn a_model_is_changed_only_on_purpose() -> TestResult {
     );
 
     // Once enabled it fills its own space, while the old one still answers.
-    chunks.enable_model(&s, new.as_ref()).await?;
+    store.enable_model(&s, new.as_ref()).await?;
     let (_, report) = setup.index(&s, &files).await?;
-    assert!(
-        matches!(report.embedding, EmbeddingOutcome::Complete { embedded, .. } if embedded > 0)
-    );
+    assert!(matches!(report.vectors, EmbeddingOutcome::Complete { embedded, .. } if embedded > 0));
     let found = setup.retriever.context_for_task(&s, &at, &ask).await?;
     assert!(unavailable(&found, "not active"));
     assert_eq!(found.items[0].qualified_name, "k::open_gate");
@@ -463,7 +475,7 @@ async fn a_model_is_changed_only_on_purpose() -> TestResult {
     let found = setup.retriever.context_for_task(&s, &at, &ask).await?;
     assert_eq!(found.embedding, USED);
 
-    chunks.activate_space(&s, &new.space()).await?;
+    store.activate_model(&s, &new.space()).await?;
     let found = setup.retriever.context_for_task(&s, &at, &ask).await?;
     assert!(unavailable(&found, "not active"));
     setup.retriever.embedder = Some(new.clone());
@@ -471,7 +483,7 @@ async fn a_model_is_changed_only_on_purpose() -> TestResult {
     assert_eq!(found.embedding, USED);
 
     // The status shows the revision that was left behind.
-    let spaces = chunks.spaces(&s).await?;
+    let spaces = store.models(&s).await?;
     let status = spaces.iter().find(|status| status.active).expect("active");
     assert_eq!(status.space, new.space());
     assert_eq!(
@@ -483,7 +495,7 @@ async fn a_model_is_changed_only_on_purpose() -> TestResult {
 
 #[tokio::test]
 async fn names_paths_and_connections_are_looked_up() -> TestResult {
-    let setup = Setup::new().await?;
+    let setup = Setup::new()?;
     let r = &setup.retriever;
     let s = scope("lookup");
     let files = [
@@ -502,6 +514,7 @@ async fn names_paths_and_connections_are_looked_up() -> TestResult {
         ("bark", vec![(NameMatch::End, "k::Dog::bark")]),
         ("k::bark", vec![(NameMatch::Parts, "k::Dog::bark")]),
         ("Cat::bark", vec![]),
+        ("'; DROP TABLE entity; --", vec![]),
         (
             "k::farm::shear_wol",
             vec![(NameMatch::Similar, "k::farm::shear_wool")],
@@ -525,6 +538,7 @@ async fn names_paths_and_connections_are_looked_up() -> TestResult {
         ),
         ("%", vec![]),
         ("nowhere", vec![]),
+        ("' OR 1=1 --", vec![]),
     ] {
         let found = r.path_lookup(&s, &at, query, 9).await?;
         let found: Vec<_> = found.iter().map(|f| f.path.as_str()).collect();
@@ -563,5 +577,77 @@ async fn names_paths_and_connections_are_looked_up() -> TestResult {
     assert_eq!(found.items[1].text, "pub fn bark(&self) -> u8 { 7 }");
     request.subject.subject = cie_core::EntityKey::from_raw("unknown");
     assert!(r.neighborhood(&s, &at, &request).await?.items.is_empty());
+    Ok(())
+}
+
+/// An empty text would look like an entity without code.
+#[tokio::test]
+async fn a_missing_content_is_an_error() -> TestResult {
+    let setup = Setup::new()?;
+    let s = scope("damaged");
+    setup.index(&s, &[("src/lib.rs", LIB)]).await?;
+    let r = &setup.retriever;
+    let gate = r.symbol_lookup(&s, &workspace(), "open_gate", 1).await?;
+    let file = setup.file(&s);
+    let mut other = SqliteConnection::connect(&format!("sqlite:{}", file.display())).await?;
+    sqlx::query("DELETE FROM content")
+        .execute(&mut other)
+        .await?;
+    let ask = ContextRequest::new("open the gate");
+    let error = r.context_for_task(&s, &workspace(), &ask).await;
+    let error = error.unwrap_err().to_string();
+    assert!(error.contains("lost its content"), "{error}");
+    let request = SubjectRequest::new(gate[0].1.key.clone());
+    assert!(r.impact_of(&s, &workspace(), &request).await.is_err());
+    Ok(())
+}
+
+#[tokio::test]
+async fn the_check_names_damaged_facts_words_and_vectors() -> TestResult {
+    for (damage, named) in [
+        (
+            "DELETE FROM set_chunk WHERE chunk_id = (SELECT min(chunk_id) FROM set_chunk)",
+            "facts",
+        ),
+        ("DELETE FROM set_entity", "chunks belong to an entity"),
+        ("DELETE FROM text", "chunks have no text"),
+        (
+            "DELETE FROM text_word WHERE text_no = 1",
+            "texts lack words",
+        ),
+        (
+            "DELETE FROM term WHERE term_no = 1",
+            "words of texts are unknown",
+        ),
+        (
+            "DELETE FROM text_vector WHERE text_no = 1",
+            "have no vector",
+        ),
+        ("UPDATE text_vector SET vector = x'00'", "the wrong size"),
+        ("DELETE FROM embedding_space", "an unknown model"),
+        (
+            "UPDATE result SET texts = zeroblob(32) WHERE stage = 2",
+            "do not fit",
+        ),
+        (
+            "UPDATE result SET code = zeroblob(32) WHERE stage = 1",
+            "do not fit",
+        ),
+    ] {
+        let setup = Setup::new()?;
+        let s = scope("damages");
+        setup.index(&s, &[("src/lib.rs", LIB)]).await?;
+        let address = format!("sqlite:{}", setup.file(&s).display());
+        let mut other = SqliteConnection::connect(&address).await?;
+        sqlx::raw_sql("PRAGMA foreign_keys = OFF")
+            .execute(&mut other)
+            .await?;
+        sqlx::raw_sql(damage).execute(&mut other).await?;
+        let found = setup.store.check(&s).await?;
+        assert!(
+            found.iter().any(|text| text.contains(named)),
+            "{damage}: {found:?}"
+        );
+    }
     Ok(())
 }

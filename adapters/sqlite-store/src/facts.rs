@@ -1,14 +1,15 @@
 //! Writes fact sets, and publishes finished stages.
 
 use crate::pack::{Packed, Place, pack, pack_span};
-use crate::project::{Project, bytes, hex};
+use crate::project::{Project, bytes, hex, json};
 use crate::revisions::{now, revision_no};
-use crate::{Result, SqliteStore, StoreError};
+use crate::{Result, SqliteStore, StoreError, vectors};
 use async_trait::async_trait;
-use cie_core::{ArtifactId, EntityKey, RevisionId, Stage, TenantScope};
-use cie_sync::{CheckedFacts, FactSet, StageInput, StageResult, StoreResult, SyncStore};
+use cie_core::{ArtifactId, ChunkId, EntityKey, RevisionId, Stage, TenantScope};
+use cie_indexing::{EmbeddingProvider, SpaceId, SpaceStatus, words_of_text};
+use cie_sync::{CheckedFacts, FactSet, SetChunk, StageInput, StageResult, StoreResult, SyncStore};
 use sqlx::{Row, SqliteConnection};
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 
 impl From<StoreError> for cie_sync::StoreError {
     fn from(error: StoreError) -> Self {
@@ -20,14 +21,11 @@ pub fn stage_no(stage: Stage) -> i64 {
     match stage {
         Stage::Syntax => 0,
         Stage::Semantic => 1,
+        Stage::Vectors => 2,
     }
 }
 
-fn json<T: serde::Serialize>(value: &T) -> Result<String> {
-    serde_json::to_string(value).map_err(|error| StoreError::Refused(error.to_string()))
-}
-
-/// Numbers of entities, kinds and origins that this transaction has seen.
+/// Numbers that this transaction has seen.
 #[derive(Default)]
 struct Numbers {
     entities: HashMap<EntityKey, i64>,
@@ -127,9 +125,62 @@ async fn insert_entities(connection: &mut SqliteConnection, set: &FactSet) -> Re
     Ok(())
 }
 
+/// The number of a text, which is stored with its words if it is new.
+async fn text_no(
+    connection: &mut SqliteConnection,
+    chunk: &SetChunk,
+    texts: &BTreeMap<String, String>,
+) -> Result<i64> {
+    let hash = bytes(&chunk.text)?;
+    let sql = "SELECT text_no FROM text WHERE hash = ? AND splitter = ?";
+    let known = sqlx::query_scalar(sql).bind(&hash).bind(&chunk.splitter);
+    if let Some(number) = known.fetch_optional(&mut *connection).await? {
+        return Ok(number);
+    }
+    let text = texts.get(&chunk.text);
+    let text = text.ok_or_else(|| StoreError::Refused("a chunk without its text".into()))?;
+    let words = words_of_text(text).0;
+    let sql = "INSERT INTO text (hash, splitter, word_count) VALUES (?, ?, ?) RETURNING text_no";
+    let number: i64 = sqlx::query_scalar(sql)
+        .bind(&hash)
+        .bind(&chunk.splitter)
+        .bind(words.len() as i64)
+        .fetch_one(&mut *connection)
+        .await?;
+    let words: Vec<(String, f64)> = words
+        .into_iter()
+        .map(|(word, weight)| (word, f64::from(weight)))
+        .collect();
+    let words = json(&words)?;
+    let sql = "INSERT INTO term (word) SELECT value ->> 0 FROM json_each(?) WHERE true \
+               ON CONFLICT DO NOTHING";
+    sqlx::query(sql)
+        .bind(&words)
+        .execute(&mut *connection)
+        .await?;
+    let sql = "INSERT INTO text_word (term_no, text_no, weight) \
+               SELECT t.term_no, ?, q.value ->> 1 FROM json_each(?) q \
+               CROSS JOIN term t ON t.word = q.value ->> 0";
+    sqlx::query(sql)
+        .bind(number)
+        .bind(words)
+        .execute(&mut *connection)
+        .await?;
+    // Vectors do not depend on the splitter, so those of the same text stay useful.
+    let sql = "INSERT INTO text_vector (text_no, space_no, vector, cut_off) \
+               SELECT ?, v.space_no, v.vector, v.cut_off FROM text t \
+               JOIN text_vector v USING (text_no) WHERE t.hash = ? GROUP BY v.space_no";
+    sqlx::query(sql)
+        .bind(number)
+        .bind(hash)
+        .execute(connection)
+        .await?;
+    Ok(number)
+}
+
 async fn insert_set(
     connection: &mut SqliteConnection,
-    stage: Stage,
+    facts: &CheckedFacts,
     hash: &str,
     set: &FactSet,
     numbers: &mut Numbers,
@@ -141,7 +192,7 @@ async fn insert_set(
     let sql = "INSERT INTO fact_set (hash, stage, artifact_no) VALUES (?, ?, ?) RETURNING set_no";
     let set_no: i64 = sqlx::query_scalar(sql)
         .bind(bytes(hash)?)
-        .bind(stage_no(stage))
+        .bind(stage_no(facts.stage()))
         .bind(place.as_ref().map(|(number, _)| number))
         .fetch_one(&mut *connection)
         .await?;
@@ -169,6 +220,22 @@ async fn insert_set(
             .bind(&symbol.0)
             .execute(&mut *connection)
             .await?;
+    }
+    for chunk in &set.chunks {
+        let entity = numbers.entity(connection, &chunk.entity).await?;
+        let text = text_no(connection, chunk, facts.texts()).await?;
+        sqlx::query(
+            "INSERT INTO set_chunk (set_no, chunk_id, entity_no, text_no, start_byte, end_byte) \
+             VALUES (?, ?, ?, ?, ?, ?)",
+        )
+        .bind(set_no)
+        .bind(bytes(chunk.id.as_str())?)
+        .bind(entity)
+        .bind(text)
+        .bind(chunk.start_byte)
+        .bind(chunk.end_byte)
+        .execute(&mut *connection)
+        .await?;
     }
     for relationship in &set.relationships {
         let Some((_, place)) = &place else {
@@ -208,63 +275,63 @@ async fn insert_set(
     Ok(())
 }
 
-/// Whether a semantic result may be used together with the syntax result of its revision.
-async fn fits(
+/// Stores a result in place of an earlier one. `space` is 0 for all stages but the vectors.
+pub async fn insert_result(
     connection: &mut SqliteConnection,
     revision: i64,
     stage: Stage,
-    code: &[u8],
-) -> Result<bool> {
-    if stage == Stage::Syntax {
-        return Ok(true);
-    }
-    let sql = "SELECT code FROM result WHERE revision_no = ? AND stage = 0";
-    let syntax: Option<Vec<u8>> = sqlx::query_scalar(sql)
-        .bind(revision)
-        .fetch_optional(connection)
-        .await?;
-    Ok(syntax.as_deref() == Some(code))
-}
-
-async fn insert_result(
-    connection: &mut SqliteConnection,
-    revision: i64,
-    stage: Stage,
+    space: i64,
     result: &StageResult,
 ) -> Result<i64> {
-    let code = bytes(&result.code)?;
-    if !fits(connection, revision, stage, &code).await? {
+    let code = result.code.as_deref().map(bytes).transpose()?;
+    let texts = result.texts.as_deref().map(bytes).transpose()?;
+    if stage == Stage::Syntax {
+        // Results that were built on another one. A comparison with nothing is never true.
+        let sql = "DELETE FROM result WHERE revision_no = ? AND (code <> ? OR texts <> ?)";
+        sqlx::query(sql)
+            .bind(revision)
+            .bind(&code)
+            .bind(&texts)
+            .execute(&mut *connection)
+            .await?;
+    } else if !fits(connection, revision, result).await? {
         let message = "the syntax result that this stage was built on is no longer there";
         return Err(StoreError::Refused(message.into()));
     }
-    sqlx::query("DELETE FROM result WHERE revision_no = ? AND stage = ?")
+    sqlx::query("DELETE FROM result WHERE revision_no = ? AND stage = ? AND space_no = ?")
         .bind(revision)
         .bind(stage_no(stage))
+        .bind(space)
         .execute(&mut *connection)
         .await?;
-    if stage == Stage::Syntax {
-        sqlx::query("DELETE FROM result WHERE revision_no = ? AND code <> ?")
-            .bind(revision)
-            .bind(&code)
-            .execute(&mut *connection)
-            .await?;
-    }
     let sql = "INSERT INTO result \
-               (revision_no, stage, numbers, input, code, reusable, coverage, time) \
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?) RETURNING result_no";
+               (revision_no, stage, space_no, numbers, input, code, texts, reusable, coverage, \
+                time) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING result_no";
     let query = sqlx::query_scalar(sql)
         .bind(revision)
         .bind(stage_no(stage))
+        .bind(space)
         .bind(&result.input.numbers)
         .bind(bytes(&result.input.hash)?)
         .bind(code)
+        .bind(texts)
         .bind(result.reusable)
         .bind(json(&result.coverage)?)
         .bind(now());
     Ok(query.fetch_one(connection).await?)
 }
 
-async fn known_revision(connection: &mut SqliteConnection, id: &RevisionId) -> Result<i64> {
+/// Whether a result of a later stage was built on the present syntax result.
+async fn fits(
+    connection: &mut SqliteConnection,
+    revision: i64,
+    result: &StageResult,
+) -> Result<bool> {
+    let syntax = load_result(connection, revision, Stage::Syntax, 0).await?;
+    Ok(syntax.is_some_and(|(_, syntax)| result.fits(&syntax)))
+}
+
+pub async fn known_revision(connection: &mut SqliteConnection, id: &RevisionId) -> Result<i64> {
     let number = revision_no(connection, id).await?;
     number.ok_or_else(|| StoreError::Refused(format!("the revision {id} is not stored")))
 }
@@ -295,14 +362,14 @@ async fn publish(
         let mut transaction = project.write().await?;
         if set_no(&mut transaction, hash).await?.is_none() {
             let numbers = &mut Numbers::default();
-            insert_set(&mut transaction, facts.stage(), hash, set, numbers).await?;
+            insert_set(&mut transaction, facts, hash, set, numbers).await?;
         }
         transaction.commit().await?;
     }
 
     let mut transaction = project.write().await?;
     let revision = known_revision(&mut transaction, revision).await?;
-    let result = insert_result(&mut transaction, revision, facts.stage(), result).await?;
+    let result = insert_result(&mut transaction, revision, facts.stage(), 0, result).await?;
     for hash in facts.sets().keys() {
         let set = set_no(&mut transaction, hash).await?;
         let set = set.ok_or_else(|| StoreError::Refused(format!("the set {hash} is gone")))?;
@@ -319,25 +386,28 @@ pub(crate) async fn load_result(
     connection: &mut SqliteConnection,
     revision: i64,
     stage: Stage,
+    space: i64,
 ) -> Result<Option<(i64, StageResult)>> {
     let row = sqlx::query(
-        "SELECT result_no, numbers, input, code, reusable, coverage FROM result \
-         WHERE revision_no = ? AND stage = ?",
+        "SELECT result_no, numbers, input, code, texts, reusable, coverage FROM result \
+         WHERE revision_no = ? AND stage = ? AND space_no = ?",
     )
     .bind(revision)
     .bind(stage_no(stage))
+    .bind(space)
     .fetch_optional(connection)
     .await?;
     let Some(row) = row else { return Ok(None) };
-    let coverage = serde_json::from_str(row.try_get(5)?)
+    let coverage = serde_json::from_str(row.try_get(6)?)
         .map_err(|error| StoreError::Damaged(format!("the coverage of a result: {error}")))?;
     let result = StageResult {
         input: StageInput {
             numbers: row.try_get(1)?,
             hash: hex(row.try_get(2)?),
         },
-        code: hex(row.try_get(3)?),
-        reusable: row.try_get(4)?,
+        code: row.try_get::<Option<&[u8]>, _>(3)?.map(hex),
+        texts: row.try_get::<Option<&[u8]>, _>(4)?.map(hex),
+        reusable: row.try_get(5)?,
         coverage,
     };
     Ok(Some((row.try_get(0)?, result)))
@@ -363,13 +433,13 @@ async fn take_over(
         .fetch_optional(&mut *transaction)
         .await?;
     let Some(from) = from else { return Ok(false) };
-    let Some((old, result)) = load_result(&mut transaction, from, stage).await? else {
+    let Some((old, result)) = load_result(&mut transaction, from, stage, 0).await? else {
         return Ok(false);
     };
     if from == revision {
         return Ok(true);
     }
-    let new = insert_result(&mut transaction, revision, stage, &result).await?;
+    let new = insert_result(&mut transaction, revision, stage, 0, &result).await?;
     let sql = "INSERT INTO result_set (result_no, set_no) \
                SELECT ?, set_no FROM result_set WHERE result_no = ?";
     sqlx::query(sql)
@@ -395,7 +465,7 @@ impl SyncStore for SqliteStore {
             let Some(number) = revision_no(&mut transaction, revision).await? else {
                 return Ok(None);
             };
-            let found = load_result(&mut transaction, number, stage).await?;
+            let found = load_result(&mut transaction, number, stage, 0).await?;
             Ok::<_, StoreError>(found.map(|(_, result)| result))
         };
         Ok(load.await?)
@@ -422,5 +492,55 @@ impl SyncStore for SqliteStore {
     ) -> StoreResult<bool> {
         let project = self.project(scope, false).await?;
         Ok(take_over(&project, revision, stage, input, code).await?)
+    }
+
+    async fn vector_result(
+        &self,
+        scope: &TenantScope,
+        revision: &RevisionId,
+        space: &SpaceId,
+    ) -> StoreResult<Option<StageResult>> {
+        let project = self.project(scope, false).await?;
+        Ok(vectors::result(&project, revision, space).await?)
+    }
+
+    async fn publish_vectors(
+        &self,
+        scope: &TenantScope,
+        revision: &RevisionId,
+        space: &SpaceId,
+        result: &StageResult,
+    ) -> StoreResult<()> {
+        let project = self.project(scope, false).await?;
+        Ok(vectors::publish(&project, revision, space, result).await?)
+    }
+
+    async fn enable_model(
+        &self,
+        scope: &TenantScope,
+        embedder: &dyn EmbeddingProvider,
+    ) -> StoreResult<()> {
+        let project = self.project(scope, false).await?;
+        Ok(vectors::enable(&project, embedder).await?)
+    }
+
+    async fn activate_model(&self, scope: &TenantScope, space: &SpaceId) -> StoreResult<()> {
+        let project = self.project(scope, false).await?;
+        Ok(vectors::activate(&project, space).await?)
+    }
+
+    async fn models(&self, scope: &TenantScope) -> StoreResult<Vec<SpaceStatus>> {
+        let project = self.project(scope, false).await?;
+        Ok(vectors::models(&project).await?)
+    }
+
+    async fn truncated_chunks(
+        &self,
+        scope: &TenantScope,
+        revision: &RevisionId,
+        space: &SpaceId,
+    ) -> StoreResult<Vec<ChunkId>> {
+        let project = self.project(scope, false).await?;
+        Ok(vectors::truncated_chunks(&project, revision, space).await?)
     }
 }

@@ -83,8 +83,6 @@ its ID. A separate content hash shows that the body changed. See
 
 - **A ready-to-run program.** The steps exist as Rust libraries; only the tests connect
   them so far.
-- **Stored vectors.** Vectors are kept in memory only, so they are computed again each time
-  a program starts. There is no vector database yet.
 - **API and SDK.** These crates are placeholders.
 - **Languages other than Rust.**
 
@@ -135,7 +133,7 @@ To measure search with the embedding model, download `config.json`, `tokenizer.j
 into a folder, set `CIE_EMBEDDING_MODEL` to it, and run:
 
 ```sh
-cargo test --release -p cie-local-embeddings -- --nocapture
+cargo test --release -p cie-graph-integration --test search_benchmark -- --nocapture
 ```
 
 Every change must also pass:

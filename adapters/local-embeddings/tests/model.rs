@@ -1,13 +1,9 @@
-//! `CIE_EMBEDDING_MODEL` is the folder of the model; without it these are skipped.
-//! The benchmark takes minutes unless it is run with `--release`.
-
-#[path = "../../../crates/cie-graph-integration/tests/common/mod.rs"]
-mod common;
+//! `CIE_EMBEDDING_MODEL` is the folder of the model; without it these are skipped. Search with
+//! the model is measured in `cie-graph-integration`.
 
 use cie_indexing::{EmbeddingProvider, checked};
 use cie_local_embeddings::{BGE_QUERY_PREFIX, LocalEmbedding};
 use std::path::PathBuf;
-use std::sync::Arc;
 use std::time::Instant;
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
@@ -18,13 +14,8 @@ fn load() -> Result<Option<LocalEmbedding>, Box<dyn std::error::Error>> {
         return Ok(None);
     };
     let started = Instant::now();
-    let before = common::benchmark::memory();
     let model = LocalEmbedding::load(&PathBuf::from(folder), BGE_QUERY_PREFIX)?;
-    println!(
-        "loaded in {:.1?}, memory before {before:?} and after {:?} MB",
-        started.elapsed(),
-        common::benchmark::memory()
-    );
+    println!("loaded in {:.1?}", started.elapsed());
     Ok(Some(model))
 }
 
@@ -71,13 +62,4 @@ fn a_missing_model_is_an_error() {
         .err()
         .expect("error");
     assert!(error.to_string().contains("config.json"), "{error}");
-}
-
-#[tokio::test]
-async fn search_quality() -> TestResult {
-    let Some(model) = load()? else {
-        return Ok(());
-    };
-    let about = model.about();
-    common::benchmark::search_quality(Arc::new(model), about).await
 }

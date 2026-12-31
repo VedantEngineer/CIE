@@ -1,4 +1,4 @@
-use crate::blob::BlobStore;
+use crate::blob::BlobWriter;
 use crate::connector::{ChangeSet, SourceKind};
 use crate::error::Result;
 use crate::ids::{artifact_id, content_hash, manifest_hash, revision_id};
@@ -113,12 +113,12 @@ pub trait IngestionStore: Send + Sync {
 /// No SQL, no migrations; those belong to the persistence adapter.
 pub struct Ingestor<S: IngestionStore> {
     store: Arc<S>,
-    blobs: Arc<dyn BlobStore>,
+    blobs: Arc<dyn BlobWriter>,
     rules: IngestRules,
 }
 
 impl<S: IngestionStore> Ingestor<S> {
-    pub fn new(store: Arc<S>, blobs: Arc<dyn BlobStore>) -> Self {
+    pub fn new(store: Arc<S>, blobs: Arc<dyn BlobWriter>) -> Self {
         Self {
             store,
             blobs,
@@ -126,7 +126,7 @@ impl<S: IngestionStore> Ingestor<S> {
         }
     }
 
-    pub fn with_rules(store: Arc<S>, blobs: Arc<dyn BlobStore>, rules: IngestRules) -> Self {
+    pub fn with_rules(store: Arc<S>, blobs: Arc<dyn BlobWriter>, rules: IngestRules) -> Self {
         Self {
             store,
             blobs,

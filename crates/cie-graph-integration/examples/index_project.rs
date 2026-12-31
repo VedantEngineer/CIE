@@ -66,6 +66,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let indexer = Indexer {
         store: &store,
         provider: &provider,
+        // Words and names are enough to try the graph.
+        embedder: None,
         trusted: &trusted,
     };
     let report = indexer.index(&s, &revision).await?;

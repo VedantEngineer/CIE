@@ -111,7 +111,7 @@ pub enum TraversalLimit {
 }
 
 /// Relationships that a semantic index finds, or that follow from calls it resolves.
-fn needs_index(request: &TraversalRequest) -> bool {
+pub fn needs_index(request: &TraversalRequest) -> bool {
     use RelationshipKind as K;
     let semantic = |kind: &K| {
         matches!(

@@ -2,18 +2,20 @@
 
 use cie_core::ids::{canonical_evidence_ref, derive_id};
 use cie_core::{
-    ArtifactId, Attributes, CieError, Entity, EntityKey, EntityKind, Evidence, EvidenceGrade,
-    EvidenceMethod, EvidenceRef, ExtractionBatch, ProducerRef, RelationshipKind, Result,
-    RevisionId, Stage, SymbolId, TenantScope,
+    ArtifactId, Attributes, ChunkId, CieError, Entity, EntityKey, EntityKind, Evidence,
+    EvidenceGrade, EvidenceMethod, EvidenceRef, ExtractionBatch, ProducerRef, RelationshipKind,
+    Result, RevisionId, Stage, SymbolId, TenantScope,
 };
 use cie_entities::normalize_batch;
 use cie_evidence::ProducerRegistration;
+use cie_indexing::{Chunk, SPLITTER_NUMBER};
+use cie_ingestion::content_hash;
 use cie_relationships::{ValidationOptions, validate_batch};
 use serde::Serialize;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// Raise it when the same facts would be divided or written differently.
-const SET_FORMAT: &str = "1";
+const SET_FORMAT: &str = "2";
 
 /// Evidence without its revision, which a set does not know.
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -44,6 +46,18 @@ impl SetRelationship {
     }
 }
 
+/// A part of the file, with the hash of the text that is searched. The number of the word
+/// splitter belongs to it, because the words are stored with the text.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct SetChunk {
+    pub id: ChunkId,
+    pub entity: EntityKey,
+    pub text: String,
+    pub splitter: String,
+    pub start_byte: u32,
+    pub end_byte: u32,
+}
+
 /// What one stage found in one file, or without any file.
 #[derive(Debug, Clone, Default, PartialEq, Serialize)]
 pub struct FactSet {
@@ -51,11 +65,16 @@ pub struct FactSet {
     pub entities: Vec<Entity>,
     pub symbols: Vec<(EntityKey, SymbolId)>,
     pub relationships: Vec<SetRelationship>,
+    /// Sorted by identifier.
+    pub chunks: Vec<SetChunk>,
 }
 
 impl FactSet {
     fn is_empty(&self) -> bool {
-        self.entities.is_empty() && self.symbols.is_empty() && self.relationships.is_empty()
+        self.entities.is_empty()
+            && self.symbols.is_empty()
+            && self.relationships.is_empty()
+            && self.chunks.is_empty()
     }
 
     /// Names the set by everything it holds. Two sets with one hash can stand for each other.
@@ -71,6 +90,7 @@ impl FactSet {
 pub struct CheckedFacts {
     stage: Stage,
     sets: BTreeMap<String, FactSet>,
+    texts: BTreeMap<String, String>,
 }
 
 impl CheckedFacts {
@@ -81,6 +101,11 @@ impl CheckedFacts {
     /// The sets by their hash.
     pub fn sets(&self) -> &BTreeMap<String, FactSet> {
         &self.sets
+    }
+
+    /// Texts of the chunks by their hash.
+    pub fn texts(&self) -> &BTreeMap<String, String> {
+        &self.texts
     }
 }
 
@@ -113,6 +138,7 @@ pub struct CheckInput<'a> {
     /// Entities must stand in the order of their files; the first of several counts.
     pub batch: &'a ExtractionBatch,
     pub symbols: Vec<(EntityKey, SymbolId)>,
+    pub chunks: &'a [Chunk],
     /// Entities of the syntax stage, for the stage that builds on them.
     pub known: &'a BTreeMap<EntityKey, Entity>,
     /// The files of the revision by path.
@@ -124,7 +150,11 @@ fn invalid(message: String) -> CieError {
     CieError::InvalidRelationship(message)
 }
 
-fn file_of(evidence: &Evidence, input: &CheckInput) -> Result<ArtifactId> {
+fn file_of(
+    evidence: &Evidence,
+    input: &CheckInput,
+    files: &BTreeSet<&ArtifactId>,
+) -> Result<ArtifactId> {
     let named = match &evidence.reference {
         EvidenceRef::SourceSpan { span } => Some(&span.artifact_id),
         EvidenceRef::Manifest { artifact_id, .. } => Some(artifact_id),
@@ -135,7 +165,7 @@ fn file_of(evidence: &Evidence, input: &CheckInput) -> Result<ArtifactId> {
         }
         EvidenceRef::ModelRun { .. } | EvidenceRef::ExternalRecord { .. } => None,
     };
-    let known = named.filter(|id| input.files.values().any(|file| file == *id));
+    let known = named.filter(|id| files.contains(id));
     known.cloned().ok_or_else(|| {
         let place = canonical_evidence_ref(&evidence.reference);
         invalid(format!("{place} is no place in a file of the revision"))
@@ -147,7 +177,7 @@ pub fn check(input: &CheckInput) -> Result<CheckedFacts> {
     let mut batch = input.batch.clone();
     // Before `normalize_batch`, which alone would prefer the place nearest to the start of
     // some file.
-    let mut seen = std::collections::BTreeSet::new();
+    let mut seen = BTreeSet::new();
     batch
         .entities
         .retain(|entity| seen.insert(entity.key.clone()));
@@ -160,12 +190,13 @@ pub fn check(input: &CheckInput) -> Result<CheckedFacts> {
     let options = ValidationOptions::new(input.revision, &kinds, input.trusted);
     let (batch, _) = validate_batch(&batch, &options)?;
 
+    let files: BTreeSet<&ArtifactId> = input.files.values().collect();
     let mut sets: BTreeMap<Option<ArtifactId>, FactSet> = BTreeMap::new();
     let mut places: BTreeMap<&EntityKey, Option<ArtifactId>> = BTreeMap::new();
     for entity in input.known.values().chain(&batch.entities) {
         let place = entity.location.as_ref().map(|place| &place.artifact_id);
         if let Some(place) = place
-            && !input.files.values().any(|file| file == place)
+            && !files.contains(place)
         {
             let name = &entity.qualified_name;
             return Err(invalid(format!("{name} is in no file of the revision")));
@@ -173,6 +204,10 @@ pub fn check(input: &CheckInput) -> Result<CheckedFacts> {
         places.insert(&entity.key, place.cloned());
     }
     for entity in &batch.entities {
+        if entity.symbol.is_some() {
+            let name = &entity.qualified_name;
+            return Err(invalid(format!("the symbol of {name} must stand apart")));
+        }
         let set = sets.entry(places[&entity.key].clone()).or_default();
         set.entities.push(entity.clone());
     }
@@ -196,7 +231,7 @@ pub fn check(input: &CheckInput) -> Result<CheckedFacts> {
             let Some(grade) = evidence.static_grade else {
                 return Err(invalid(format!("{kind} rests on runtime evidence")));
             };
-            let part = parts.entry(file_of(evidence, input)?).or_default();
+            let part = parts.entry(file_of(evidence, input, &files)?).or_default();
             part.push(SetEvidence {
                 method: evidence.method.clone(),
                 grade,
@@ -222,6 +257,24 @@ pub fn check(input: &CheckInput) -> Result<CheckedFacts> {
             });
         }
     }
+    let mut texts = BTreeMap::new();
+    for chunk in input.chunks {
+        if !files.contains(&chunk.artifact_id) || !places.contains_key(&chunk.entity) {
+            let id = &chunk.id;
+            return Err(invalid(format!("the chunk {id} is not of this revision")));
+        }
+        let text = content_hash(chunk.indexed_text.as_bytes());
+        let set = sets.entry(Some(chunk.artifact_id.clone())).or_default();
+        set.chunks.push(SetChunk {
+            id: chunk.id.clone(),
+            entity: chunk.entity.clone(),
+            text: text.clone(),
+            splitter: SPLITTER_NUMBER.to_owned(),
+            start_byte: chunk.start_byte,
+            end_byte: chunk.end_byte,
+        });
+        texts.insert(text, chunk.indexed_text.clone());
+    }
     let mut out = BTreeMap::new();
     for (file, mut set) in sets {
         if set.is_empty() {
@@ -229,10 +282,12 @@ pub fn check(input: &CheckInput) -> Result<CheckedFacts> {
         }
         set.file = file;
         set.symbols.sort_by(|a, b| a.0.cmp(&b.0));
+        set.chunks.sort_by(|a, b| a.id.cmp(&b.id));
         out.insert(set.hash(input.stage), set);
     }
     Ok(CheckedFacts {
         stage: input.stage,
         sets: out,
+        texts,
     })
 }

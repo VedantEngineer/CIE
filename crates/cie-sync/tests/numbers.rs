@@ -2,6 +2,7 @@
 //! (ADR 0021, section 4).
 
 use cie_core::{ProjectId, RevisionId, Stage, TenantId, TenantScope};
+use cie_indexing::words_of_text;
 use cie_semantic::resolve;
 use cie_sync::{CheckInput, Project, check, numbers};
 use std::collections::BTreeMap;
@@ -48,17 +49,17 @@ const FILES: [(&str, &str); 7] = [
 
 /// The numbers, and the hash of everything found with them. If only the hash is new, raise the
 /// number of the part you changed: `PARSER_NUMBER`, `MANIFEST_NUMBER`, `READER_NUMBER`,
-/// `RESOLVER_NUMBER`, or `GRAPH_MODEL_VERSION` for all of them. Then write both here.
+/// `RESOLVER_NUMBER`, `CHUNKER_VERSION`, `SPLITTER_NUMBER`, or `GRAPH_MODEL_VERSION` for all of them. Then write both here.
 const RECORDED: [(&str, &str); 2] = [
     (
-        "graph=4 parser=3 manifests=1 documents=2 \
+        "graph=4 parser=3 manifests=1 documents=2 chunker=1 splitter=1 \
          bytes=8388608 milliseconds=2000 nodes=200000 depth=256",
-        "a259f9c84348aa03bfbda324a466deb035137d5df4e55a3ce224bd92740cd9d8",
+        "03855cc90f796c9a6fa8865a0629d24677755fe34fa92548de65269600faaa50",
     ),
     (
         "graph=4 parser=3 manifests=1 resolver=1 \
          bytes=8388608 milliseconds=2000 nodes=200000 depth=256",
-        "b9f1d0c41c3b9502af9b92fe6fb37387cf611521e787fcfb53305924c70ce283",
+        "52cb1723eafd5cd51177f57c4675a7e3d33fcd8d25150f4d4cc22378b5e30df1",
     ),
 ];
 
@@ -92,6 +93,7 @@ fn other_facts_need_another_number() {
     assert!(!semantic.relationships.is_empty());
 
     let none = BTreeMap::new();
+    let chunks = project.chunks(true);
     let stages = [
         (Stage::Syntax, &syntax, &none),
         (Stage::Semantic, &semantic, &known),
@@ -104,11 +106,15 @@ fn other_facts_need_another_number() {
             stage,
             batch,
             symbols: Vec::new(),
+            chunks: if stage == Stage::Syntax { &chunks } else { &[] },
             known,
             files: &ids,
             trusted: &[],
         });
-        let hashes: Vec<String> = facts.unwrap().sets().keys().cloned().collect();
+        let facts = facts.unwrap();
+        let mut hashes: Vec<String> = facts.sets().keys().cloned().collect();
+        let words = facts.texts().values().map(|text| words_of_text(text));
+        hashes.extend(words.map(|words| format!("{words:?}")));
         let hash = cie_ingestion::content_hash(hashes.join("\n").as_bytes());
         found.push((numbers(stage), hash));
     }

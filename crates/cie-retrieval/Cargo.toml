@@ -11,4 +11,5 @@ cie-core.workspace = true
 cie-graph.workspace = true
 cie-indexing.workspace = true
 cie-ingestion.workspace = true
+async-trait.workspace = true
 thiserror.workspace = true

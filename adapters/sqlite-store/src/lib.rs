@@ -8,7 +8,9 @@ mod folder;
 mod pack;
 mod project;
 mod revisions;
+mod search;
 mod snapshot;
+mod vectors;
 
 use cie_core::TenantScope;
 use cie_ingestion::IngestionError;
@@ -50,10 +52,22 @@ pub enum StoreError {
     Refused(String),
     #[error(transparent)]
     Io(#[from] std::io::Error),
+    #[error("the question took too long and was stopped")]
+    Late,
     #[error(transparent)]
-    Database(#[from] sqlx::Error),
+    Database(sqlx::Error),
     #[error(transparent)]
     Migration(#[from] sqlx::migrate::MigrateError),
+}
+
+impl From<sqlx::Error> for StoreError {
+    fn from(error: sqlx::Error) -> Self {
+        if snapshot::is_interrupted(&error) {
+            Self::Late
+        } else {
+            Self::Database(error)
+        }
+    }
 }
 
 impl From<StoreError> for IngestionError {

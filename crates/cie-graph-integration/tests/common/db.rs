@@ -4,7 +4,7 @@ use cie_core::ids::{derive_project_id, derive_tenant_id};
 use cie_core::{RevisionId, TenantScope};
 use cie_graph::{PostgresIngestionStore, migrate};
 use cie_ingestion::{
-    BlobStore, BlobWrite, IngestionError, Ingestor, LocalFilesystemConnector, SourceConnector,
+    BlobWrite, BlobWriter, IngestionError, Ingestor, LocalFilesystemConnector, SourceConnector,
     SourceRef,
 };
 use sqlx::PgPool;
@@ -31,7 +31,7 @@ impl TestBlobStore {
 }
 
 #[async_trait::async_trait]
-impl BlobStore for TestBlobStore {
+impl BlobWriter for TestBlobStore {
     async fn put(
         &self,
         scope: &TenantScope,
@@ -49,19 +49,6 @@ impl BlobStore for TestBlobStore {
         std::fs::write(&tmp, bytes).map_err(|e| IngestionError::Blob(e.to_string()))?;
         std::fs::rename(&tmp, &path).map_err(|e| IngestionError::Blob(e.to_string()))?;
         Ok(BlobWrite { created: true })
-    }
-    async fn get(
-        &self,
-        scope: &TenantScope,
-        hash: &str,
-    ) -> Result<Option<Vec<u8>>, IngestionError> {
-        let path = self.path_for(scope, hash);
-        if !path.exists() {
-            return Ok(None);
-        }
-        std::fs::read(path)
-            .map(Some)
-            .map_err(|e| IngestionError::Blob(e.to_string()))
     }
 }
 

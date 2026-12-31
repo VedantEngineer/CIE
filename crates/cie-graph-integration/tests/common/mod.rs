@@ -3,6 +3,8 @@
 
 pub mod benchmark;
 pub mod db;
+pub mod file;
+pub mod memory;
 
 use cie_core::ids::{derive_project_id, derive_tenant_id};
 use cie_core::{EvidenceGrade, ExtractionBatch, ProducerRef, RevisionId, TenantScope};
