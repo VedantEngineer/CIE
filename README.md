@@ -21,7 +21,7 @@ and evidence, and nothing about the programs that use it.
 2. **Parse** the code into modules, types, functions and tests.
 3. **Connect** them, for example "contains", "imports" and "calls".
 4. **Grade** the evidence behind each connection.
-5. **Store** everything in PostgreSQL, per version.
+5. **Store** everything, per version, in one SQLite file for each project.
 6. **Answer** queries, where the caller sets the lowest grade it trusts.
 
 ### Evidence grades
@@ -46,10 +46,10 @@ its ID. A separate content hash shows that the body changed. See
 |---|---|---|
 | 0 | Data model, evidence rules, dependency checks | Done |
 | 1 | Reading Git repositories and folders, versions, file storage | Done |
-| 2 | Parsing Rust, storing the graph in PostgreSQL | Done |
+| 2 | Parsing Rust, storing the graph | Done |
 | 3 | Calls, references, dependencies, test links, graph traversal | Done |
 | 4 | Documents and search | Done |
-| 5 | Incremental indexing | Not started |
+| 5 | Incremental indexing, one SQLite file for each project | In progress, step 3 of 8 done ([plan](docs/phases/phase-5-plan.md)) |
 | 6 | HTTP API, worker and Rust SDK | Not started |
 | 7–8 | Monitoring and coding-agent integrations | Not started |
 
@@ -74,8 +74,9 @@ its ID. A separate content hash shows that the body changed. See
   without one. It says why each result is included and answers only from the requested
   version. No code leaves the computer.
 - Refuses to answer from an index made by an older, incompatible version of CIE.
-- Stores entities, relationships and evidence per version. Saving the same data twice
-  adds nothing.
+- Stores contents, entities, relationships, evidence, words and vectors per version, in one
+  file for each project. No database program is needed. Saving the same data twice adds
+  nothing, and a second start answers at once.
 - Accepts `Verified` evidence only from producers that were explicitly registered.
 - Runs external indexers with time, memory, CPU and output limits.
 
@@ -109,9 +110,8 @@ its ID. A separate content hash shows that the body changed. See
 
 ## Development
 
-You need the Rust toolchain named in `rust-toolchain.toml`, and Docker, because the
-database tests start a temporary PostgreSQL. Without `rust-analyzer`, the accuracy tests
-are skipped; install it with `rustup component add rust-analyzer rust-src`.
+You need the Rust toolchain named in `rust-toolchain.toml` and a C compiler, which builds
+SQLite. Without `rust-analyzer`, the accuracy tests are skipped; install it with `rustup component add rust-analyzer rust-src`.
 
 ```sh
 cargo test --workspace
@@ -124,7 +124,7 @@ you want to see:
 cargo run --release -p cie-graph-integration --example index_project -- path/to/project my_crate::my_function
 ```
 
-It needs no database. The index stays in `target/cie-data`, or in the folder that `CIE_DATA`
+The index stays in `target/cie-data`, or in the folder that `CIE_DATA`
 names, so a second start answers at once.
 
 To measure search with the embedding model, download `config.json`, `tokenizer.json` and
@@ -154,11 +154,14 @@ cargo audit
 | `crates/cie-evidence` | Evidence grades and producer rules |
 | `crates/cie-ingestion`, `cie-parsing`, `cie-semantic` | Reading, parsing and semantic indexing |
 | `crates/cie-entities`, `cie-relationships` | Normalisation and validation |
-| `crates/cie-graph`, `migrations` | PostgreSQL storage |
+| `crates/cie-graph` | Following relationships and finding names |
 | `crates/cie-documents` | Documents and their links to code |
 | `crates/cie-indexing`, `cie-retrieval` | Chunks, vectors and search |
-| `adapters` | Replaceable parts, such as the local embedding model |
-| `crates/cie-sync`, `cie-sdk`, `apps` | Placeholders for later phases |
+| `crates/cie-sync` | The way from files to stored facts |
+| `adapters/sqlite-store` | The project file: all SQL and its migrations |
+| `adapters/local-embeddings` | The local embedding model |
+| `crates/cie-graph-integration` | Tests and an example that connect all parts |
+| `crates/cie-sdk`, `apps` | Placeholders for later phases |
 | `tools/depcheck` | Fails the build if a crate depends on a higher layer |
 | `tests/benchmark` | Labelled projects used to measure accuracy |
 

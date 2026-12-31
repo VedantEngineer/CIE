@@ -231,20 +231,20 @@ Seventeen tests in six files use a database today: `ingestion.rs` 3, `graph.rs` 
 embedding model is there. The example `index_project` uses one too. PostgreSQL goes when all of
 this is true:
 
-- [ ] The owner has approved RFC 0003.
-- [ ] Every rule in these 17 tests is checked on SQLite. The commit lists the new test for each
+- [x] The owner has approved RFC 0003.
+- [x] Every rule in these 17 tests is checked on SQLite. The commit lists the new test for each
       rule.
-- [ ] Before the corrections of step 2, both storages gave the same entities, relationships,
+- [x] Before the corrections of step 2, both storages gave the same entities, relationships,
       evidence, coverage, traversals and name matches for walkdir and for CIE.
-- [ ] Accuracy on walkdir is as in the Phase 3 report, and the two labelled imports are found.
-- [ ] Search without the graph gives the numbers of the Phase 4 report. With the graph, only
+- [x] Accuracy on walkdir is as in the Phase 3 report, and the two labelled imports are found.
+- [x] Search without the graph gives the numbers of the Phase 4 report. With the graph, only
       the new imports may change them, shown by measuring before and after this correction.
-- [ ] Times of storing, traversing and searching stand beside those of PostgreSQL. If something
+- [x] Times of storing, traversing and searching stand beside those of PostgreSQL. If something
       became slower, the owner decides first.
 - [ ] All checks of CI pass on Windows and Linux, on a computer where Docker is not running.
-- [ ] `postgres`, `PgPool` and `TEST_DATABASE_URL` are left only in `AGENTS.md`, RFCs, decision
+- [x] `postgres`, `PgPool` and `TEST_DATABASE_URL` are left only in `AGENTS.md`, RFCs, decision
       records, phase documents, `deny.toml` and `Cargo.lock`.
-- [ ] The commit only removes, so it can be taken back alone.
+- [x] The commit only removes, so it can be taken back alone.
 
 Some old checks cannot stay as they are, because the design changes the rule:
 

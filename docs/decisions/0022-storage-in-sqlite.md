@@ -425,7 +425,7 @@ refuses any scope but its own.
 | `GraphStore` | `cie-graph` | Reads: which revision answers, names, paths, facts, one level of relationships, all evidence of a relationship, files and sets that differ between two results, facts of sets that are not published yet, deployment records, the newest event number | Loses `commit_extraction`, `commit_coverage` and `discard_index`. Gains `resolve_revision`, `find_entities`, `entity_infos` and `find_paths`, which only the PostgreSQL type has. |
 | `ChunkStore` | `cie-indexing` | Reads: chunks of a revision or of a text, word search, state of the models | New, for functions that `PostgresChunkStore` has without an interface |
 | `VectorSearch` | `cie-indexing` | Finds the nearest texts of a revision | The reading half of `VectorStore`. Words are no longer part of it. `RevisionFilter` leaves `ContextRequest`, because a search always has one revision. |
-| `VectorStore` | `cie-indexing` | Stores and deletes vectors, `set_head` | Works with texts in place of chunks |
+| `VectorStore` | `cie-indexing` | Stores and deletes vectors, `set_head` | Works with texts in place of chunks. Step 3 built only what is used: finding missing vectors and storing them. |
 | `BlobStore` | `cie-ingestion` | Reads a content and checks its hash | Loses `put`. Missing or wrong content is an error. |
 | `IngestionStore` | `cie-ingestion` | Accepts a change in one transaction | Takes complete lists, contents, the followed revision and events in place of differences |
 | `Snapshot` | `cie-retrieval` | `GraphStore`, `ChunkStore`, `VectorSearch` and `BlobStore` over one read transaction, and the function that opens it | New |

@@ -47,9 +47,9 @@ Ten principles govern every design choice below; when two designs conflict, the 
 | 2 | Provenance on every claim | A relationship without evidence is rejected. An inferred relationship is never silently treated as verified. |
 | 3 | Revision-aware from day one | Every fact and every query is scoped to a revision. There is no implicit latest. |
 | 4 | Consumers own domain meaning | CIE stores repositories, files, symbols, relationships, documents, versions and evidence. Agents, incidents and dashboards live in adapters. |
-| 5 | Replaceable backends | Tree-sitter, Qdrant and embedding models never appear in the model or the public API. |
+| 5 | Replaceable backends | Tree-sitter, SQLite and embedding models never appear in the model or the public API. |
 | 6 | Modular monolith first | Independent crates with enforced dependency direction, deployed as two binaries. Split a crate out only on measured need. |
-| 7 | Incremental by default | Unchanged content is never re-processed. A full rebuild is a recovery path, not the normal path. |
+| 7 | Incremental by default | Facts are computed for each revision, but only new ones are stored. The slow stages, semantic resolution and embedding, run only when something they depend on has changed ([RFC 0003](rfc/0003-sqlite-and-revisions.md)). |
 | 8 | Structural tenant isolation | Tenant scope is a required type in every storage call, not a filter someone remembers to add. |
 | 9 | Deterministic indexing | The same revision, configuration and producer versions yield the same IDs and facts. |
 | 10 | Stable responsibilities over speculation | Abstractions follow responsibilities that already exist. Hypothetical future requirements do not get traits yet. |
@@ -73,8 +73,8 @@ Everything CIE stores is an Artifact, Entity, Relationship or Evidence record, s
 | Abstraction | Meaning | Key fields |
 |---|---|---|
 | Artifact | A source file, document, configuration or external record | artifact ID, kind, URI, content hash, language or format, size |
-| Entity | A function, class, module, service, test or other identifiable object | entity key, kind, qualified name, symbol ID, source span, signature, content hash, validity range |
-| Relationship | A typed, directed connection between two entities | kind, source, target, attributes, validity range, evidence references |
+| Entity | A function, class, module, service, test or other identifiable object | entity key, kind, qualified name, symbol ID, source span, signature, content hash |
+| Relationship | A typed, directed connection between two entities | kind, source, target, attributes, evidence references |
 | Evidence | The source and method that support a relationship or claim | method, grade, confidence, producer and version, revision, raw reference |
 
 ### Identity rules
@@ -100,7 +100,6 @@ pub struct Entity {
     pub location: Option<SourceSpan>,   // artifact + byte range
     pub signature: Option<String>,
     pub content_hash: Option<String>,
-    pub valid: RevisionRange,
 }
 
 pub struct Relationship {
@@ -109,7 +108,6 @@ pub struct Relationship {
     pub source: EntityKey,
     pub target: EntityKey,
     pub attrs: Attributes,              // validated per kind
-    pub valid: RevisionRange,
     pub evidence: Vec<EvidenceId>,      // never empty
 }
 
@@ -184,9 +182,9 @@ CIE is a modular monolith: thirteen crates with stable interfaces, each independ
 code-intelligence-engine/
   apps/        cie-api, cie-worker
   crates/      cie-core ... cie-sdk (13 crates)
-  adapters/    languages, repositories, vector-stores,
+  adapters/    sqlite-store (all SQL and its migrations), local-embeddings,
+               languages, repositories, vector-stores,
                document-formats, domain-extensions
-  migrations/
   tests/
   Cargo.toml
 ```
@@ -203,70 +201,58 @@ code-intelligence-engine/
 | `cie-documents` | Producers | Document segmentation and document-to-code linking | `DocumentAdapter` |
 | `cie-entities` | Derivation | Entity identification, normalization and stable keys | - |
 | `cie-relationships` | Derivation | Relationship extraction, schema validation, deduplication | `DomainExtension` registry |
-| `cie-graph` | Persistence | Graph persistence and bounded traversal | `GraphStore` |
-| `cie-indexing` | Persistence | Chunking, embeddings, vector and lexical indexes | `EmbeddingProvider`, `VectorStore` |
-| `cie-retrieval` | Sync + query | Query planning, fusion, graph expansion, context bundles | - |
-| `cie-sync` | Sync + query | Change sets, incremental runs, revision lifecycle | - |
+| `cie-graph` | Persistence | Bounded traversal and lookup of names | `GraphLevels`, `GraphNames` |
+| `cie-indexing` | Persistence | Chunking, embeddings, words and scores | `EmbeddingProvider`, `ChunkStore`, `VectorSearch`, `VectorStore` |
+| `cie-retrieval` | Sync + query | Query planning, fusion, graph expansion, context bundles | `Snapshot` |
+| `cie-sync` | Sync + query | Change sets, incremental runs, revision lifecycle | `SyncStore` |
 | `cie-sdk` | Entry points | Client interface with remote and in-process implementations | `CodeIntelligence` |
 
 ### Dependency rules
 - Dependencies point downward only. The CI check enforces it.
 - `cie-core` performs no I/O and keeps a minimal dependency set.
-- Concrete technologies stay in designated places. Tree-sitter is confined to `cie-parsing` and language adapters. Qdrant clients and embedding SDKs live under `adapters/`. None of their types appear in `cie-core` or in any public API.
-- `cie-retrieval` and `cie-sync` reach storage only through the `GraphStore`, `VectorStore` and `EmbeddingProvider` traits.
-- `cie-api` and `cie-worker` are the only composition roots. They choose adapters and wire them at startup; no other crate may depend on an adapter.
+- Concrete technologies stay in designated places. Tree-sitter is confined to `cie-parsing` and language adapters. SQL and embedding models live under `adapters/`. None of their types appear in `cie-core` or in any public API.
+- `cie-retrieval` and `cie-sync` reach storage and models only through interfaces: `Snapshot` for questions, `SyncStore` and `VectorStore` for writing, `EmbeddingProvider` for vectors.
+- `cie-api` and `cie-worker` are the composition roots, and `cie-graph-integration` is one for tests. They choose adapters and wire them at startup; no other crate may depend on an adapter.
 - `cie-sdk` re-exports public model and query types only. Storage types never leak through it.
 
 ## Data architecture
 
-PostgreSQL is the system of record, object storage holds file contents, and the vector index is a derived store that can always be rebuilt. This keeps the graph and its history in one transactional place while the retrieval backend stays replaceable.
+Every project is one SQLite file. It holds the contents, the graph with its evidence, the words and the vectors of all its revisions. No database program has to run. [ADR 0022](decisions/0022-storage-in-sqlite.md) describes the file, and [ADR 0021](decisions/0021-incremental-indexing.md) the revisions in it.
 
-### Stores and their roles
+### What the file holds
 
-| Store | Holds | Source of truth? |
+| Table group | Purpose | Can it be computed again? |
 |---|---|---|
-| PostgreSQL | Tenants, projects, revisions, artifact metadata, entities, relationships, evidence, chunk metadata, job queue | Yes |
-| Object storage (S3-compatible) | Artifact contents keyed by content hash | Yes |
-| Vector store (Qdrant first) | Dense and sparse vectors per chunk, with filterable payload | No, rebuildable |
+| Contents | Each file content once, named by its hash | No |
+| Revisions and references | The complete file list of each revision, and which revision a workspace or branch stands at | No |
+| Facts | Entities, relationships and evidence in sets that revisions share | Yes, from the contents |
+| Results | Which sets belong to a revision, for each stage and producer version | Yes |
+| Chunks, texts and words | What search by words reads | Yes |
+| Vectors | One vector for each text and model | Yes, but slowly |
 
-The job queue lives in PostgreSQL (`FOR UPDATE SKIP LOCKED`), so the first deployment needs no separate broker.
+The path of the file contains the tenant and the project, so no table repeats them.
 
-### Logical schema
+### How revisions share facts
 
-| Table group | Purpose |
-|---|---|
-| `tenant`, `project`, `repository` | Ownership and isolation boundaries. `tenant_id` leads every primary key. |
-| `revision` | One row per workspace, Git or deployment revision: kind, parent, base revision, Git SHA, status, readiness flags. |
-| `revision_manifest` | Path to content-hash mapping per revision, stored as a delta against the base revision. |
-| `artifact`, `artifact_blob` | Artifact metadata and the pointer to its stored content. |
-| `entity`, `entity_version` | Stable entity keys and their per-revision-range attributes. |
-| `relationship`, `relationship_version` | Typed edges with validity ranges. |
-| `evidence` | Provenance records referenced by relationships. |
-| `chunk`, `embedding_space` | Retrieval chunks and the embedding model and dimension each vector belongs to. |
-| `index_job`, `index_state` | Queue entries and per-stage progress per revision. |
+A stage computes all facts of a revision. They are divided into sets, and each set is named by the hash of what it holds. A set that is already there is not stored again. A revision is then a list of sets, so there are no validity ranges, no deltas and no overlay. An undo finds the earlier revision with everything that belongs to it.
 
-### Two kinds of facts
+### Reading and writing
 
-The key storage decision is how facts are shared across revisions.
+- A question reads one snapshot of the file from start to end, whatever is written meanwhile.
+- Any number of programs can ask questions. Writers take turns, and one program at a time indexes.
+- A question ends after 30 seconds at the latest.
 
-- **Artifact-local facts** (syntax entities, containment, chunks) depend only on one file's bytes and the producer version. They are keyed by content hash and shared by every revision that contains that file.
-- **Cross-artifact facts** (resolved calls, references, dependencies) depend on several files. They are stored with a validity range over revisions and recomputed only for the affected subgraph when something changes.
+### Graph traversal
 
-A workspace revision is a base Git revision plus an overlay of changed artifacts. Queries on it read the overlay first and fall back to base facts for unchanged files.
+The graph is stored in tables and traversed level by level, with limits on depth, neighbours per step, size and time ([ADR 0017](decisions/0017-bounded-graph-traversal.md)). The loop is Rust code and asks the store for one level at a time.
 
-### Graph storage and traversal
+### Vectors
 
-The graph is stored relationally and traversed with bounded recursive queries (depth limit, per-hop fan-out cap, timeout). A custom graph database is out of scope. Adjacency caching or a dedicated graph engine is considered only if the benchmark shows traversal cost that PostgreSQL cannot meet.
+`VectorStore` keeps vectors for texts, and `VectorSearch` finds the nearest texts of one revision by comparing all of them. This is exact, and its time grows with the number of vectors. A separate vector database needs a decision of its own first (ADR 0022).
 
-### Vector backend
+### Words and names
 
-The `VectorStore` trait covers upsert, delete by filter and hybrid query (dense plus sparse). Qdrant is the first implementation because its multi-stage queries support combining dense and sparse retrieval. Each vector point carries tenant, project, artifact, entity and chunk-hash payload.
-
-Revision scoping works in two ways. Heads of tracked refs use a payload flag updated incrementally. Historical revisions over-fetch candidates and filter them against the revision manifest in PostgreSQL. The cost of the second path is validated early in the benchmark.
-
-### Keyword and symbol search
-
-Exact symbol and path lookup uses PostgreSQL B-tree and trigram indexes. Keyword relevance uses sparse vectors in the vector backend. A separate lexical engine such as Tantivy stays an alternative if sparse retrieval underperforms on identifiers.
+The words of each text are stored beside it. How rare a word is and the score of a text are computed in Rust. Exact names and paths use indexes, and similar names are compared in Rust.
 
 ## Ingestion and parsing pipeline
 
@@ -277,15 +263,14 @@ Every revision flows through the same stages, and content already indexed under 
 | Stage | What happens | Output |
 |---|---|---|
 | Connect | A `SourceConnector` reads a repository, filesystem or IDE workspace and yields a change set | Raw artifacts and change events |
-| Snapshot | Create the revision, build the path-to-hash manifest as a delta against the base revision, apply ignore and size rules | Revision and manifest |
-| Hash check | Look up each content hash; reuse artifact-local facts for hashes already indexed | Reuse list and parse list |
+| Snapshot | Apply ignore and size rules, build the complete list of paths and hashes, accept the revision | Revision and file list |
 | Parse | A `LanguageAdapter` parses the file and extracts entities and structural relationships | `ExtractionBatch` at structural grade |
-| Resolve | A `SemanticProvider` adds definitions and references; cross-artifact relationships are computed for the affected set | Relationships at verified grade |
+| Resolve | A `SemanticProvider` adds definitions and references; skipped if nothing it depends on has changed | Relationships at verified grade |
 | Derive and validate | `cie-entities` normalizes keys; `cie-relationships` validates and deduplicates; evidence is attached | Validated facts |
-| Persist and index | Facts are written transactionally; chunks are produced, embedded and indexed | Graph rows and vectors |
+| Persist and index | New sets of facts are written with their chunks and words; new texts are embedded | Facts, words and vectors |
 | Mark ready | Readiness flags advance | Queryable revision |
 
-Readiness maps onto the stages: `syntax_ready` after structural facts persist, `semantic_ready` after resolved relationships persist, and `index_ready` after chunks are searchable.
+Readiness maps onto the stages: `syntax_ready` after structural facts and words persist, `semantic_ready` after resolved relationships persist, and `index_ready` after all three stages, vectors included. Words can be searched from `syntax_ready` on.
 
 ### Parsing behaviour
 - **Error tolerant.** Tree-sitter returns a tree even for broken code, which matters in an IDE where files are often mid-edit. Entities taken from a tree with errors are flagged as degraded, and relationships derived from them stay at structural grade.
@@ -409,7 +394,7 @@ A deployment revision is not a new code snapshot. It records that a specific Git
 2. The reference is resolved to a concrete revision ID once, at the start of the query, so a multi-step retrieval reads one consistent snapshot.
 3. There is no implicit latest inside a query. Callers that want head ask for it by name.
 4. Every response echoes the resolved revision and the index readiness level.
-5. Workspace queries fall back to base Git facts for artifacts the workspace has not changed.
+5. A workspace revision is complete in itself. Queries never combine two revisions.
 
 ### Project state
 
@@ -419,13 +404,13 @@ Each project tracks its repository identity, current Git commit, current workspa
 
 A change set drives every update, whether it comes from a commit, a push or an IDE save.
 
-1. Diff the new manifest against the base revision to find added, changed and removed artifacts.
-2. Reuse stored facts for any artifact whose content hash is already indexed.
-3. Re-parse only changed artifacts. Tree-sitter incremental parsing is used when edit ranges are known; otherwise the single file is parsed fresh.
-4. Compute the affected set: entities whose definitions changed, plus their reverse dependencies. Go one hop for body-only changes and transitively when a signature changed.
-5. Re-resolve cross-artifact relationships only for the affected set.
-6. Re-chunk and re-embed only chunks whose hash changed, and tombstone removed ones.
-7. Commit the revision atomically and publish a change event listing changed entities.
+1. Build the complete file list. If it is a known revision, only the reference moves, and everything known about it is there at once.
+2. Compute the syntax stage for all files. For CIE itself this takes well under a second.
+3. Run the semantic stage only if something it depends on has changed.
+4. Embed only texts that have no vector yet.
+5. Store the sets that are new, and publish each finished stage in one transaction.
+
+An index built from changes must equal an index built from nothing. Tests check this.
 
 ### Staged readiness
 
@@ -439,7 +424,7 @@ Workspace revisions are compacted after a retention window. Content-hash facts a
 
 ## Extension and adapter interfaces
 
-CIE defines interfaces around the responsibilities that already exist and implements each technology behind one of them. Replacing Qdrant or Tree-sitter then never touches the entity model or the retrieval API.
+CIE defines interfaces around the responsibilities that already exist and implements each technology behind one of them. Replacing SQLite or Tree-sitter then never touches the entity model or the retrieval API.
 
 ### Extension points
 
@@ -450,8 +435,10 @@ CIE defines interfaces around the responsibilities that already exist and implem
 | `SemanticProvider` | Provide symbol definitions and references | SCIP ingestion, LSP fallback |
 | `DocumentAdapter` | Parse documents into section trees | Markdown, plain text |
 | `EmbeddingProvider` | Turn text into vectors | One model chosen by benchmark |
-| `VectorStore` | Hybrid vector storage and query | Qdrant, plus an in-memory test store |
-| `GraphStore` | Persist and traverse the graph | PostgreSQL |
+| `RevisionStore` | Accept complete states of a project and move references | SQLite |
+| `SyncStore` | Store the results of the stages | SQLite |
+| `VectorStore` | Keep vectors for texts | SQLite, plus an in-memory test store |
+| `Snapshot` | Answer from one revision: graph, names, words, vectors, contents | SQLite |
 | `DomainExtension` | Register namespaced kinds, validators and external-evidence ingestion | Monitoring |
 | `InferenceProvider` | Optional model-assisted inference | None in the first release |
 
@@ -478,10 +465,10 @@ pub trait LanguageAdapter: Send + Sync {
     ) -> Result<ExtractionBatch, AdapterError>;
 }
 
-pub trait VectorStore: Send + Sync {
-    async fn upsert(&self, scope: &TenantScope, points: Vec<ChunkPoint>) -> Result<()>;
-    async fn delete(&self, scope: &TenantScope, filter: PointFilter) -> Result<()>;
-    async fn query(&self, scope: &TenantScope, q: HybridQuery) -> Result<Vec<Hit>>;
+pub trait VectorSearch: Send {
+    /// The nearest texts of the revision, best first.
+    async fn nearest(&mut self, space: &SpaceId, question: &[f32], limit: usize)
+        -> Result<Vec<RevisionChunk>>;
 }
 
 pub trait DomainExtension: Send + Sync {
@@ -586,9 +573,8 @@ CIE holds customers' source code, so isolation is built into types and storage r
 
 ### Tenant isolation
 - **Type-level scoping.** Every storage trait takes a `TenantScope`. Code that lacks one does not compile.
-- **Database.** `tenant_id` leads every primary key and index. PostgreSQL row-level security is enabled as a second layer.
-- **Vector store.** The `VectorStore` wrapper injects a mandatory tenant filter into every query. Tenants with stricter needs can get a dedicated collection.
-- **Object storage.** Keys are prefixed by tenant, and credentials are scoped accordingly.
+- **Files.** Every project has its own file in the folder of its tenant, with contents, graph, words and vectors. A query opens one file and cannot reach another project.
+- **Protection.** The file holds source code and is not encrypted. It and every copy need the same protection as the source.
 - **Verification.** Cross-tenant retrieval tests run in CI and gate every release.
 
 ### Authentication and authorization
@@ -608,15 +594,15 @@ Service tokens identify the tenant, the consumer and the producer identity. Role
 
 ### Audit, retention and deletion
 
-Queries and ingestion events are logged with tenant, project, revision and caller. Deleting a project removes its blobs, graph rows and vector points, and a test verifies that no residue remains.
+Queries and ingestion events are logged with tenant, project, revision and caller. Deleting a project removes its file, and a test verifies that no residue remains.
 
 ## Deployment, scaling and observability
 
-CIE ships as two binaries built from one workspace: a stateless `cie-api` and a queue-driven `cie-worker`. Both depend on PostgreSQL, object storage and a vector store. A single-process embedded mode covers local development and tests.
+CIE ships as two binaries built from one workspace: a stateless `cie-api` and a queue-driven `cie-worker`. Both use the project files on a local disk, so they run on the same computer. No other service is needed.
 
 ### Job model
 - Indexing work is a graph of idempotent stage jobs per revision, keyed by project, revision, stage and producer version.
-- Jobs live in a PostgreSQL queue. Failures retry with backoff and then move to a dead-letter state with a recorded reason.
+- Phase 6 decides where jobs are queued. A short write in the project file can serve for this. Failures retry with backoff and then move to a dead-letter state with a recorded reason.
 - Scheduling is fair across tenants, with per-tenant concurrency limits, so one large repository cannot starve the rest.
 - Each stage checkpoints, so a restart resumes instead of redoing the whole run.
 
@@ -626,8 +612,8 @@ CIE ships as two binaries built from one workspace: a stateless `cie-api` and a 
 |---|---|
 | Large initial index | Per-file stages fan out across a worker pool with bounded memory and checkpoints |
 | High edit rate in the IDE | Debouncing and one active run per workspace lineage |
-| Query load | More `cie-api` replicas, PostgreSQL read replicas, vector store scaling |
-| Many tenants | Quotas, fair scheduling, optional dedicated vector collections |
+| Query load | Any number of programs on one computer read the file. More computers would need an adapter for a database server |
+| Many tenants | Quotas, fair scheduling, one file for each project |
 | Non-Rust language tooling | Indexers run as sandboxed subprocesses or sidecars behind `SemanticProvider` |
 
 ### When to split the monolith
@@ -648,7 +634,7 @@ CIE emits structured logs, traces (`tracing` with OpenTelemetry export) and metr
 
 ### Recovery and migration
 
-PostgreSQL and object storage are backed up as the source of truth. The vector store is rebuilt from them, and the rebuild runbook is tested. Schema migrations live in `migrations/` and follow expand-then-contract. A change to the model or to a producer version triggers a planned re-index, recorded per project.
+A copy of the project file is a complete backup. Facts, words and vectors can be computed again from its contents. Schema migrations live in `adapters/sqlite-store/migrations` and run when a file is opened. A change to the model or to a producer version makes old results unusable, and they are computed again.
 
 ## Quality, testing and benchmarks
 
@@ -673,10 +659,10 @@ Numeric targets are set from the first measured baseline rather than guessed now
 The benchmark starts with one small repository in the first implemented language, labelled by hand with entities, relationships and their expected grades, plus a set of retrieval queries with known relevant results. It grows to cover each additional language and to include revisions, renames and ambiguous calls. Ground truth is versioned in `tests/` alongside the code.
 
 ### Test layers
-- Unit and property tests per crate, including determinism of IDs and revision-range invariants.
+- Unit and property tests per crate, including determinism of IDs.
 - Golden tests for each adapter against fixture repositories, run by the shared conformance suite.
 - Fuzzing of parsers and extractors.
-- Integration tests with an ephemeral PostgreSQL instance and an in-memory vector store.
+- Integration tests with a temporary project file and an in-memory vector store. They need no other program.
 - **Incremental equals full.** Indexing revision N incrementally must produce exactly the facts a full index of N produces. This single invariant catches most incremental-indexing bugs.
 - **Ablations.** Retrieval is measured with and without graph expansion, and with each candidate source disabled, so every component proves its value.
 - Tenant isolation tests in the release pipeline.
@@ -721,7 +707,7 @@ Seven decisions are frozen now because every later module depends on them; the b
 | Independent, reusable engine with its own repository | A consumer needs something that cannot be expressed through the neutral API |
 | Rust modular monolith | Measured contention that separate binaries do not resolve |
 | Canonical, versioned knowledge model | Never without an RFC; this is the contract between modules |
-| PostgreSQL plus a replaceable vector backend | Benchmarks show a hard limit on traversal or hybrid retrieval |
+| One SQLite file for each project ([RFC 0003](rfc/0003-sqlite-and-revisions.md)) | Several computers must work on one project, or benchmarks show a hard limit on traversal or search |
 | Tree-sitter plus semantic adapters | A language where this pair cannot reach acceptable accuracy |
 | Hybrid retrieval plus graph traversal | Ablations show graph expansion adds no value |
 | Domain-specific extensions instead of domain logic in the core | A domain need repeats across several consumers |
@@ -740,12 +726,12 @@ Seven decisions are frozen now because every later module depends on them; the b
 | Entity identity breaks across renames and moves | History and impact analysis lose continuity | `SUPERSEDES` lineage at inferred grade, benchmark cases for renames, explicit open decision below |
 | Semantic coverage varies by language | Graph precision differs per language | Per-language capability matrix and grades that make gaps visible |
 | Recursive graph queries too slow at depth | Retrieval latency | Early traversal benchmark, adjacency caching, a dedicated graph engine only on evidence |
-| Revision-scoped vector filtering is costly | Slow historical queries | Head-flag fast path, early measurement of over-fetch cost |
+| Comparing a question with every vector is costly | Slow search in large projects | Measured in Phase 5; a vector index needs its own decision |
 | Embedding cost and model churn | Spend and re-index time | Chunk-hash reuse, versioned embedding spaces, background migration |
 | Edit storms from the online IDE | Index lag and wasted compute | Debouncing, one run per workspace lineage, staged readiness |
 | Runtime links over-claim | Wrong incident or impact conclusions | Separate relationship kinds, grade ceilings, revision matching rules |
 | Consumer concepts leak into the core | The engine stops being reusable | Review checklist, domain extensions, the monitoring consumer as design test |
-| Cross-tenant leakage | Severe confidentiality breach | Type-level scoping, row-level security, release-gating tests |
+| Cross-tenant leakage | Severe confidentiality breach | Type-level scoping, one file for each project, release-gating tests |
 | LLM-inferred edges pollute the graph | Reduced trust in results | Off by default, inferred grade only, minimum-grade filters, evaluation before use |
 
 ### Open questions
