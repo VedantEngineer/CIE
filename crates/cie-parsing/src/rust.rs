@@ -432,7 +432,7 @@ impl<'a> Extractor<'a> {
                     self.entity_key(EntityKind::Type, &local_owner),
                 )
             } else {
-                let path = type_text.split('<').next().unwrap_or(type_text).trim();
+                let path = foreign_type_path(type_text);
                 (format!("{module_qual}::{path}"), module_key.clone())
             };
             // Trait methods are always qualified by their trait, not only when two
@@ -973,6 +973,18 @@ fn base_type_name(type_text: &str) -> String {
         .to_owned()
 }
 
+/// How a type that this module does not declare is written, without its generic arguments. The
+/// `::` in front of `::std::string::String` is no name, so it is left out. `<A as B>::C` has
+/// nothing before its `<` and stays whole.
+fn foreign_type_path(type_text: &str) -> String {
+    let text = type_text.trim();
+    let text = text.strip_prefix("::").unwrap_or(text).trim_start();
+    match text.split('<').next().map(str::trim) {
+        Some(path) if !path.is_empty() => path.to_owned(),
+        _ => text.split_whitespace().collect::<Vec<_>>().join(" "),
+    }
+}
+
 /// Flattens a `use` argument tree into absolute/relative path strings.
 fn use_paths(node: Node, text: &str, limit: usize) -> Result<Vec<String>, AdapterError> {
     fn walk(
@@ -1154,6 +1166,27 @@ mod tests {
             .filter(|e| e.kind == EntityKind::Function)
             .map(|e| (e.qualified_name.clone(), e))
             .collect()
+    }
+
+    #[test]
+    fn a_type_of_elsewhere_gives_a_name_without_empty_parts() {
+        let all = functions(
+            "impl P for ::std::string::String { fn f() {} } \
+             impl<T> P for :: alloc::vec::Drain<'_, T> { fn f() {} } \
+             impl P for std::fmt::Error { fn f() {} } \
+             impl ::m::Q<u8> for other::Foo<T> { fn f() {} } \
+             impl P for <u8 as\n  X>::Y { fn f() {} }",
+        );
+        assert_eq!(
+            all.keys().map(String::as_str).collect::<Vec<_>>(),
+            [
+                "walkdir::a::<u8 as X>::Y::<P>::f",
+                "walkdir::a::alloc::vec::Drain::<P>::f",
+                "walkdir::a::other::Foo::<Q<u8>>::f",
+                "walkdir::a::std::fmt::Error::<P>::f",
+                "walkdir::a::std::string::String::<P>::f",
+            ]
+        );
     }
 
     #[test]

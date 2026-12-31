@@ -28,7 +28,7 @@ use cie_sync::{
 };
 use common::file::{During, Everything, Guesses, scope};
 use sqlx::{ConnectOptions, Connection};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -300,6 +300,42 @@ async fn a_document_does_not_start_the_semantic_stage_but_a_download_does() -> T
     let (_, syntax, semantic) = bench.save().await;
     assert_eq!((syntax, semantic), (Outcome::Present, Outcome::Computed));
     assert_ne!(first, second);
+    Ok(())
+}
+
+/// Each of these once made CIE refuse the whole project.
+#[tokio::test]
+async fn unusual_headings_and_types_do_not_stop_the_index() -> Test {
+    let bench = Bench::new();
+    bench.write(
+        "src/lib.rs",
+        "pub trait P {\n    fn f(&self);\n}\nimpl P for ::std::string::String {\n    \
+         fn f(&self) {}\n}\n",
+    );
+    bench.write(
+        "README.md",
+        "# Demo\n\n##\n\nno title\n\n##\n\nagain\n\n## std::\n\nend\n\n## a :: :: b\n\nmiddle\n\n# ::\n\nonly\n",
+    );
+    let (revision, ..) = bench.save().await;
+    let found = everything(&bench, &revision).await;
+    let names = found
+        .facts
+        .entities
+        .iter()
+        .map(|e| e.qualified_name.as_str());
+    let names: BTreeSet<&str> = names.collect();
+    for name in [
+        "demo::std::string::String::<P>::f",
+        "README.md#Demo",
+        "README.md#Demo > ",
+        "README.md#Demo > ~2",
+        "README.md#Demo > std::",
+        "README.md#Demo > a :: :: b",
+        "README.md#::",
+    ] {
+        assert!(names.contains(name), "{name}: {names:#?}");
+    }
+    assert_eq!(found, fresh(&bench).await);
     Ok(())
 }
 

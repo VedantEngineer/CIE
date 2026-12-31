@@ -6,8 +6,8 @@
 
 use cie_core::ids::{derive_entity_key, derive_relationship_id};
 use cie_core::{
-    CieError, Entity, EntityKey, Evidence, EvidenceGrade, ExtractionBatch, Relationship,
-    RelationshipId, TenantScope,
+    CieError, Entity, EntityKey, EntityKind, Evidence, EvidenceGrade, ExtractionBatch,
+    Relationship, RelationshipId, TenantScope,
 };
 use cie_evidence::{default_static_ceiling_for_method, enforce_static_grade_ceiling};
 use std::collections::{BTreeMap, BTreeSet};
@@ -137,7 +137,11 @@ pub fn normalize_batch(
     let mut entities: Vec<Entity> = Vec::new();
     for raw in &batch.entities {
         let mut e = raw.clone();
-        e.qualified_name = normalize_qualified_name(&e.qualified_name)?;
+        // A section is named by its headings. They are text, in which `::` and spaces at the end
+        // mean nothing, and its chunks already refer to it by this name.
+        if e.kind != EntityKind::DocSection || e.qualified_name.trim().is_empty() {
+            e.qualified_name = normalize_qualified_name(&e.qualified_name)?;
+        }
         e.key = stable_entity_key(scope, &e);
         entities.push(e);
     }

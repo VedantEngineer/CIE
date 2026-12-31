@@ -20,7 +20,7 @@ use std::collections::{BTreeMap, BTreeSet};
 pub const SET_FORMAT: &str = "4";
 /// Raise it when `check` would merge, normalise or refuse the same facts differently. It covers
 /// `normalize_batch` and `validate_batch` too.
-pub const NORMALISER_NUMBER: &str = "2";
+pub const NORMALISER_NUMBER: &str = "3";
 
 /// Evidence without its revision, which a set does not know.
 #[derive(Debug, Clone, PartialEq, Serialize)]

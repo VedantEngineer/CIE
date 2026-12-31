@@ -54,7 +54,7 @@ const FILES: [(&str, &str); 9] = [
 /// `RESOLVER_NUMBER`, `CHUNKER_VERSION`, `SPLITTER_NUMBER`, `NORMALISER_NUMBER`, `SET_FORMAT`,
 /// `VECTOR_NUMBER`, or `GRAPH_MODEL_VERSION` for all facts. Then **add** both at the end. Never
 /// change or remove an old line: results with these numbers are stored on computers of others.
-const RECORDED: [(&str, &str); 13] = [
+const RECORDED: [(&str, &str); 15] = [
     (
         "graph=4 parser=3 manifests=1 documents=2 chunker=1 splitter=1 \
          bytes=8388608 milliseconds=2000 nodes=200000 depth=256",
@@ -116,6 +116,16 @@ const RECORDED: [(&str, &str); 13] = [
     ),
     (
         "graph=4 parser=4 manifests=2 normaliser=2 sets=4 resolver=1 \
+         bytes=8388608 milliseconds=2000 nodes=200000 depth=256",
+        "6cc83c787d00e50b0970d2e01a9b237356ed8146bfe309a2c58965adc3d95791",
+    ),
+    (
+        "graph=4 parser=5 manifests=2 normaliser=3 sets=4 documents=2 chunker=1 splitter=1 \
+         bytes=8388608 milliseconds=2000 nodes=200000 depth=256",
+        "65ac33c43fe20e8154e0ffc000623cd24cf508d91ff337b6b71e332e908028ac",
+    ),
+    (
+        "graph=4 parser=5 manifests=2 normaliser=3 sets=4 resolver=1 \
          bytes=8388608 milliseconds=2000 nodes=200000 depth=256",
         "6cc83c787d00e50b0970d2e01a9b237356ed8146bfe309a2c58965adc3d95791",
     ),
