@@ -54,12 +54,12 @@ const RECORDED: [(&str, &str); 2] = [
     (
         "graph=4 parser=3 manifests=1 documents=2 chunker=1 splitter=1 \
          bytes=8388608 milliseconds=2000 nodes=200000 depth=256",
-        "03855cc90f796c9a6fa8865a0629d24677755fe34fa92548de65269600faaa50",
+        "d21639cdad775f9f3f6d77bf1b34f4df0de91ad960aba9f6dce02527eeb3bf4b",
     ),
     (
         "graph=4 parser=3 manifests=1 resolver=1 \
          bytes=8388608 milliseconds=2000 nodes=200000 depth=256",
-        "52cb1723eafd5cd51177f57c4675a7e3d33fcd8d25150f4d4cc22378b5e30df1",
+        "c534eaa93c1674cca6f742a2a4b6d5750da99caf2139723201c8c1f838fdbaea",
     ),
 ];
 

@@ -5,7 +5,7 @@ use cie_core::ids::{derive_artifact_id, derive_entity_key};
 use cie_core::syntax::SyntaxFacts;
 use cie_core::{
     ArtifactId, Entity, EntityKey, EntityKind, ExtractionBatch, IndexCoverage, Language,
-    RevisionId, RevisionRange, TenantScope,
+    RevisionId, TenantScope,
 };
 use cie_documents::{
     CodeIndex, Document, DocumentAdapter, DocumentContext, MarkdownAdapter, PlainTextAdapter,
@@ -141,7 +141,6 @@ impl Project {
             location: None,
             signature: None,
             content_hash: None,
-            valid: RevisionRange::open_from(0),
         };
         self.batch.entities.push(repository);
         self.batch.entities.sort_by(|a, b| a.key.cmp(&b.key));
@@ -223,7 +222,6 @@ impl Project {
             .collect();
         f(&SemanticInput {
             revision: &self.revision,
-            valid_from: 0,
             files: &files,
             entities: &self.batch.entities,
             relationships: &self.batch.relationships,
@@ -258,7 +256,6 @@ fn read_documents(
     let ctx = DocumentContext {
         scope: ctx.scope.clone(),
         revision: ctx.revision_id.clone(),
-        valid_from: ctx.valid_from,
     };
     let names: BTreeMap<_, _> = entities
         .iter()

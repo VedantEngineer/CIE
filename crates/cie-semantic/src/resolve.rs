@@ -11,8 +11,7 @@ use cie_core::syntax::{CallForm, CallSite, SyntaxFacts};
 use cie_core::{
     ArtifactId, Attributes, Entity, EntityKey, EntityKind, Evidence, EvidenceGrade, EvidenceId,
     EvidenceMethod, EvidenceRef, ExtractionBatch, IndexCoverage, PackageCoverage, ProducerRef,
-    Relationship, RelationshipId, RelationshipKind, RevisionId, RevisionRange, SourceSpan,
-    SymbolId,
+    Relationship, RelationshipId, RelationshipKind, RevisionId, SourceSpan, SymbolId,
 };
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -36,7 +35,6 @@ pub struct SemanticFile<'a> {
 #[derive(Debug, Clone, Copy)]
 pub struct SemanticInput<'a> {
     pub revision: &'a RevisionId,
-    pub valid_from: u64,
     pub files: &'a [SemanticFile<'a>],
     pub entities: &'a [Entity],
     /// `CONTAINS` and `DEPENDS_ON` between packages are read.
@@ -315,7 +313,6 @@ impl<'a> Resolver<'a> {
                 source: source.key.clone(),
                 target: target.key.clone(),
                 attrs: Attributes::new(),
-                valid: RevisionRange::open_from(self.input.valid_from),
                 evidence: Vec::new(),
             });
         relationship.attrs.extend(attrs);

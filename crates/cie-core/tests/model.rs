@@ -1,6 +1,5 @@
 use cie_core::ids::*;
 use cie_core::model::*;
-use cie_core::revision::RevisionRange;
 
 #[test]
 fn extraction_batch_default_is_empty() {
@@ -36,7 +35,6 @@ fn relationship_requires_evidence_by_convention() {
         source: src,
         target: tgt,
         attrs: Default::default(),
-        valid: RevisionRange::open_from(0),
         evidence: vec![],
     };
     assert!(

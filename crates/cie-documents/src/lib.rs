@@ -6,8 +6,7 @@
 use cie_core::ids::derive_entity_key;
 use cie_core::syntax::DocComment;
 use cie_core::{
-    ArtifactId, Entity, EntityKey, EntityKind, ProducerRef, RevisionId, RevisionRange, SourceSpan,
-    TenantScope,
+    ArtifactId, Entity, EntityKey, EntityKind, ProducerRef, RevisionId, SourceSpan, TenantScope,
 };
 use std::collections::BTreeMap;
 
@@ -22,7 +21,6 @@ pub use link::{CodeIndex, link};
 pub struct DocumentContext {
     pub scope: TenantScope,
     pub revision: RevisionId,
-    pub valid_from: u64,
 }
 
 pub struct Document<'a> {
@@ -192,7 +190,6 @@ fn section_entity(
         location: Some(span),
         signature: None,
         content_hash: Some(blake3::hash(text.as_bytes()).to_hex().to_string()),
-        valid: RevisionRange::open_from(ctx.valid_from),
     }
 }
 

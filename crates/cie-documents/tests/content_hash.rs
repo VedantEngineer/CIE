@@ -8,7 +8,6 @@ fn a_section_has_the_hash_of_its_text_alone() {
     let ctx = DocumentContext {
         scope: TenantScope::new(TenantId::from_raw("t"), ProjectId::from_raw("p")),
         revision: RevisionId::from_raw("r"),
-        valid_from: 0,
     };
     let hashes = |text: &str| -> Vec<String> {
         let document = Document {

@@ -11,7 +11,7 @@ use cie_core::ids::{canonical_evidence_ref, derive_evidence_id, derive_relations
 use cie_core::{
     ArtifactId, Attributes, ChunkId, Entity, EntityKey, Evidence, EvidenceGrade, EvidenceRef,
     ExtractionBatch, IndexCoverage, ProducerRef, ReadinessLevel, Relationship, RevisionId,
-    RevisionRange, RevisionRef, RuntimeMode, Stage, SymbolId, TenantScope,
+    RevisionRef, RuntimeMode, Stage, SymbolId, TenantScope,
 };
 use cie_graph::{
     Direction, EntityInfo, FoundEdge, GraphError, GraphLevels, GraphNames, PathInfo,
@@ -421,7 +421,6 @@ impl Snapshot {
                 location,
                 signature: row.try_get(6)?,
                 content_hash: row.try_get::<Option<&[u8]>, _>(7)?.map(hex),
-                valid: RevisionRange::open_from(0),
             });
         }
         let (relationships, evidence) = self.relationships().await?;
@@ -466,7 +465,6 @@ impl Snapshot {
                 source,
                 target,
                 attrs,
-                valid: RevisionRange::open_from(0),
                 evidence: Vec::new(),
             });
             for one in unpack(row.try_get(5)?, &place)? {
@@ -530,7 +528,6 @@ pub(crate) async fn load_set(
             location,
             signature: row.try_get(5)?,
             content_hash: row.try_get::<Option<&[u8]>, _>(6)?.map(hex),
-            valid: RevisionRange::open_from(0),
         });
     }
     let sql = "SELECT e.key, s.symbol FROM set_symbol s JOIN entity e USING (entity_no) \

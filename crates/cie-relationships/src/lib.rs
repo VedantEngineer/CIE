@@ -6,7 +6,7 @@
 use cie_core::ids::{canonical_evidence_ref, derive_evidence_id, derive_relationship_id};
 use cie_core::{
     CieError, EntityKey, EntityKind, Evidence, EvidenceGrade, EvidenceId, ExtractionBatch,
-    Relationship, RelationshipId, RelationshipKind, RevisionId, RevisionRange, RuntimeMode,
+    Relationship, RelationshipId, RelationshipKind, RevisionId, RuntimeMode,
 };
 use cie_evidence::{
     ProducerRegistration, default_static_ceiling_for_method, effective_static_grade,
@@ -272,14 +272,6 @@ pub fn validate_batch(
 
     let mut entity_kinds: BTreeMap<EntityKey, EntityKind> = opts.known_entities.clone();
     for e in &batch.entities {
-        if let Some(end) = e.valid.end
-            && e.valid.start > end
-        {
-            return Err(CieError::InvalidRevisionRange {
-                start: e.valid.start,
-                end,
-            });
-        }
         if let Some(prev) = entity_kinds.insert(e.key.clone(), e.kind.clone())
             && prev != e.kind
         {
@@ -292,14 +284,6 @@ pub fn validate_batch(
 
     let mut merged: BTreeMap<RelationshipId, Relationship> = BTreeMap::new();
     for r in &batch.relationships {
-        if let Some(end) = r.valid.end
-            && r.valid.start > end
-        {
-            return Err(CieError::InvalidRevisionRange {
-                start: r.valid.start,
-                end,
-            });
-        }
         if r.evidence.is_empty() {
             return Err(CieError::MissingEvidence(r.id.to_string()));
         }
@@ -348,13 +332,6 @@ pub fn validate_batch(
                 prev.evidence.extend(r.evidence.iter().cloned());
                 prev.evidence.sort();
                 prev.evidence.dedup();
-                prev.valid = RevisionRange {
-                    start: prev.valid.start.min(r.valid.start),
-                    end: match (prev.valid.end, r.valid.end) {
-                        (Some(a), Some(b)) => Some(a.max(b)),
-                        _ => None,
-                    },
-                };
                 merged.insert(r.id.clone(), prev);
             }
             None => {
@@ -434,7 +411,6 @@ mod tests {
             location: None,
             signature: None,
             content_hash: None,
-            valid: RevisionRange::open_from(0),
         }
     }
 
@@ -487,7 +463,6 @@ mod tests {
             source: source.key.clone(),
             target: target.key.clone(),
             attrs: Attributes::new(),
-            valid: RevisionRange::open_from(0),
             evidence: evidence_ids,
         }
     }
@@ -663,7 +638,6 @@ mod tests {
             source: f.key,
             target: ext.key,
             attrs: Attributes::new(),
-            valid: RevisionRange::open_from(0),
             evidence: vec![e_runtime.id.clone()],
         };
         let evidence_map: BTreeMap<_, _> = [e_struct, e_runtime]

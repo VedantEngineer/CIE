@@ -8,7 +8,7 @@ use cie_core::ids::{
 };
 use cie_core::{
     ArtifactId, Attributes, Entity, EntityKey, EntityKind, Evidence, EvidenceGrade, EvidenceMethod,
-    EvidenceRef, ExtractionBatch, ProducerRef, Relationship, RelationshipKind, RevisionRange,
+    EvidenceRef, ExtractionBatch, ProducerRef, Relationship, RelationshipKind,
 };
 use std::collections::BTreeMap;
 use toml::{Table, Value};
@@ -311,7 +311,6 @@ impl Output<'_> {
                     location: None,
                     signature: None,
                     content_hash: None,
-                    valid: RevisionRange::open_from(self.ctx.valid_from),
                 });
                 self.batch.entities.len() - 1
             }
@@ -350,7 +349,6 @@ impl Output<'_> {
             source,
             target,
             attrs,
-            valid: RevisionRange::open_from(self.ctx.valid_from),
             evidence: vec![evidence_id.clone()],
         });
         self.batch.evidence.push(Evidence {

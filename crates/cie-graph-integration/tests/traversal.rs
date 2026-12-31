@@ -8,8 +8,7 @@ use cie_core::ids::{
 use cie_core::{
     Attributes, Entity, EntityKey, EntityKind, Evidence, EvidenceGrade, EvidenceMethod,
     EvidenceRef, ExtractionBatch, IndexCoverage, PackageCoverage, ProducerRef, Relationship,
-    RelationshipKind, RevisionId, RevisionRange, RuntimeMode, SemanticCoverage, SymbolId,
-    TenantScope,
+    RelationshipKind, RevisionId, RuntimeMode, SemanticCoverage, SymbolId, TenantScope,
 };
 use cie_graph::{
     Direction, Traversal, TraversalLimit, TraversalLimits, TraversalRequest, traverse_levels,
@@ -39,7 +38,6 @@ fn calls(
     revision: &RevisionId,
     edges: &[(&str, &str, EvidenceGrade)],
 ) -> ExtractionBatch {
-    let valid = RevisionRange::open_from(0);
     let names: BTreeSet<&str> = edges.iter().flat_map(|(a, b, _)| [*a, *b]).collect();
     let mut batch = ExtractionBatch::new();
     batch.entities = names
@@ -53,7 +51,6 @@ fn calls(
             location: None,
             signature: None,
             content_hash: None,
-            valid,
         })
         .collect();
     for (at, (source, target, grade)) in edges.iter().enumerate() {
@@ -78,7 +75,6 @@ fn calls(
             source: from,
             target: to,
             attrs: Attributes::new(),
-            valid,
             evidence: vec![evidence.clone()],
         });
         batch.evidence.push(Evidence {

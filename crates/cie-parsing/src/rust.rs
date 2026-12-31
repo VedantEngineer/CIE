@@ -17,7 +17,7 @@ use cie_core::syntax::DocComment;
 use cie_core::{
     Attributes, Entity, EntityKey, EntityKind, Evidence, EvidenceGrade, EvidenceId, EvidenceMethod,
     EvidenceRef, ExtractionBatch, Language, ProducerRef, Relationship, RelationshipId,
-    RelationshipKind, RevisionRange, SourceSpan,
+    RelationshipKind, SourceSpan,
 };
 use cie_evidence::canonical_evidence_ref;
 use std::collections::BTreeMap;
@@ -219,7 +219,6 @@ impl<'a> Extractor<'a> {
             location: Some(self.span(node)),
             signature,
             content_hash,
-            valid: RevisionRange::open_from(self.ctx.valid_from),
         };
         // Evidence is retained even if the entity key already exists (e.g. two
         // syntax spans for the same name); batch normalisation merges duplicates.
@@ -244,7 +243,6 @@ impl<'a> Extractor<'a> {
                 source: source.clone(),
                 target: target.clone(),
                 attrs: Attributes::new(),
-                valid: RevisionRange::open_from(self.ctx.valid_from),
                 evidence: Vec::new(),
             });
         if !rel.evidence.contains(&evidence_id) {

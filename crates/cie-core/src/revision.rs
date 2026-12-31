@@ -1,9 +1,9 @@
-use crate::ids::{ProjectId, RevisionId, TenantId};
+use crate::ids::{ProjectId, TenantId};
 use serde::{Deserialize, Serialize};
 use std::fmt;
 use std::str::FromStr;
 
-use crate::error::{CieError, Result};
+use crate::error::CieError;
 
 /// Tenant scope is required by every storage-facing operation. It is a type, not
 /// an optional filter, so callers cannot forget it.
@@ -135,49 +135,4 @@ impl FromStr for RevisionRef {
         }
         Err(CieError::InvalidRevisionRef(s.to_owned()))
     }
-}
-
-/// A half-open validity range over monotonically increasing revision sequence numbers.
-/// `end` is exclusive; `None` means the fact is currently valid.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-pub struct RevisionRange {
-    pub start: u64,
-    pub end: Option<u64>,
-}
-
-impl RevisionRange {
-    pub fn new(start: u64, end: Option<u64>) -> Result<Self> {
-        if let Some(end) = end
-            && start > end
-        {
-            return Err(CieError::InvalidRevisionRange { start, end });
-        }
-        Ok(Self { start, end })
-    }
-
-    pub fn open_from(start: u64) -> Self {
-        Self { start, end: None }
-    }
-
-    pub fn contains(&self, seq: u64) -> bool {
-        if seq < self.start {
-            return false;
-        }
-        match self.end {
-            None => true,
-            Some(end) => seq < end,
-        }
-    }
-
-    pub fn is_open(&self) -> bool {
-        self.end.is_none()
-    }
-}
-
-/// Resolved revision metadata echoed in responses.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ResolvedRevision {
-    pub reference: RevisionRef,
-    pub revision_id: RevisionId,
-    pub readiness: ReadinessLevel,
 }

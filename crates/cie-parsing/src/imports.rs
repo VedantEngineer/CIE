@@ -5,7 +5,7 @@ use crate::ExtractionContext;
 use cie_core::ids::{derive_entity_key, derive_relationship_id};
 use cie_core::{
     Attributes, Entity, EntityKey, EntityKind, EvidenceId, Relationship, RelationshipId,
-    RelationshipKind, RevisionRange,
+    RelationshipKind,
 };
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -76,7 +76,6 @@ pub fn connect(
             source,
             target,
             attrs: Attributes::new(),
-            valid: RevisionRange::open_from(ctx.valid_from),
             evidence: Vec::new(),
         });
         if !relationship.evidence.contains(&import.evidence) {

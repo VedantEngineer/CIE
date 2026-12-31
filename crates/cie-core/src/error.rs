@@ -7,12 +7,6 @@ pub enum CieError {
     #[error("invalid id: {0}")]
     InvalidId(String),
 
-    #[error("invalid revision range: start {start} must be <= end {end}")]
-    InvalidRevisionRange { start: u64, end: u64 },
-
-    #[error("revision range is not open but has no end")]
-    OpenRangeInvariant,
-
     #[error("missing evidence: {0}")]
     MissingEvidence(String),
 

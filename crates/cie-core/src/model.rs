@@ -1,5 +1,4 @@
 use crate::ids::{ArtifactId, EntityKey, EvidenceId, RelationshipId, RevisionId};
-use crate::revision::RevisionRange;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::fmt;
@@ -266,7 +265,6 @@ pub struct Entity {
     /// Hash of the body, ignoring comments and whitespace (RFC 0002). Shows that
     /// an entity changed and supports rename detection; never part of identity.
     pub content_hash: Option<String>,
-    pub valid: RevisionRange,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -276,7 +274,6 @@ pub struct Relationship {
     pub source: EntityKey,
     pub target: EntityKey,
     pub attrs: Attributes,
-    pub valid: RevisionRange,
     /// Must never be empty. Enforced by validation.
     pub evidence: Vec<EvidenceId>,
 }

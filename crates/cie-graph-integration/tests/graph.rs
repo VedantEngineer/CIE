@@ -131,7 +131,6 @@ async fn facts_belong_to_a_revision_and_only_registered_verifiers_prove() -> Tes
                 source: g.key.clone(),
                 target: f.key.clone(),
                 attrs: [("note".to_owned(), note.into())].into(),
-                valid: cie_core::RevisionRange::open_from(0),
                 evidence: vec![evidence.id.clone()],
             }],
             evidence: vec![evidence],

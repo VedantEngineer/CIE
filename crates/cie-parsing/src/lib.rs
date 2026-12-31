@@ -66,8 +66,6 @@ pub struct SourceArtifact {
 pub struct ExtractionContext {
     pub scope: TenantScope,
     pub revision_id: RevisionId,
-    /// Sequence number from which extracted facts are valid (0 until revisions are sequenced).
-    pub valid_from: u64,
     /// Crate name of the package at the project root; also the fallback for files
     /// that belong to no entry in `packages`.
     pub crate_name: String,
@@ -81,7 +79,6 @@ impl ExtractionContext {
         Self {
             scope,
             revision_id,
-            valid_from: 0,
             crate_name: crate_name.into(),
             packages: BTreeMap::new(),
             limits: ParseLimits::default(),

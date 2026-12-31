@@ -15,7 +15,7 @@ use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet};
 
 /// Raise it when the same facts would be divided or written differently.
-const SET_FORMAT: &str = "2";
+const SET_FORMAT: &str = "3";
 
 /// Evidence without its revision, which a set does not know.
 #[derive(Debug, Clone, PartialEq, Serialize)]

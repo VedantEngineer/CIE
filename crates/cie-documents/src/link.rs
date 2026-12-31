@@ -4,8 +4,7 @@ use crate::{DocumentContext, Mention, MentionForm, Section, producer};
 use cie_core::ids::{canonical_evidence_ref, derive_evidence_id, derive_relationship_id};
 use cie_core::{
     Attributes, Entity, EntityKey, EntityKind, Evidence, EvidenceGrade, EvidenceId, EvidenceMethod,
-    EvidenceRef, ExtractionBatch, Relationship, RelationshipId, RelationshipKind, RevisionRange,
-    SourceSpan,
+    EvidenceRef, ExtractionBatch, Relationship, RelationshipId, RelationshipKind, SourceSpan,
 };
 use std::collections::BTreeMap;
 
@@ -332,7 +331,6 @@ impl Links<'_> {
                 source: source.clone(),
                 target: target.clone(),
                 attrs: attrs.clone(),
-                valid: RevisionRange::open_from(self.ctx.valid_from),
                 evidence: Vec::new(),
             });
         // One mention that is not ambiguous settles it.
@@ -361,7 +359,6 @@ mod tests {
         DocumentContext {
             scope: TenantScope::new(tenant, project),
             revision: RevisionId::from_raw("r"),
-            valid_from: 0,
         }
     }
 
@@ -376,7 +373,6 @@ mod tests {
             location: None,
             signature: None,
             content_hash: None,
-            valid: RevisionRange::open_from(0),
         }
     }
 

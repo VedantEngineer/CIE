@@ -9,7 +9,7 @@ use cie_core::ids::{
 };
 use cie_core::{
     CieError, Entity, EntityKey, Evidence, EvidenceGrade, ExtractionBatch, Relationship,
-    RelationshipId, RevisionRange, TenantScope,
+    RelationshipId, TenantScope,
 };
 use cie_evidence::{default_static_ceiling_for_method, enforce_static_grade_ceiling};
 use std::collections::{BTreeMap, BTreeSet};
@@ -53,18 +53,6 @@ pub fn stable_entity_key(scope: &TenantScope, entity: &Entity) -> EntityKey {
     )
 }
 
-fn validate_range(range: &RevisionRange) -> Result<(), CieError> {
-    if let Some(end) = range.end
-        && range.start > end
-    {
-        return Err(CieError::InvalidRevisionRange {
-            start: range.start,
-            end,
-        });
-    }
-    Ok(())
-}
-
 fn span_sort_key(entity: &Entity) -> (u32, u32, u32, u32, String, String) {
     match &entity.location {
         Some(span) => (
@@ -98,17 +86,7 @@ fn merge_entity(first: Entity, second: Entity) -> Entity {
         location: first.location.or(second.location),
         signature: first.signature.or(second.signature),
         content_hash: first.content_hash.or(second.content_hash),
-        valid: merge_range(&first.valid, &second.valid),
     }
-}
-
-fn merge_range(a: &RevisionRange, b: &RevisionRange) -> RevisionRange {
-    let start = a.start.min(b.start);
-    let end = match (a.end, b.end) {
-        (Some(x), Some(y)) => Some(x.max(y)),
-        _ => None,
-    };
-    RevisionRange { start, end }
 }
 
 fn canonical_evidence(evidence: &Evidence) -> Result<Evidence, CieError> {
@@ -168,7 +146,6 @@ pub fn normalize_batch(
     for raw in &batch.entities {
         let mut e = raw.clone();
         e.qualified_name = normalize_qualified_name(&e.qualified_name)?;
-        validate_range(&e.valid)?;
         e.key = stable_entity_key(scope, &e);
         entities.push(e);
     }
@@ -194,7 +171,6 @@ pub fn normalize_batch(
     // Relationships: recompute IDs, merge evidence and attributes.
     let mut rel_map: BTreeMap<String, Relationship> = BTreeMap::new();
     for raw in &batch.relationships {
-        validate_range(&raw.valid)?;
         let id = derive_relationship_id(
             raw.kind.as_str(),
             &raw.source,
@@ -216,7 +192,6 @@ pub fn normalize_batch(
                 prev.evidence.extend(rel.evidence);
                 prev.evidence.sort();
                 prev.evidence.dedup();
-                prev.valid = merge_range(&prev.valid, &rel.valid);
                 rel_map.insert(key, prev);
             }
             None => {
@@ -299,7 +274,6 @@ mod tests {
             location: None,
             signature: None,
             content_hash: None,
-            valid: RevisionRange::open_from(0),
         };
         e.key = stable_entity_key(s, &e);
         e
@@ -332,7 +306,6 @@ mod tests {
             source: root.key.clone(),
             target: a.key.clone(),
             attrs: cie_core::Attributes::new(),
-            valid: RevisionRange::open_from(0),
             evidence: vec![e.id.clone(), e.id.clone()],
         };
         let batch = ExtractionBatch {
@@ -393,29 +366,13 @@ mod tests {
         .unwrap();
         assert_eq!(out.entities[0].key, stable_entity_key(&s, &e));
 
-        let mut bad = e.clone();
+        let mut bad = e;
         bad.qualified_name = "crate::::broken".into();
         assert!(
             normalize_batch(
                 &s,
                 &ExtractionBatch {
                     entities: vec![bad],
-                    ..Default::default()
-                }
-            )
-            .is_err()
-        );
-
-        let mut bad_range = e;
-        bad_range.valid = RevisionRange {
-            start: 5,
-            end: Some(2),
-        };
-        assert!(
-            normalize_batch(
-                &s,
-                &ExtractionBatch {
-                    entities: vec![bad_range],
                     ..Default::default()
                 }
             )

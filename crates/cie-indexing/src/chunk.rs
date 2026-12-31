@@ -182,7 +182,7 @@ fn split(text: &str, start: usize, end: usize) -> Vec<(usize, usize)> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use cie_core::{RevisionRange, SourceSpan};
+    use cie_core::SourceSpan;
 
     fn entity(text: &str, kind: EntityKind, name: &str, part: &str) -> Entity {
         let start = text.find(part).expect("part") as u32;
@@ -203,7 +203,6 @@ mod tests {
             }),
             signature: None,
             content_hash: None,
-            valid: RevisionRange::open_from(0),
         }
     }
 

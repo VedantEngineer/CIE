@@ -76,14 +76,6 @@ pub fn assert_adapter_conformance(
                     &entity.qualified_name,
                 );
                 assert_eq!(entity.key, expected, "entity key derivation mismatch");
-                assert_eq!(
-                    entity.valid.start, ctx.valid_from,
-                    "entity validity mismatch"
-                );
-                assert!(
-                    entity.valid.end.is_none(),
-                    "syntax entity must have open range"
-                );
             }
             for rel in &a.batch.relationships {
                 assert!(!rel.evidence.is_empty(), "relationship without evidence");
@@ -111,10 +103,6 @@ pub fn assert_adapter_conformance(
                         "static relationship grade exceeds ceiling"
                     );
                 }
-                assert_eq!(
-                    rel.valid.start, ctx.valid_from,
-                    "relationship validity mismatch"
-                );
             }
             if a.degraded {
                 assert!(!a.errors.is_empty(), "degraded output must explain why");
