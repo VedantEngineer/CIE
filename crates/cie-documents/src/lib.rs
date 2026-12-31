@@ -60,7 +60,7 @@ pub struct Section {
 }
 
 /// Raise it when the same document would give other sections or links (ADR 0021).
-pub const READER_NUMBER: &str = "1";
+pub const READER_NUMBER: &str = "2";
 
 /// Reads one kind of document.
 pub trait DocumentAdapter: Send + Sync {
@@ -104,7 +104,7 @@ impl DocumentAdapter for MarkdownAdapter {
                 let title = part.headings.last().map_or(document.path, String::as_str);
                 let span = lines.span(document.artifact_id, part.start, part.end);
                 Section {
-                    entity: section_entity(ctx, title, &name, span),
+                    entity: section_entity(ctx, document, title, &name, span),
                     path: document.path.to_owned(),
                     mentions: part.mentions,
                     documents: None,
@@ -129,7 +129,7 @@ impl DocumentAdapter for PlainTextAdapter {
         }
         let span = LineIndex::new(document.text).span(document.artifact_id, 0, document.text.len());
         vec![Section {
-            entity: section_entity(ctx, document.path, document.path, span),
+            entity: section_entity(ctx, document, document.path, document.path, span),
             path: document.path.to_owned(),
             mentions: markdown::paths(document.text, 0),
             documents: None,
@@ -165,7 +165,7 @@ pub fn comment_sections(
         }
         let span = lines.span(document.artifact_id, start, end);
         out.push(Section {
-            entity: section_entity(ctx, name, &format!("{name}#docs"), span),
+            entity: section_entity(ctx, document, name, &format!("{name}#docs"), span),
             path: document.path.to_owned(),
             mentions,
             documents: Some(comment.entity.clone()),
@@ -174,8 +174,15 @@ pub fn comment_sections(
     out
 }
 
-fn section_entity(ctx: &DocumentContext, name: &str, qualified: &str, span: SourceSpan) -> Entity {
+fn section_entity(
+    ctx: &DocumentContext,
+    document: &Document,
+    name: &str,
+    qualified: &str,
+    span: SourceSpan,
+) -> Entity {
     let kind = EntityKind::DocSection;
+    let text = &document.text[span.start_byte as usize..span.end_byte as usize];
     Entity {
         key: derive_entity_key(&ctx.scope.project_id, kind.as_str(), qualified),
         kind,
@@ -184,7 +191,7 @@ fn section_entity(ctx: &DocumentContext, name: &str, qualified: &str, span: Sour
         symbol: None,
         location: Some(span),
         signature: None,
-        content_hash: None,
+        content_hash: Some(blake3::hash(text.as_bytes()).to_hex().to_string()),
         valid: RevisionRange::open_from(ctx.valid_from),
     }
 }
