@@ -68,6 +68,10 @@ both in step 2, where nothing would have read or tested them. Cleaning comes las
 it must know bases (step 4), events (step 5) and deployment records (step 6). Until then
 nothing is cleaned up.
 
+**Step 4 waits.** On 2026-12-31 the owner took step 3 as built and held step 4 back until
+[ADR 0024](../decisions/0024-reuse-completeness-and-authority.md) is approved. Its corrections then
+come first in step 4.
+
 Rules for all steps:
 
 - All work stays on a branch. Nothing goes to `main` without the owner's approval.
@@ -245,6 +249,20 @@ this is true:
 - [x] `postgres`, `PgPool` and `TEST_DATABASE_URL` are left only in `AGENTS.md`, RFCs, decision
       records, phase documents, `deny.toml` and `Cargo.lock`.
 - [x] The commit only removes, so it can be taken back alone.
+
+### For the Phase 5 report
+
+These limits of step 3 must stand in the report beside its good numbers:
+
+- **Windows** is not covered by CI, which runs on Linux only. The 165 tests, the format, `clippy`
+  and `depcheck` were run on the owner's Windows laptop by hand.
+- **Similar names:** a few characters, such as ½, ² and combining marks of Hindi, count
+  differently than in PostgreSQL's `pg_trgm`. So "search quality is unchanged" holds for the
+  benchmarks, not for every name.
+- **Indexes from earlier builds of the branch.** Those from step 2 are computed again. Those from
+  step 3 before the commit `9ef4968` are not, although its message says so. They still answer.
+  In both cases the check of the file calls the old sets damaged, although they are not. Deleting
+  the data folder helps; ADR 0024 proposes the correction.
 
 Some old checks cannot stay as they are, because the design changes the rule:
 
