@@ -1,3 +1,4 @@
+use cie_core::RevisionId;
 use thiserror::Error;
 
 pub type Result<T> = std::result::Result<T, IngestionError>;
@@ -18,6 +19,14 @@ pub enum IngestionError {
 
     #[error("blob store error: {0}")]
     Blob(String),
+
+    /// The change set was made for another state than the present one.
+    #[error("the workspace has moved on{}", current.as_ref().map(|id| format!(" to {id}")).unwrap_or_default())]
+    MovedOn { current: Option<RevisionId> },
+
+    /// The whole project must be read again, because every file may now be treated otherwise.
+    #[error("the ingestion rules have changed, so the project must be read again")]
+    OtherRules,
 
     #[error("invalid source: {0}")]
     InvalidSource(String),

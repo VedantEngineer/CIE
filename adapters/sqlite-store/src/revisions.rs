@@ -6,9 +6,10 @@ use async_trait::async_trait;
 use cie_core::{ArtifactKind, RevisionId, RevisionKind, RevisionRef, TenantScope};
 use cie_ingestion::ids::{artifact_id, content_hash};
 use cie_ingestion::{
-    Acceptance, Accepted, FileEntry, ReferenceMove, RevisionFiles, RevisionStore, SkipReason,
-    SkippedFile,
+    Acceptance, Accepted, FileEntry, Follows, ReferenceMove, RevisionFiles, RevisionStore,
+    SkipReason, SkippedFile,
 };
+use sqlx::sqlite::SqliteRow;
 use sqlx::{Row, SqliteConnection};
 use std::collections::BTreeMap;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -121,7 +122,7 @@ async fn insert_revision(
     id: &RevisionId,
     request: &Acceptance,
     contents: &BTreeMap<&str, &[u8]>,
-) -> Result<i64> {
+) -> Result<()> {
     let repository = bytes(request.repository_id.as_str())?;
     sqlx::query(
         "INSERT INTO repository (id, name, source_kind) VALUES (?, ?, ?) ON CONFLICT DO NOTHING",
@@ -155,7 +156,7 @@ async fn insert_revision(
             .execute(&mut *connection)
             .await?;
     }
-    Ok(revision)
+    Ok(())
 }
 
 /// Milliseconds since 1970.
@@ -164,41 +165,99 @@ pub(crate) fn now() -> i64 {
     now.map_or(0, |now| now.as_millis() as i64)
 }
 
-/// Adds a move only if it says something new.
-async fn move_reference(
+fn read_move(row: &SqliteRow) -> Result<ReferenceMove> {
+    Ok(ReferenceMove {
+        number: row.try_get::<i64, _>("number")? as u64,
+        revision_id: RevisionId::from_raw(hex(row.try_get("id")?)),
+        saved: row.try_get("saved")?,
+        is_base: row.try_get("base")?,
+        rules: hex(row.try_get("rules")?),
+    })
+}
+
+async fn newest_move(
     connection: &mut SqliteConnection,
-    request: &Acceptance,
-    revision: i64,
+    reference: &RevisionRef,
+) -> Result<Option<ReferenceMove>> {
+    let sql = "SELECT m.number, r.id, m.saved, m.base, m.rules FROM reference_move m \
+               JOIN revision r USING (revision_no) WHERE m.reference = ? \
+               ORDER BY m.number DESC LIMIT 1";
+    let row = sqlx::query(sql).bind(reference.to_string());
+    let row = row.fetch_optional(connection).await?;
+    row.as_ref().map(read_move).transpose()
+}
+
+/// Adds a move only if it says something new. The number in `next` is not used.
+pub(crate) async fn move_reference(
+    connection: &mut SqliteConnection,
+    reference: &RevisionRef,
+    next: &ReferenceMove,
 ) -> Result<bool> {
-    let reference = request.reference.to_string();
-    let rules = bytes(&request.rules)?;
-    let sql = "SELECT number, revision_no, saved, rules FROM reference_move \
-               WHERE reference = ? ORDER BY number DESC LIMIT 1";
-    let last = sqlx::query(sql)
-        .bind(&reference)
-        .fetch_optional(&mut *connection)
-        .await?;
-    let mut number = 0;
-    if let Some(last) = last {
-        number = last.try_get::<i64, _>(0)?;
-        let same = last.try_get::<i64, _>(1)? == revision
-            && last.try_get::<&[u8], _>(3)? == rules.as_slice();
-        if same && (last.try_get::<bool, _>(2)? || !request.saved) {
+    let last = newest_move(connection, reference).await?;
+    if let Some(last) = &last {
+        let same = last.revision_id == next.revision_id && last.rules == next.rules;
+        if same && last.saved >= next.saved && last.is_base >= next.is_base {
             return Ok(false);
         }
     }
     let sql = "INSERT INTO reference_move (reference, number, revision_no, saved, base, rules, time) \
-               VALUES (?, ?, ?, ?, 0, ?, ?)";
+               SELECT ?, ?, revision_no, ?, ?, ?, ? FROM revision WHERE id = ?";
     sqlx::query(sql)
-        .bind(reference)
-        .bind(number + 1)
-        .bind(revision)
-        .bind(request.saved)
-        .bind(rules)
+        .bind(reference.to_string())
+        .bind(last.map_or(0, |last| last.number) as i64 + 1)
+        .bind(next.saved)
+        .bind(next.is_base)
+        .bind(bytes(&next.rules)?)
         .bind(now())
+        .bind(bytes(next.revision_id.as_str())?)
         .execute(connection)
         .await?;
     Ok(true)
+}
+
+fn must_be_workspace(reference: &RevisionRef) -> Result<()> {
+    if reference.kind() == RevisionKind::Workspace {
+        return Ok(());
+    }
+    Err(StoreError::Refused(format!("{reference} is no workspace")))
+}
+
+async fn open_workspace(
+    project: &Project,
+    workspace: &RevisionRef,
+    base: &RevisionRef,
+) -> Result<Accepted> {
+    must_be_workspace(workspace)?;
+    if base.kind() != RevisionKind::Git {
+        let message = format!("{base} is no commit, so no workspace can begin there");
+        return Err(StoreError::Refused(message));
+    }
+    let mut transaction = project.write().await?;
+    let Some(base) = newest_move(&mut transaction, base).await? else {
+        return Err(StoreError::Refused(format!("{base} was never read")));
+    };
+    let next = ReferenceMove {
+        saved: true,
+        is_base: true,
+        ..base
+    };
+    let moved = move_reference(&mut transaction, workspace, &next).await?;
+    transaction.commit().await?;
+    Ok(Accepted {
+        revision_id: next.revision_id,
+        created: false,
+        moved,
+    })
+}
+
+async fn close_workspace(project: &Project, workspace: &RevisionRef) -> Result<bool> {
+    must_be_workspace(workspace)?;
+    let mut transaction = project.write().await?;
+    let sql = "DELETE FROM reference_move WHERE reference = ?";
+    let query = sqlx::query(sql).bind(workspace.to_string());
+    let gone = query.execute(&mut *transaction).await?.rows_affected();
+    transaction.commit().await?;
+    Ok(gone > 0)
 }
 
 async fn accept(
@@ -212,19 +271,37 @@ async fn accept(
     }
     let id = request.files.revision_id(&request.repository_id);
     let mut transaction = project.write().await?;
-    let known = revision_no(&mut transaction, &id).await?;
-    let revision = match known {
-        Some(revision) => revision,
-        None => {
-            let scope = project.scope();
-            insert_revision(&mut transaction, scope, &id, request, contents).await?
-        }
+    let last = newest_move(&mut transaction, &request.reference).await?;
+    let current = last.as_ref().map(|last| last.revision_id.clone());
+    let follows = match &request.follows {
+        Follows::Anything => current.clone(),
+        Follows::Reading(revision) => revision.clone(),
+        Follows::Changes(revision) => Some(revision.clone()),
     };
-    let moved = move_reference(&mut transaction, request, revision).await?;
+    if follows != current && current.as_ref() != Some(&id) {
+        return Err(StoreError::MovedOn { current });
+    }
+    let partly = matches!(request.follows, Follows::Changes(_));
+    if partly && last.is_none_or(|last| last.rules != request.rules) {
+        return Err(StoreError::OtherRules);
+    }
+    let created = revision_no(&mut transaction, &id).await?.is_none();
+    if created {
+        let scope = project.scope();
+        insert_revision(&mut transaction, scope, &id, request, contents).await?;
+    }
+    let next = ReferenceMove {
+        number: 0,
+        revision_id: id.clone(),
+        saved: request.saved,
+        is_base: false,
+        rules: request.rules.clone(),
+    };
+    let moved = move_reference(&mut transaction, &request.reference, &next).await?;
     transaction.commit().await?;
     Ok(Accepted {
         revision_id: id,
-        created: known.is_none(),
+        created,
         moved,
     })
 }
@@ -264,21 +341,13 @@ pub(crate) async fn load_files(
 
 async fn moves(project: &Project, reference: &RevisionRef) -> Result<Vec<ReferenceMove>> {
     let mut transaction = project.read().await?;
-    let sql = "SELECT m.number, r.id, m.saved, m.rules FROM reference_move m \
+    let sql = "SELECT m.number, r.id, m.saved, m.base, m.rules FROM reference_move m \
                JOIN revision r USING (revision_no) WHERE m.reference = ? ORDER BY m.number";
     let rows = sqlx::query(sql)
         .bind(reference.to_string())
         .fetch_all(&mut *transaction)
         .await?;
-    let read = |row: &sqlx::sqlite::SqliteRow| {
-        Ok(ReferenceMove {
-            number: row.try_get::<i64, _>(0)? as u64,
-            revision_id: RevisionId::from_raw(hex(row.try_get(1)?)),
-            saved: row.try_get(2)?,
-            rules: hex(row.try_get(3)?),
-        })
-    };
-    rows.iter().map(read).collect()
+    rows.iter().map(read_move).collect()
 }
 
 pub(crate) async fn content(connection: &mut SqliteConnection, hash: &str) -> Result<Vec<u8>> {
@@ -313,6 +382,37 @@ impl RevisionStore for SqliteStore {
     ) -> cie_ingestion::Result<Accepted> {
         let project = self.project(scope, true).await?;
         Ok(accept(&project, request, contents).await?)
+    }
+
+    async fn open_workspace(
+        &self,
+        scope: &TenantScope,
+        workspace: &RevisionRef,
+        base: &RevisionRef,
+    ) -> cie_ingestion::Result<Accepted> {
+        let project = self.project(scope, false).await?;
+        Ok(open_workspace(&project, workspace, base).await?)
+    }
+
+    async fn close_workspace(
+        &self,
+        scope: &TenantScope,
+        workspace: &RevisionRef,
+    ) -> cie_ingestion::Result<bool> {
+        let project = self.project(scope, false).await?;
+        Ok(close_workspace(&project, workspace).await?)
+    }
+
+    async fn current(
+        &self,
+        scope: &TenantScope,
+        reference: &RevisionRef,
+    ) -> cie_ingestion::Result<Option<ReferenceMove>> {
+        let project = match self.project(scope, false).await {
+            Err(StoreError::UnknownProject) => return Ok(None),
+            project => project?,
+        };
+        Ok(newest_move(&mut *project.read().await?, reference).await?)
     }
 
     async fn moves(

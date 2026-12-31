@@ -13,7 +13,7 @@ mod settings;
 mod snapshot;
 mod vectors;
 
-use cie_core::TenantScope;
+use cie_core::{RevisionId, TenantScope};
 use cie_ingestion::IngestionError;
 use project::Project;
 pub use snapshot::Snapshot;
@@ -51,6 +51,10 @@ pub enum StoreError {
     Damaged(String),
     #[error("{0}")]
     Refused(String),
+    #[error("the workspace has moved on")]
+    MovedOn { current: Option<RevisionId> },
+    #[error("the ingestion rules have changed")]
+    OtherRules,
     #[error(transparent)]
     Io(#[from] std::io::Error),
     #[error("the question took too long and was stopped")]
@@ -73,7 +77,11 @@ impl From<sqlx::Error> for StoreError {
 
 impl From<StoreError> for IngestionError {
     fn from(error: StoreError) -> Self {
-        IngestionError::storage(error)
+        match error {
+            StoreError::MovedOn { current } => Self::MovedOn { current },
+            StoreError::OtherRules => Self::OtherRules,
+            error => Self::storage(error),
+        }
     }
 }
 

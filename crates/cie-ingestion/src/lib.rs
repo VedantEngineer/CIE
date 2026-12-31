@@ -21,6 +21,7 @@ pub use git::GitConnector;
 pub use ids::{RepositoryId, content_hash, manifest_hash, normalize_relative_path};
 pub use local_fs::LocalFilesystemConnector;
 pub use revision::{
-    Acceptance, Accepted, FileEntry, ReferenceMove, RevisionFiles, RevisionStore, accept_state,
+    Acceptance, Accepted, FileEntry, Follows, ReferenceMove, RevisionFiles, RevisionStore,
+    WorkspaceChange, accept_change, accept_state, read_folder,
 };
 pub use rules::{IngestRules, PathDecision, SkipReason};
