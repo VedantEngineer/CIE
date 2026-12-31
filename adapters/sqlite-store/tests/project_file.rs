@@ -476,7 +476,11 @@ async fn child_that_writes_until_it_is_killed() -> Test {
 async fn a_killed_program_leaves_whole_changes_only() -> Test {
     let (data, s) = (tempfile::tempdir()?, scope("t", "p"));
     let mut before = 0;
-    for round in 0..8 {
+    for round in 0..40 {
+        // On a busy computer, eight rounds can end before the first change is written.
+        if round >= 8 && before > 0 {
+            break;
+        }
         let mut child = Command::new(std::env::current_exe()?)
             .args(["--exact", "child_that_writes_until_it_is_killed"])
             .env(CHILD, data.path())
