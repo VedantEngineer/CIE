@@ -4,7 +4,7 @@
 mod common;
 
 use cie_core::{
-    EntityKey, EvidenceGrade, ExtractionBatch, RelationshipKind, RevisionId, RevisionRef,
+    EntityKey, EvidenceGrade, ExtractionBatch, RelationshipKind, RevisionId, RevisionRef, Stage,
     TenantScope,
 };
 use cie_evidence::ProducerRegistration;
@@ -16,11 +16,12 @@ use cie_indexing::{
 use cie_ingestion::{
     ChangeSet, IngestRules, LocalFilesystemConnector, SourceConnector, SourceRef, accept_state,
 };
+use cie_parsing::ParseLimits;
 use cie_retrieval::{Needed, Snapshot as _};
 use cie_semantic::process::ProcessLimits;
 use cie_semantic::{RustAnalyzerProvider, SemanticProvider};
 use cie_sqlite_store::SqliteStore;
-use cie_sync::{Indexer, Outcome};
+use cie_sync::{CheckInput, Indexer, Outcome, SyncStore, check};
 use common::file::{Guesses, scope};
 use common::registrations;
 use sqlx::{ConnectOptions, Connection};
@@ -331,6 +332,98 @@ async fn sets_of_an_older_format_are_made_again_but_no_vector_is() -> Test {
     let active = cie_retrieval::Snapshots::active_model(&bench.store, &bench.scope).await?;
     assert_eq!(active, Some(bench.model.space()));
     Ok(())
+}
+
+/// A result that is not final answers, but does not count as done: each request and each undo
+/// gives one new run, and no series of them.
+#[tokio::test]
+async fn a_result_that_is_not_final_is_computed_once_more() -> Test {
+    let bench = Bench::new();
+    let old = "pub fn a() {}\npub fn user() { a(); }\n";
+    bench.write("src/lib.rs", old);
+    bench.write("README.md", "# Demo\n");
+    bench.save().await;
+    let runs = || bench.provider.runs.load(Ordering::Relaxed);
+    let calls_not_final = ["UPDATE result SET final = 0 WHERE stage = 1"];
+
+    bench.store.close().await;
+    direct(&bench, &calls_not_final).await;
+    assert_eq!(bench.callers("demo::a").await.unwrap(), ["demo::user"]);
+    // Another revision with the same code does not take it over.
+    bench.write("README.md", "# Other\n");
+    let (_, _, semantic) = bench.save().await;
+    assert_eq!((semantic, runs()), (Outcome::Computed, 2));
+    // Undo: that revision takes the final result over now.
+    bench.write("README.md", "# Demo\n");
+    let (_, syntax, semantic) = bench.save().await;
+    assert_eq!((syntax, semantic), (Outcome::Present, Outcome::TakenOver));
+
+    bench.store.close().await;
+    direct(&bench, &calls_not_final).await;
+    let (_, syntax, semantic) = bench.save().await;
+    assert_eq!((syntax, semantic), (Outcome::Present, Outcome::Computed));
+    let (_, syntax, semantic) = bench.save().await;
+    assert_eq!((syntax, semantic), (Outcome::Present, Outcome::Present));
+    assert_eq!(runs(), 3);
+
+    // The same for the syntax stage. The calls fit what it finds again.
+    bench.store.close().await;
+    direct(&bench, &["UPDATE result SET final = 0 WHERE stage = 0"]).await;
+    let (_, syntax, semantic) = bench.save().await;
+    assert_eq!((syntax, semantic), (Outcome::Computed, Outcome::Present));
+    let (_, syntax, _) = bench.save().await;
+    assert_eq!((syntax, runs()), (Outcome::Present, 3));
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_result_that_is_not_final_never_replaces_a_final_one() -> Test {
+    let bench = Bench::new();
+    bench.write("src/lib.rs", "pub fn a() {}\npub fn user() { a(); }\n");
+    let (revision, ..) = bench.save().await;
+    let stored = |stage| SyncStore::result(&bench.store, &bench.scope, &revision, stage);
+    let nothing = check(&CheckInput {
+        scope: &bench.scope,
+        revision: &revision,
+        stage: Stage::Semantic,
+        batch: &ExtractionBatch::default(),
+        symbols: Vec::new(),
+        chunks: &[],
+        known: &BTreeMap::new(),
+        files: &BTreeMap::new(),
+        trusted: &[],
+    })?;
+    let mut worse = stored(Stage::Semantic).await?.expect("indexed");
+    worse.is_final = false;
+    SyncStore::publish(&bench.store, &bench.scope, &revision, &worse, &nothing).await?;
+    assert!(stored(Stage::Semantic).await?.expect("kept").is_final);
+    assert_eq!(bench.callers("demo::a").await.unwrap(), ["demo::user"]);
+    // With another input, the final one is out of date and goes.
+    worse.input.hash = "0".repeat(64);
+    SyncStore::publish(&bench.store, &bench.scope, &revision, &worse, &nothing).await?;
+    assert!(!stored(Stage::Semantic).await?.expect("replaced").is_final);
+    Ok(())
+}
+
+#[test]
+fn only_the_time_limit_makes_facts_not_final() {
+    let long = "pub fn a() { b(); }\n".repeat(20_000);
+    let read = |max_time_ms, max_nodes| {
+        let limits = ParseLimits {
+            max_time_ms,
+            max_nodes,
+            ..Default::default()
+        };
+        let files = vec![("src/lib.rs".to_owned(), long.clone().into_bytes())];
+        let revision = RevisionId::from_raw("r");
+        cie_sync::Project::with_limits(scope("limits"), revision, files, limits)
+    };
+    let slow = read(0, usize::MAX);
+    assert_eq!(slow.partial_files(), ["src/lib.rs"]);
+    assert!(!slow.is_final());
+    let large = read(u64::MAX, 10);
+    assert_eq!(large.partial_files(), ["src/lib.rs"]);
+    assert!(large.is_final());
 }
 
 #[tokio::test]

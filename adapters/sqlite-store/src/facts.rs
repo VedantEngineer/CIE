@@ -279,14 +279,23 @@ async fn insert_set(
     Ok(())
 }
 
-/// Stores a result in place of an earlier one. `space` is 0 for all stages but the vectors.
+/// Stores a result in place of an earlier one, or gives `None` if that one stays because only it
+/// is final. `space` is 0 for all stages but the vectors.
 pub async fn insert_result(
     connection: &mut SqliteConnection,
     revision: i64,
     stage: Stage,
     space: i64,
     result: &StageResult,
-) -> Result<i64> {
+) -> Result<Option<i64>> {
+    if !result.is_final
+        && let Some((_, old)) = load_result(connection, revision, stage, space).await?
+        && old.is_final
+        && old.input == result.input
+        && (stage == Stage::Syntax || (&old.code, &old.texts) == (&result.code, &result.texts))
+    {
+        return Ok(None);
+    }
     let code = result.code.as_deref().map(bytes).transpose()?;
     let texts = result.texts.as_deref().map(bytes).transpose()?;
     if stage == Stage::Syntax {
@@ -309,7 +318,7 @@ pub async fn insert_result(
         .execute(&mut *connection)
         .await?;
     let sql = "INSERT INTO result \
-               (revision_no, stage, space_no, numbers, input, code, texts, reusable, coverage, \
+               (revision_no, stage, space_no, numbers, input, code, texts, final, coverage, \
                 time) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING result_no";
     let query = sqlx::query_scalar(sql)
         .bind(revision)
@@ -319,10 +328,10 @@ pub async fn insert_result(
         .bind(bytes(&result.input.hash)?)
         .bind(code)
         .bind(texts)
-        .bind(result.reusable)
+        .bind(result.is_final)
         .bind(json(&result.coverage)?)
         .bind(now());
-    Ok(query.fetch_one(connection).await?)
+    Ok(Some(query.fetch_one(connection).await?))
 }
 
 /// Whether a result of a later stage was built on the present syntax result.
@@ -374,6 +383,7 @@ async fn publish(
     let mut transaction = project.write().await?;
     let revision = known_revision(&mut transaction, revision).await?;
     let result = insert_result(&mut transaction, revision, facts.stage(), 0, result).await?;
+    let Some(result) = result else { return Ok(()) };
     for hash in facts.sets().keys() {
         let set = set_no(&mut transaction, hash).await?;
         let set = set.ok_or_else(|| StoreError::Refused(format!("the set {hash} is gone")))?;
@@ -393,7 +403,7 @@ pub(crate) async fn load_result(
     space: i64,
 ) -> Result<Option<(i64, StageResult)>> {
     let row = sqlx::query(
-        "SELECT result_no, numbers, input, code, texts, reusable, coverage FROM result \
+        "SELECT result_no, numbers, input, code, texts, final, coverage FROM result \
          WHERE revision_no = ? AND stage = ? AND space_no = ?",
     )
     .bind(revision)
@@ -411,7 +421,7 @@ pub(crate) async fn load_result(
         },
         code: row.try_get::<Option<&[u8]>, _>(3)?.map(hex),
         texts: row.try_get::<Option<&[u8]>, _>(4)?.map(hex),
-        reusable: row.try_get(5)?,
+        is_final: row.try_get(5)?,
         coverage,
     };
     Ok(Some((row.try_get(0)?, result)))
@@ -427,7 +437,7 @@ async fn take_over(
     let mut transaction = project.write().await?;
     let revision = known_revision(&mut transaction, revision).await?;
     let sql = "SELECT revision_no FROM result \
-               WHERE input = ? AND stage = ? AND numbers = ? AND code = ? AND reusable = 1 \
+               WHERE input = ? AND stage = ? AND numbers = ? AND code = ? AND final = 1 \
                ORDER BY time DESC LIMIT 1";
     let from: Option<i64> = sqlx::query_scalar(sql)
         .bind(bytes(&input.hash)?)
@@ -444,6 +454,7 @@ async fn take_over(
         return Ok(true);
     }
     let new = insert_result(&mut transaction, revision, stage, 0, &result).await?;
+    let Some(new) = new else { return Ok(false) };
     let sql = "INSERT INTO result_set (result_no, set_no) \
                SELECT ?, set_no FROM result_set WHERE result_no = ?";
     sqlx::query(sql)

@@ -6,3 +6,7 @@ DELETE FROM fact_set;
 -- The number of the format in which the set was divided and written. Only sets in the present
 -- one can be compared with their hash.
 ALTER TABLE fact_set ADD COLUMN format TEXT NOT NULL DEFAULT '' CHECK (format <> '');
+
+-- Whether the same input would give the same again. If not, the result answers, but its stage
+-- is still to be run, and no other revision takes it over.
+ALTER TABLE result RENAME COLUMN reusable TO final;

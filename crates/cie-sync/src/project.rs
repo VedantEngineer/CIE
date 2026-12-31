@@ -15,7 +15,7 @@ use cie_indexing::{Chunk, SourceFile, chunk_file};
 use cie_ingestion::content_hash;
 use cie_parsing::cargo_manifest::{ManifestFile, cargo_packages, extract_manifests};
 use cie_parsing::imports::connect;
-use cie_parsing::{ExtractionContext, LanguageAdapter, RustAdapter, SourceArtifact};
+use cie_parsing::{ExtractionContext, LanguageAdapter, ParseLimits, RustAdapter, SourceArtifact};
 use cie_semantic::{ProjectFile, SemanticFile, SemanticInput, SemanticStats, index_coverage};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -43,6 +43,20 @@ pub struct Project {
 
 impl Project {
     pub fn at(scope: TenantScope, revision: RevisionId, files: Vec<(String, Vec<u8>)>) -> Self {
+        Self::with_limits(scope, revision, files, ParseLimits::default())
+    }
+
+    /// Whether the same files would give the same facts again.
+    pub fn is_final(&self) -> bool {
+        self.cut_short.is_empty()
+    }
+
+    pub fn with_limits(
+        scope: TenantScope,
+        revision: RevisionId,
+        files: Vec<(String, Vec<u8>)>,
+        limits: ParseLimits,
+    ) -> Self {
         let project = scope.project_id.clone();
         let id =
             |path: &str, bytes: &[u8]| derive_artifact_id(&project, path, &content_hash(bytes));
@@ -74,6 +88,7 @@ impl Project {
         let manifest = extract_manifests(&manifests, &locks, &ctx);
         let mut problems = manifest.errors;
         let mut batch = manifest.batch;
+        let adapter = RustAdapter::new(limits);
         let mut sources = Vec::new();
         let mut imports = Vec::new();
         let mut unreadable = Vec::new();
@@ -88,7 +103,7 @@ impl Project {
                 bytes: bytes.clone(),
                 language: Language::rust(),
             };
-            let out = match RustAdapter::default().extract(&source, &ctx) {
+            let out = match adapter.extract(&source, &ctx) {
                 Ok(out) => out,
                 Err(error) => {
                     problems.push(format!("{path}: {error}"));

@@ -33,7 +33,7 @@ pub enum SyncError {
 /// How a stage came to its result.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Outcome {
-    /// The revision had a result with this input.
+    /// The revision had a final result with this input.
     Present,
     /// Another revision had one.
     TakenOver,
@@ -156,7 +156,7 @@ impl<S: SyncStore + RevisionStore> Indexer<'_, S> {
             ),
         };
         let present = self.store.result(scope, revision, Stage::Syntax).await?;
-        let present = present.filter(|result| result.input == syntax_input);
+        let present = present.filter(|result| result.is_final && result.input == syntax_input);
         let semantic = self.store.result(scope, revision, Stage::Semantic).await?;
 
         let mut files = Vec::with_capacity(listed.files().len());
@@ -177,7 +177,7 @@ impl<S: SyncStore + RevisionStore> Indexer<'_, S> {
                 hash("cie:input:semantic", &self.provider.inputs(&project)?)
             },
         };
-        let semantic = semantic.filter(|result| result.input == semantic_input);
+        let semantic = semantic.filter(|result| result.is_final && result.input == semantic_input);
         if let (Some(syntax), Some(semantic)) = (&present, &semantic)
             && syntax.code == semantic.code
             && let Some(vectors) = self
@@ -193,8 +193,14 @@ impl<S: SyncStore + RevisionStore> Indexer<'_, S> {
 
         let repository = self.store.repository_name(scope, revision).await?;
         let repository = repository.ok_or_else(|| SyncError::UnknownRevision(revision.clone()))?;
-        let project =
-            Project::at(scope.clone(), revision.clone(), files).in_repository(&repository);
+        let mut limits = ParseLimits::default();
+        if present.is_some() {
+            // The final result shows that every file can be read to its end. Without the clock,
+            // a busy computer cannot make this run see less than that result holds.
+            limits.max_time_ms = u64::MAX;
+        }
+        let project = Project::with_limits(scope.clone(), revision.clone(), files, limits)
+            .in_repository(&repository);
         let known: BTreeMap<EntityKey, Entity> = project
             .batch
             .entities
@@ -210,7 +216,6 @@ impl<S: SyncStore + RevisionStore> Indexer<'_, S> {
         let texts: BTreeMap<String, String> = texts.collect();
         let (code, all) = (code_part(&known), texts_part(&texts));
         let found = (Some(code.clone()), Some(all.clone()));
-        // A time limit can make this run see less, or more, than the stored result.
         let same = |result: &StageResult| (&result.code, &result.texts) == (&found.0, &found.1);
         let syntax = match present.filter(same) {
             Some(_) => Outcome::Present,
@@ -233,7 +238,7 @@ impl<S: SyncStore + RevisionStore> Indexer<'_, S> {
         }
         // Entities can be missing after a parse that ran out of time, so its result fits no
         // other one.
-        let taken = project.cut_short.is_empty()
+        let taken = project.is_final()
             && self
                 .store
                 .take_over(scope, revision, Stage::Semantic, &semantic_input, &code)
@@ -268,7 +273,7 @@ impl<S: SyncStore + RevisionStore> Indexer<'_, S> {
         let result = self.store.vector_result(scope, revision, &space).await?;
         let numbers = numbers(Stage::Vectors);
         let fits = |result: &StageResult| {
-            result.input.numbers == numbers && result.texts.as_deref() == texts
+            result.is_final && result.input.numbers == numbers && result.texts.as_deref() == texts
         };
         if !result.as_ref().is_some_and(fits) {
             return Ok(None);
@@ -308,8 +313,7 @@ impl<S: SyncStore + RevisionStore> Indexer<'_, S> {
             },
             code: None,
             texts: Some(all),
-            // Another revision finds the vectors by its texts.
-            reusable: false,
+            is_final: project.is_final(),
             coverage: StageCoverage::default(),
         };
         self.store
@@ -372,7 +376,7 @@ impl<S: SyncStore + RevisionStore> Indexer<'_, S> {
             input,
             code,
             texts,
-            reusable: project.cut_short.is_empty(),
+            is_final: project.is_final(),
             coverage: StageCoverage {
                 partial_files: project.partial_files(),
                 index: None,
@@ -419,7 +423,7 @@ impl<S: SyncStore + RevisionStore> Indexer<'_, S> {
             trusted: self.trusted,
         })?;
         let result = StageResult {
-            reusable: project.cut_short.is_empty() && after == input.hash,
+            is_final: project.is_final() && after == input.hash,
             input,
             code: Some(code),
             texts: None,

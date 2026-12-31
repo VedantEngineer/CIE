@@ -158,7 +158,7 @@ pub async fn publish(
             },
             code: Some(hash("code")),
             texts: is_syntax.then(|| hash("texts")),
-            reusable: false,
+            is_final: false,
             coverage: StageCoverage {
                 partial_files: Vec::new(),
                 index: (!is_syntax).then(|| facts.coverage.clone()),
@@ -190,7 +190,7 @@ pub async fn publish_vectors(
         },
         code: None,
         texts: Some(hash("texts")),
-        reusable: false,
+        is_final: false,
         coverage: StageCoverage::default(),
     };
     SyncStore::publish_vectors(store, s, revision, &space, &result).await?;

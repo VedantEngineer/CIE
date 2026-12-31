@@ -41,8 +41,9 @@ pub struct StageResult {
     /// The same for the texts of all chunks: of the syntax stage those it found, of the
     /// vector stage those that have vectors.
     pub texts: Option<String>,
-    /// Whether another revision with the same input may use it.
-    pub reusable: bool,
+    /// Whether the same input would give the same again (ADR 0024, section 4). If not, the
+    /// result answers, but its stage is still to be run, and no other revision may use it.
+    pub is_final: bool,
     pub coverage: StageCoverage,
 }
 
@@ -65,7 +66,8 @@ pub trait SyncStore: VectorStore {
     ) -> StoreResult<Option<StageResult>>;
 
     /// Stores the sets that are new, then the result in one step. It replaces an earlier one
-    /// of the same revision and stage.
+    /// of the same revision and stage, but a result that is not final never replaces a final one
+    /// with the same input, built on the same.
     async fn publish(
         &self,
         scope: &TenantScope,
@@ -74,7 +76,7 @@ pub trait SyncStore: VectorStore {
         facts: &CheckedFacts,
     ) -> StoreResult<()>;
 
-    /// Gives the revision the sets of a reusable result with the same input, if there is one.
+    /// Gives the revision the sets of a final result with the same input, if there is one.
     async fn take_over(
         &self,
         scope: &TenantScope,
