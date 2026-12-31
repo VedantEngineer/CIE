@@ -419,8 +419,10 @@ async fn cut_off_texts_are_reported_and_vectors_outlive_the_program() -> TestRes
     let before = setup.retriever.context_for_task(&s, &at, &ask).await?;
     setup.restart().await;
     *model.left.lock().expect("lock") = 1;
-    let after = setup.retriever.context_for_task(&s, &at, &ask).await?;
+    let mut after = setup.retriever.context_for_task(&s, &at, &ask).await?;
     assert_eq!(after.embedding, USED);
+    // Only the age of the answer goes on.
+    after.standing.age_ms = before.standing.age_ms;
     assert_eq!(after, before);
     let (_, report) = setup.index(&s, &files).await?;
     assert!(matches!(
