@@ -241,7 +241,7 @@ this is true:
       the new imports may change them, shown by measuring before and after this correction.
 - [x] Times of storing, traversing and searching stand beside those of PostgreSQL. If something
       became slower, the owner decides first.
-- [ ] All checks of CI pass on Windows and Linux, on a computer where Docker is not running.
+- [x] All checks of CI pass on Windows and Linux, on a computer where Docker is not running.
 - [x] `postgres`, `PgPool` and `TEST_DATABASE_URL` are left only in `AGENTS.md`, RFCs, decision
       records, phase documents, `deny.toml` and `Cargo.lock`.
 - [x] The commit only removes, so it can be taken back alone.
