@@ -2,6 +2,7 @@
 
 - Status: Accepted (Phase 1 follow-up)
 - Date: 2026-12-21
+- Amended by: RFC 0003, ADR 0022 (Phase 5)
 - Supersedes: the "Phase 1 revision/artifact SQL lives in `cie-ingestion`" and
   "migrate via `Ingestor`" decisions in ADR-0006. The identity/delta/blob-adapter
   decisions in ADR-0006 remain in force.

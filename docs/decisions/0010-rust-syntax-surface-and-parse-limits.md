@@ -2,6 +2,7 @@
 
 - Status: Accepted (Phase 2)
 - Date: 2026-12-23
+- Amended by: ADR 0021 (Phase 5)
 - Amended by: RFC 0002: trait-impl methods are named `Type::<Trait>::method`
 
 > **Changed by [ADR 0016](0016-semantic-resolution-and-manifests.md):** trait methods

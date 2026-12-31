@@ -3,6 +3,7 @@
 - Status: Accepted (2026-12-30), on the condition that an incomplete result always says
   so. ADR 0018 sets the default grade.
 - Date: 2026-12-30
+- Amended by: ADR 0022 (Phase 5)
 
 ## Context
 The architecture asks for a recursive query with depth, fan-out and time limits. In a

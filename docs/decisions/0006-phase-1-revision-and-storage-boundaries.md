@@ -2,6 +2,7 @@
 
 - Status: Accepted (Phase 1) — storage-boundary portion superseded by ADR-0008; identity/delta/blob decisions remain in force
 - Date: 2026-12-21
+- Amended by: RFC 0003, ADR 0021, ADR 0022 (Phase 5)
 
 ## Context
 RFC 0001 freezes `ArtifactId` derivation and core typed IDs, but does not

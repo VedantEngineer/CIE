@@ -3,6 +3,7 @@
 - Status: Accepted (2026-12-30), on the condition that `Verified` and `Inferred` stay
   strictly apart. Dependency identity is replaced by ADR 0018.
 - Date: 2026-12-30
+- Amended by: ADR 0021 (Phase 5)
 
 ## Context
 - `rust-analyzer scip` reports where each symbol is defined and used. It does not say

@@ -1,6 +1,6 @@
 # RFC 0003: SQLite instead of PostgreSQL, and facts that belong to revisions
 
-- Status: Proposed, waiting for approval
+- Status: Accepted (2026-12-31)
 - Date: 2026-12-31
 - Amends: RFC 0001 (§2.2, §2.3, §3, §4, §7, §8, §9, §10), ADR 0001, 0003, 0006, 0008, 0011 and
   0020, `docs/architecture.md`

@@ -1,6 +1,6 @@
 # Phase 5 plan: steps, tests and measurements
 
-- Status: Proposed, waiting for approval
+- Status: Accepted (2026-12-31)
 - Date: 2026-12-31
 - Needs: [RFC 0003](../rfc/0003-sqlite-and-revisions.md),
   [ADR 0021](../decisions/0021-incremental-indexing.md),

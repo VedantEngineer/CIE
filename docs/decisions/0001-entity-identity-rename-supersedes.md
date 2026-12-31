@@ -2,6 +2,7 @@
 
 - Status: Accepted (Phase 0 default, pending RFC approval)
 - Date: 2026-12-20
+- Amended by: RFC 0003, ADR 0023 (Phase 5)
 - Amended by: RFC 0002: the key uses the qualified name only, never the symbol
 
 ## Context

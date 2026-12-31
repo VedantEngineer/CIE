@@ -2,6 +2,7 @@
 
 - Status: Accepted (2026-12-30)
 - Date: 2026-12-30
+- Amended by: RFC 0003, ADR 0021, ADR 0022 (Phase 5)
 
 ## Context
 

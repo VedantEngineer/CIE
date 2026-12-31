@@ -1,6 +1,6 @@
 # ADR 0023: Changes between revisions, renames, events and deployments
 
-- Status: Proposed, waiting for approval
+- Status: Accepted (2026-12-31)
 - Date: 2026-12-31
 - Needs: [RFC 0003](../rfc/0003-sqlite-and-revisions.md),
   [ADR 0021](0021-incremental-indexing.md)

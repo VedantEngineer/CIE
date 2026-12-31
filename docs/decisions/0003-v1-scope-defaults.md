@@ -2,6 +2,7 @@
 
 - Status: Accepted (Phase 0 defaults, pending RFC approval)
 - Date: 2026-12-20
+- Amended by: RFC 0003, ADR 0022 (Phase 5)
 
 ## Context
 The plan leaves several scope choices open. Phase 0 needs defaults so the RFC and schema are concrete.

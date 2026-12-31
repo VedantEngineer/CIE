@@ -2,6 +2,7 @@
 
 - Status: Accepted (2026-12-30)
 - Date: 2026-12-30
+- Amended by: ADR 0021, ADR 0022 (Phase 5)
 - Amends: ADR 0011, ADR 0017, ADR 0018
 
 Requirements of the project owner after the Phase 3 review.

@@ -2,6 +2,7 @@
 
 - Status: Accepted (2026-12-30)
 - Date: 2026-12-30
+- Amended by: ADR 0021, ADR 0022 (Phase 5)
 
 ## Context
 - `signature` and `symbol` were stored on `entity`, and `attrs` on `relationship`,

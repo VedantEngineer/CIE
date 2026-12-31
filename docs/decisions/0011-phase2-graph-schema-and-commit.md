@@ -2,6 +2,7 @@
 
 - Status: Accepted (Phase 2)
 - Date: 2026-12-23
+- Amended by: RFC 0003, ADR 0021, ADR 0022 (Phase 5)
 
 ## Context
 RFC 0001 §9.1 requires persistence for `entity`, `entity_version`,

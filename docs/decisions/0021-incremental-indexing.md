@@ -1,6 +1,6 @@
 # ADR 0021: Incremental indexing
 
-- Status: Proposed, waiting for approval
+- Status: Accepted (2026-12-31)
 - Date: 2026-12-31
 - Needs: [RFC 0003](../rfc/0003-sqlite-and-revisions.md), [ADR 0022](0022-storage-in-sqlite.md)
 - Amends: ADR 0006 (identity of a revision, file lists), 0010 (version of a producer), 0011 and
