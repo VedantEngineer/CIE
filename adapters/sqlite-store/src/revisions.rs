@@ -1,5 +1,6 @@
 //! Contents, complete file lists, and what references stand for.
 
+use crate::events::{Change, Concerned, change};
 use crate::project::{Project, bytes, hex};
 use crate::{Result, SqliteStore, StoreError};
 use async_trait::async_trait;
@@ -10,7 +11,7 @@ use cie_ingestion::{
     SkipReason, SkippedFile,
 };
 use sqlx::sqlite::SqliteRow;
-use sqlx::{Row, SqliteConnection};
+use sqlx::{Row, Sqlite, SqliteConnection, Transaction};
 use std::collections::BTreeMap;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -27,7 +28,7 @@ fn label(file: &FileEntry) -> i64 {
     kind + i64::from(file.generated) * GENERATED + i64::from(file.vendored) * VENDORED
 }
 
-fn entry(path: String, content_hash: String, label: i64) -> FileEntry {
+pub(crate) fn entry(path: String, content_hash: String, label: i64) -> FileEntry {
     FileEntry {
         path,
         content_hash,
@@ -227,6 +228,42 @@ fn must_be_workspace(reference: &RevisionRef) -> Result<()> {
     Err(StoreError::Refused(format!("{reference} is no workspace")))
 }
 
+struct Open<'a> {
+    workspace: &'a RevisionRef,
+    base: &'a RevisionRef,
+}
+
+#[async_trait]
+impl Change for Open<'_> {
+    type Out = Accepted;
+
+    fn concerned(&self) -> Concerned {
+        Concerned::Reference(self.workspace.clone())
+    }
+
+    fn is_patient(&self) -> bool {
+        false
+    }
+
+    async fn make(&self, transaction: &mut Transaction<'static, Sqlite>) -> Result<Accepted> {
+        let base = self.base;
+        let Some(base) = newest_move(transaction, base).await? else {
+            return Err(StoreError::Refused(format!("{base} was never read")));
+        };
+        let next = ReferenceMove {
+            saved: true,
+            is_base: true,
+            ..base
+        };
+        let moved = move_reference(transaction, self.workspace, &next).await?;
+        Ok(Accepted {
+            revision_id: next.revision_id,
+            created: false,
+            moved,
+        })
+    }
+}
+
 async fn open_workspace(
     project: &Project,
     workspace: &RevisionRef,
@@ -237,32 +274,89 @@ async fn open_workspace(
         let message = format!("{base} is no commit, so no workspace can begin there");
         return Err(StoreError::Refused(message));
     }
-    let mut transaction = project.write().await?;
-    let Some(base) = newest_move(&mut transaction, base).await? else {
-        return Err(StoreError::Refused(format!("{base} was never read")));
-    };
-    let next = ReferenceMove {
-        saved: true,
-        is_base: true,
-        ..base
-    };
-    let moved = move_reference(&mut transaction, workspace, &next).await?;
-    transaction.commit().await?;
-    Ok(Accepted {
-        revision_id: next.revision_id,
-        created: false,
-        moved,
-    })
+    change(project, &Open { workspace, base }).await
+}
+
+struct Close<'a>(&'a RevisionRef);
+
+#[async_trait]
+impl Change for Close<'_> {
+    type Out = bool;
+
+    fn concerned(&self) -> Concerned {
+        Concerned::Reference(self.0.clone())
+    }
+
+    fn is_patient(&self) -> bool {
+        false
+    }
+
+    async fn make(&self, transaction: &mut Transaction<'static, Sqlite>) -> Result<bool> {
+        let sql = "DELETE FROM reference_move WHERE reference = ?";
+        let query = sqlx::query(sql).bind(self.0.to_string());
+        let gone = query.execute(&mut **transaction).await?.rows_affected();
+        Ok(gone > 0)
+    }
 }
 
 async fn close_workspace(project: &Project, workspace: &RevisionRef) -> Result<bool> {
     must_be_workspace(workspace)?;
-    let mut transaction = project.write().await?;
-    let sql = "DELETE FROM reference_move WHERE reference = ?";
-    let query = sqlx::query(sql).bind(workspace.to_string());
-    let gone = query.execute(&mut *transaction).await?.rows_affected();
-    transaction.commit().await?;
-    Ok(gone > 0)
+    change(project, &Close(workspace)).await
+}
+
+struct Accept<'a> {
+    scope: &'a TenantScope,
+    request: &'a Acceptance,
+    contents: &'a BTreeMap<&'a str, &'a [u8]>,
+}
+
+#[async_trait]
+impl Change for Accept<'_> {
+    type Out = Accepted;
+
+    fn concerned(&self) -> Concerned {
+        Concerned::Reference(self.request.reference.clone())
+    }
+
+    fn is_patient(&self) -> bool {
+        false
+    }
+
+    async fn make(&self, transaction: &mut Transaction<'static, Sqlite>) -> Result<Accepted> {
+        let request = self.request;
+        let id = request.files.revision_id(&request.repository_id);
+        let last = newest_move(transaction, &request.reference).await?;
+        let current = last.as_ref().map(|last| last.revision_id.clone());
+        let follows = match &request.follows {
+            Follows::Anything => current.clone(),
+            Follows::Reading(revision) => revision.clone(),
+            Follows::Changes(revision) => Some(revision.clone()),
+        };
+        if follows != current && current.as_ref() != Some(&id) {
+            return Err(StoreError::MovedOn { current });
+        }
+        let partly = matches!(request.follows, Follows::Changes(_));
+        if partly && last.is_none_or(|last| last.rules != request.rules) {
+            return Err(StoreError::OtherRules);
+        }
+        let created = revision_no(transaction, &id).await?.is_none();
+        if created {
+            insert_revision(transaction, self.scope, &id, request, self.contents).await?;
+        }
+        let next = ReferenceMove {
+            number: 0,
+            revision_id: id.clone(),
+            saved: request.saved,
+            is_base: false,
+            rules: request.rules.clone(),
+        };
+        let moved = move_reference(transaction, &request.reference, &next).await?;
+        Ok(Accepted {
+            revision_id: id,
+            created,
+            moved,
+        })
+    }
 }
 
 async fn accept(
@@ -274,41 +368,12 @@ async fn accept(
         let message = "a deployment names a commit and has no files of its own";
         return Err(StoreError::Refused(message.into()));
     }
-    let id = request.files.revision_id(&request.repository_id);
-    let mut transaction = project.write().await?;
-    let last = newest_move(&mut transaction, &request.reference).await?;
-    let current = last.as_ref().map(|last| last.revision_id.clone());
-    let follows = match &request.follows {
-        Follows::Anything => current.clone(),
-        Follows::Reading(revision) => revision.clone(),
-        Follows::Changes(revision) => Some(revision.clone()),
+    let accept = Accept {
+        scope: project.scope(),
+        request,
+        contents,
     };
-    if follows != current && current.as_ref() != Some(&id) {
-        return Err(StoreError::MovedOn { current });
-    }
-    let partly = matches!(request.follows, Follows::Changes(_));
-    if partly && last.is_none_or(|last| last.rules != request.rules) {
-        return Err(StoreError::OtherRules);
-    }
-    let created = revision_no(&mut transaction, &id).await?.is_none();
-    if created {
-        let scope = project.scope();
-        insert_revision(&mut transaction, scope, &id, request, contents).await?;
-    }
-    let next = ReferenceMove {
-        number: 0,
-        revision_id: id.clone(),
-        saved: request.saved,
-        is_base: false,
-        rules: request.rules.clone(),
-    };
-    let moved = move_reference(&mut transaction, &request.reference, &next).await?;
-    transaction.commit().await?;
-    Ok(Accepted {
-        revision_id: id,
-        created,
-        moved,
-    })
+    change(project, &accept).await
 }
 
 pub(crate) async fn load_files(

@@ -41,7 +41,7 @@ const GRADES: [EvidenceGrade; 4] = [
     EvidenceGrade::Verified,
 ];
 
-fn grade(rank: i64) -> Result<EvidenceGrade> {
+pub(crate) fn grade(rank: i64) -> Result<EvidenceGrade> {
     let grade = GRADES.get(rank as usize).copied();
     grade.ok_or_else(|| StoreError::Damaged(format!("the grade {rank}")))
 }
@@ -96,68 +96,16 @@ impl SqliteStore {
         let project = self.project(scope, false).await?;
         let mut transaction = project.read().await?;
         stop_at(&mut transaction, deadline).await?;
-        let sql = "SELECT r.revision_no, r.id, m.saved, m.time FROM reference_move m \
-                   JOIN revision r USING (revision_no) WHERE m.reference = ? \
-                   ORDER BY m.number DESC";
-        let moves = sqlx::query(sql)
-            .bind(reference.to_string())
-            .fetch_all(&mut *transaction)
-            .await?;
-        let mut newer = None;
-        let mut newer_no = None;
-        for (at, row) in moves.iter().enumerate() {
-            let number: i64 = row.try_get(0)?;
-            let id = RevisionId::from_raw(hex(row.try_get(1)?));
-            let missing = match results(&mut transaction, number, needed).await? {
-                Err(stage) => stage,
-                Ok(found) => {
-                    // Saving a state that was typed before moves nothing.
-                    let same = moves[at..]
-                        .iter()
-                        .take_while(|row| row.try_get(0).ok() == Some(number));
-                    let since: i64 = same.last().unwrap_or(row).try_get(3)?;
-                    let newer_syntax = match newer_no {
-                        Some(newer) => results(&mut transaction, newer, &Needed::default())
-                            .await?
-                            .ok()
-                            .map(|newer| newer.syntax.0),
-                        None => None,
-                    };
-                    let semantic = found.semantic.as_ref().filter(|_| needed.semantic);
-                    let outdated = semantic.filter(|(_, result)| result.outdated);
-                    let standing = Standing {
-                        age_ms: (now() - since).max(0) as u64,
-                        finished: found.finished(),
-                        outdated: outdated.map(|_| Stage::Semantic).into_iter().collect(),
-                        newer,
-                    };
-                    let mut snapshot = found.snapshot(transaction, id, project, deadline);
-                    snapshot.standing = standing;
-                    snapshot.newer_syntax = newer_syntax;
-                    return Ok(Ok(snapshot));
-                }
-            };
-            if newer.is_none() {
-                let state = match attempt(&mut transaction, number, missing).await? {
-                    Some(attempt) => attempt.state,
-                    None => {
-                        let is_workspace = reference.kind() == RevisionKind::Workspace;
-                        let is_planned = row.try_get(2)? || missing == Stage::Syntax;
-                        match is_workspace && is_planned {
-                            true => StageState::Waiting,
-                            false => StageState::NotPlanned,
-                        }
-                    }
-                };
-                newer_no = Some(number);
-                newer = Some(Newer {
-                    revision: id,
-                    missing,
-                    state,
-                });
+        Ok(match resolve(&mut transaction, reference, needed).await? {
+            Err(newer) => Err(newer),
+            Ok(found) => {
+                let results = found.results;
+                let mut snapshot = results.snapshot(transaction, found.id, project, deadline);
+                snapshot.standing = found.standing;
+                snapshot.newer_syntax = found.newer_syntax;
+                Ok(snapshot)
             }
-        }
-        Ok(Err(newer))
+        })
     }
 
     /// `None` if the revision is unknown or its syntax stage is not finished.
@@ -178,6 +126,87 @@ impl SqliteStore {
             .ok()
             .map(|found| found.snapshot(transaction, revision.clone(), project, deadline)))
     }
+}
+
+/// The revision that answers for a reference.
+pub(crate) struct Resolved {
+    pub id: RevisionId,
+    pub results: Results,
+    pub standing: Standing,
+    newer_syntax: Option<i64>,
+}
+
+/// Its newest revision in which all `needed` stages are finished. Without one, what the newest
+/// lacks; `None` if nothing is known of the reference.
+pub(crate) async fn resolve(
+    transaction: &mut Transaction<'static, Sqlite>,
+    reference: &RevisionRef,
+    needed: &Needed,
+) -> Result<std::result::Result<Resolved, Option<Newer>>> {
+    let sql = "SELECT r.revision_no, r.id, m.saved, m.time FROM reference_move m \
+               JOIN revision r USING (revision_no) WHERE m.reference = ? \
+               ORDER BY m.number DESC";
+    let moves = sqlx::query(sql)
+        .bind(reference.to_string())
+        .fetch_all(&mut **transaction)
+        .await?;
+    let mut newer = None;
+    let mut newer_no = None;
+    for (at, row) in moves.iter().enumerate() {
+        let number: i64 = row.try_get(0)?;
+        let id = RevisionId::from_raw(hex(row.try_get(1)?));
+        let missing = match results(transaction, number, needed).await? {
+            Err(stage) => stage,
+            Ok(found) => {
+                // Saving a state that was typed before moves nothing.
+                let same = moves[at..]
+                    .iter()
+                    .take_while(|row| row.try_get(0).ok() == Some(number));
+                let since: i64 = same.last().unwrap_or(row).try_get(3)?;
+                let newer_syntax = match newer_no {
+                    Some(newer) => results(transaction, newer, &Needed::default())
+                        .await?
+                        .ok()
+                        .map(|newer| newer.syntax.0),
+                    None => None,
+                };
+                let semantic = found.semantic.as_ref().filter(|_| needed.semantic);
+                let outdated = semantic.filter(|(_, result)| result.outdated);
+                let standing = Standing {
+                    age_ms: (now() - since).max(0) as u64,
+                    finished: found.finished(),
+                    outdated: outdated.map(|_| Stage::Semantic).into_iter().collect(),
+                    newer,
+                };
+                return Ok(Ok(Resolved {
+                    id,
+                    results: found,
+                    standing,
+                    newer_syntax,
+                }));
+            }
+        };
+        if newer.is_none() {
+            let state = match attempt(transaction, number, missing).await? {
+                Some(attempt) => attempt.state,
+                None => {
+                    let is_workspace = reference.kind() == RevisionKind::Workspace;
+                    let is_planned = row.try_get(2)? || missing == Stage::Syntax;
+                    match is_workspace && is_planned {
+                        true => StageState::Waiting,
+                        false => StageState::NotPlanned,
+                    }
+                }
+            };
+            newer_no = Some(number);
+            newer = Some(Newer {
+                revision: id,
+                missing,
+                state,
+            });
+        }
+    }
+    Ok(Err(newer))
 }
 
 #[async_trait]
@@ -223,22 +252,45 @@ fn failed(error: StoreError) -> RetrievalError {
 
 /// SQLite asks every so many steps whether it may go on. The connection forgets this before
 /// anybody else uses it (see `project.rs`).
-async fn stop_at(transaction: &mut Transaction<'static, Sqlite>, end: Instant) -> Result<()> {
+pub(crate) async fn stop_at(
+    transaction: &mut Transaction<'static, Sqlite>,
+    end: Instant,
+) -> Result<()> {
     let mut handle = transaction.lock_handle().await?;
     handle.set_progress_handler(1_000, move || Instant::now() < end);
     Ok(())
 }
 
 pub(crate) struct Results {
-    revision: i64,
-    syntax: (i64, StageResult),
-    semantic: Option<(i64, StageResult)>,
+    pub revision: i64,
+    pub syntax: (i64, StageResult),
+    pub semantic: Option<(i64, StageResult)>,
     vectors: bool,
     has_model: bool,
 }
 
+/// Both stages name the gaps in the files that both read.
+fn reading<'a>(results: impl Iterator<Item = &'a StageResult> + Clone) -> Reading {
+    let gaps = results.clone().flat_map(|result| &result.coverage.gaps);
+    let gaps: BTreeSet<_> = gaps.collect();
+    Reading {
+        gaps: gaps.into_iter().cloned().collect(),
+        is_final: results.clone().all(|result| result.is_final),
+    }
+}
+
 impl Results {
-    fn finished(&self) -> Vec<Stage> {
+    pub fn reading(&self, semantic: bool) -> Reading {
+        let semantic = self.semantic.iter().filter(|_| semantic);
+        reading(
+            [&self.syntax]
+                .into_iter()
+                .chain(semantic)
+                .map(|(_, result)| result),
+        )
+    }
+
+    pub fn finished(&self) -> Vec<Stage> {
         let mut out = vec![Stage::Syntax];
         out.extend(self.semantic.iter().map(|_| Stage::Semantic));
         out.extend((self.has_model && self.vectors).then_some(Stage::Vectors));
@@ -281,6 +333,16 @@ pub(crate) async fn results(
     revision: i64,
     needed: &Needed,
 ) -> Result<std::result::Result<Results, Stage>> {
+    results_with(transaction, revision, needed, numbers).await
+}
+
+/// The same for a CIE with other numbers in its code.
+pub(crate) async fn results_with(
+    transaction: &mut Transaction<'static, Sqlite>,
+    revision: i64,
+    needed: &Needed,
+    numbers: impl Fn(Stage) -> String,
+) -> Result<std::result::Result<Results, Stage>> {
     // Compared for each question, so that a withdrawn permission works at once.
     let permissions = settings::load(transaction).await?.permissions;
     let current = |stage: Stage, found: Option<(i64, StageResult)>| {
@@ -319,7 +381,7 @@ pub(crate) async fn results(
     }))
 }
 
-fn list(numbers: &[i64]) -> String {
+pub(crate) fn list(numbers: &[i64]) -> String {
     let numbers: Vec<String> = numbers.iter().map(i64::to_string).collect();
     format!("[{}]", numbers.join(","))
 }
@@ -729,7 +791,7 @@ pub(crate) async fn load_set(
     Ok(set)
 }
 
-fn attributes(text: Option<&str>) -> Result<Attributes> {
+pub(crate) fn attributes(text: Option<&str>) -> Result<Attributes> {
     let Some(text) = text else {
         return Ok(Attributes::new());
     };
@@ -789,13 +851,7 @@ impl GraphLevels for Snapshot {
 
     async fn reading(&mut self, semantic: bool) -> GraphResult<Reading> {
         let semantic = self.semantic_result.as_ref().filter(|_| semantic);
-        let results = || [&self.syntax_result].into_iter().chain(semantic);
-        // Both stages name the gaps in the files that both read.
-        let gaps: BTreeSet<_> = results().flat_map(|result| &result.coverage.gaps).collect();
-        Ok(Reading {
-            gaps: gaps.into_iter().cloned().collect(),
-            is_final: results().all(|result| result.is_final),
-        })
+        Ok(reading([&self.syntax_result].into_iter().chain(semantic)))
     }
 
     async fn present(&mut self, keys: &[EntityKey]) -> GraphResult<Vec<EntityKey>> {

@@ -17,6 +17,7 @@ use cie_ingestion::{
 use cie_retrieval::{ContextRequest, Lookup, Needed, RetrievalError, Retriever, SubjectRequest};
 use cie_sqlite_store::SqliteStore;
 use cie_sync::{Indexer, ProjectSettings, Runner, RunnerOptions, SyncStore};
+use common::changes::{Reader, check_changes};
 use common::file::{Everything, Guesses, accept, scope, workspace, write};
 use sqlx::{ConnectOptions, Connection};
 use std::collections::BTreeMap;
@@ -614,6 +615,8 @@ async fn random_changes(seed: u64, changes: usize) {
         vec![editors[1].files.clone()],
     ];
     let mut runner = editors[1].runner();
+    let mut reader = Reader::default();
+    let mut compared: Option<RevisionId> = None;
     for step in 0..changes {
         // Mostly the first one, and the other in between.
         let who = usize::from(dice.below(4) != 0);
@@ -698,8 +701,20 @@ async fn random_changes(seed: u64, changes: usize) {
         }
         assert!(runner.settle().await.unwrap());
         compare(editor, saved, &about).await;
+        // Whoever only follows events knows the same, and both ways to compare agree.
+        let (store, s) = (&editor.store, &editor.scope);
+        reader.follow(store, s, &about).await;
+        if let Some(last) = compared.replace(editor.at.clone()) {
+            check_changes(store, s, &last, &editor.at, &about).await;
+            check_changes(store, s, &editor.at, &last, &about).await;
+        }
     }
     assert!(runner.settle().await.unwrap());
+    let (store, s) = (&editors[0].store, &editors[0].scope);
+    reader
+        .follow(store, s, &format!("seed {seed}, at the end"))
+        .await;
+    assert!(reader.seen > 0);
     for editor in &editors {
         editor.check().await;
         let due = editor.store.due(&editor.scope).await.unwrap();

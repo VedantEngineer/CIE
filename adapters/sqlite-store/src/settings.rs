@@ -1,13 +1,14 @@
 //! The settings of a project. A row is never changed, so the file shows what counted when.
 
-use crate::project::{Project, json};
+use crate::events::{Change, Concerned, change};
+use crate::project::json;
 use crate::revisions::now;
 use crate::{Result, SqliteStore, StoreError};
 use async_trait::async_trait;
 use cie_core::TenantScope;
 use cie_evidence::Permissions;
 use cie_sync::{ProjectSettings, Settings, StoreResult};
-use sqlx::{Row, SqliteConnection};
+use sqlx::{Row, Sqlite, SqliteConnection, Transaction};
 
 async fn newest(connection: &mut SqliteConnection) -> Result<Option<(Settings, bool)>> {
     let sql = "SELECT number, forced_runs, permissions, standard FROM settings \
@@ -44,8 +45,8 @@ async fn add(connection: &mut SqliteConnection, settings: &Settings) -> Result<(
 }
 
 /// Gives a new project `standard`, and also one that still has the standard of an older CIE. What
-/// its owner has set stays.
-pub async fn update(connection: &mut SqliteConnection, standard: Permissions) -> Result<()> {
+/// its owner has set stays. Says whether anything has changed.
+pub async fn update(connection: &mut SqliteConnection, standard: Permissions) -> Result<bool> {
     let settings = match newest(connection).await? {
         None => Settings {
             number: 1,
@@ -57,39 +58,61 @@ pub async fn update(connection: &mut SqliteConnection, standard: Permissions) ->
             permissions: standard,
             ..old
         },
-        Some(_) => return Ok(()),
+        Some(_) => return Ok(false),
     };
-    add(connection, &settings).await
+    add(connection, &settings).await?;
+    Ok(true)
 }
 
-/// Adds the settings that `change` makes of the present ones, which must still have the number
-/// that the caller has read.
-async fn change(
-    project: &Project,
+/// Adds settings made of the present ones, which must still have the number that the caller has
+/// read.
+struct NewSettings {
     expected: i64,
-    change: impl FnOnce(&mut Settings),
-) -> Result<Settings> {
-    let mut transaction = project.write().await?;
-    let mut settings = load(&mut transaction).await?;
-    if settings.number != expected {
-        let message = format!(
-            "the settings have changed: number {} instead of {expected}",
-            settings.number
-        );
-        return Err(StoreError::Refused(message));
+    /// `None` forces a run instead.
+    permissions: Option<Permissions>,
+}
+
+#[async_trait]
+impl Change for NewSettings {
+    type Out = Settings;
+
+    /// Results made with other permissions stop to answer.
+    fn concerned(&self) -> Concerned {
+        Concerned::All
     }
-    change(&mut settings);
-    settings.number += 1;
-    add(&mut transaction, &settings).await?;
-    transaction.commit().await?;
-    Ok(settings)
+
+    fn is_patient(&self) -> bool {
+        false
+    }
+
+    async fn make(&self, transaction: &mut Transaction<'static, Sqlite>) -> Result<Settings> {
+        let mut settings = load(transaction).await?;
+        if settings.number != self.expected {
+            let message = format!(
+                "the settings have changed: number {} instead of {}",
+                settings.number, self.expected
+            );
+            return Err(StoreError::Refused(message));
+        }
+        match &self.permissions {
+            Some(permissions) => settings.permissions = permissions.clone(),
+            None => settings.forced_runs += 1,
+        }
+        settings.number += 1;
+        add(transaction, &settings).await?;
+        Ok(settings)
+    }
 }
 
 #[async_trait]
 impl ProjectSettings for SqliteStore {
     async fn force_run(&self, scope: &TenantScope, expected: i64) -> StoreResult<Settings> {
         let project = self.project(scope, false).await?;
-        Ok(change(&project, expected, |settings| settings.forced_runs += 1).await?)
+        let new = NewSettings {
+            expected,
+            permissions: None,
+        };
+        Ok(change(&project, &new).await?)
     }
 
     async fn set_permissions(
@@ -99,8 +122,11 @@ impl ProjectSettings for SqliteStore {
         permissions: Permissions,
     ) -> StoreResult<Settings> {
         let project = self.project(scope, false).await?;
-        let set = |settings: &mut Settings| settings.permissions = permissions;
-        Ok(change(&project, expected, set).await?)
+        let new = NewSettings {
+            expected,
+            permissions: Some(permissions),
+        };
+        Ok(change(&project, &new).await?)
     }
 }
 

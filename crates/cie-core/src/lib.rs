@@ -1,5 +1,6 @@
 #![forbid(unsafe_code)]
 
+pub mod changes;
 pub mod coverage;
 pub mod error;
 pub mod fingerprint;
@@ -10,6 +11,11 @@ pub mod search;
 pub mod standing;
 pub mod syntax;
 
+pub use changes::{
+    Answering, ChangeCursor, ChangeList, ChangedEntity, Changes, ComparedSide, EntityChange,
+    EntityName, Event, EventHistory, EventPosition, FileChange, FileState, Listed, Mark, Place,
+    RelationshipChange, RelationshipState, Rename,
+};
 pub use coverage::{Gap, GapReason, IndexCoverage, PackageCoverage, Reading, SemanticCoverage};
 pub use error::{CieError, Result};
 pub use fingerprint::{Content, DuplicateKey, Fingerprint, Known, Sorted};

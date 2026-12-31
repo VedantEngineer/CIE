@@ -2,6 +2,7 @@
 #![allow(dead_code, unused_imports)] // each test binary uses a part of this
 
 pub mod benchmark;
+pub mod changes;
 pub mod file;
 pub mod memory;
 
@@ -82,4 +83,17 @@ pub fn edges(batch: &ExtractionBatch) -> Vec<Edge> {
         .collect();
     out.sort();
     out
+}
+
+pub fn copy(from: &std::path::Path, to: &std::path::Path) -> std::io::Result<()> {
+    if from.is_dir() {
+        std::fs::create_dir_all(to)?;
+        for entry in std::fs::read_dir(from)? {
+            let entry = entry?;
+            copy(&entry.path(), &to.join(entry.file_name()))?;
+        }
+    } else {
+        std::fs::copy(from, to)?;
+    }
+    Ok(())
 }

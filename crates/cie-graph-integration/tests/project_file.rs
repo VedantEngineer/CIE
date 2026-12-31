@@ -24,7 +24,7 @@ use cie_semantic::process::ProcessLimits;
 use cie_semantic::{RustAnalyzerProvider, SemanticProvider};
 use cie_sqlite_store::SqliteStore;
 use cie_sync::{
-    CheckInput, FactRecord, Indexer, Outcome, ProjectSettings, Settings, SyncStore, check,
+    CheckInput, Events, FactRecord, Indexer, Outcome, ProjectSettings, Settings, SyncStore, check,
 };
 use common::file::{During, Everything, Guesses, scope};
 use sqlx::{ConnectOptions, Connection};
@@ -329,16 +329,23 @@ async fn sets_of_an_older_format_are_made_again_but_no_vector_is() -> Test {
     bench.save().await;
     let texts = bench.model.texts.load(Ordering::Relaxed);
     assert!(texts > 0);
+    let events = bench.store.event_position(&bench.scope).await?;
     bench.store.close().await;
     // What a CIE with another format would have left.
     let older = [
         "UPDATE result SET numbers = replace(numbers, 'sets=', 'sets=0') WHERE stage < 2",
         "UPDATE fact_set SET format = '0', hash = randomblob(32)",
+        "UPDATE project SET numbers = replace(numbers, 'sets=', 'sets=0')",
     ];
     direct(&bench, &older).await;
     let found = bench.store.check(&bench.scope).await?;
     assert_eq!(found, Vec::<String>::new());
     assert!(bench.store.older_sets(&bench.scope).await? > 0);
+    // Whoever runs the stages next makes the events begin anew.
+    bench.store.recover(&bench.scope).await?;
+    let now = bench.store.event_position(&bench.scope).await?;
+    assert_eq!((events.number, now.number), (3, 0));
+    assert_ne!(events.generation, now.generation);
     assert_eq!(bench.callers("demo::a").await, None);
 
     let (_, syntax, semantic) = bench.save().await;

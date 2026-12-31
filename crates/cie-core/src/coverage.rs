@@ -48,6 +48,20 @@ pub enum SemanticCoverage {
     NotNeeded,
 }
 
+impl SemanticCoverage {
+    /// A summary of what a semantic stage has recorded.
+    pub fn of(recorded: Option<&IndexCoverage>) -> Self {
+        match recorded {
+            None => Self::Unknown,
+            Some(found) if found.is_complete() => Self::Complete,
+            Some(found) => Self::Partial {
+                unindexed_files: found.unindexed_files.len(),
+                unresolved_calls: found.unresolved_calls,
+            },
+        }
+    }
+}
+
 /// Why a file, or a part of it, was not understood (ADR 0024, section 4).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]

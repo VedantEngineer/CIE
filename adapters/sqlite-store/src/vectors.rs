@@ -1,5 +1,6 @@
 //! The models of a project, the vectors of its texts, and finished vector stages.
 
+use crate::events::{Change, Concerned, change};
 use crate::facts::{insert_result, known_revision, load_result};
 use crate::project::{Project, bytes, hex};
 use crate::revisions::revision_no;
@@ -10,7 +11,7 @@ use cie_indexing::{
     Embedding, EmbeddingProvider, SPLITTER_NUMBER, SpaceId, SpaceStatus, VectorStore,
 };
 use cie_sync::StageResult;
-use sqlx::{Row, SqliteConnection};
+use sqlx::{Row, Sqlite, SqliteConnection, Transaction};
 
 /// The number of a model that was enabled for the project.
 pub async fn space_no(connection: &mut SqliteConnection, space: &SpaceId) -> Result<Option<i64>> {
@@ -39,17 +40,35 @@ pub async fn enable(project: &Project, embedder: &dyn EmbeddingProvider) -> Resu
     Ok(transaction.commit().await?)
 }
 
+struct Activate<'a>(&'a SpaceId);
+
+#[async_trait]
+impl Change for Activate<'_> {
+    type Out = ();
+
+    fn concerned(&self) -> Concerned {
+        Concerned::All
+    }
+
+    fn is_patient(&self) -> bool {
+        false
+    }
+
+    async fn make(&self, transaction: &mut Transaction<'static, Sqlite>) -> Result<()> {
+        let number = known_space(transaction, self.0).await?;
+        sqlx::query("UPDATE embedding_space SET active = 0 WHERE active = 1")
+            .execute(&mut **transaction)
+            .await?;
+        sqlx::query("UPDATE embedding_space SET active = 1 WHERE space_no = ?")
+            .bind(number)
+            .execute(&mut **transaction)
+            .await?;
+        Ok(())
+    }
+}
+
 pub async fn activate(project: &Project, space: &SpaceId) -> Result<()> {
-    let mut transaction = project.write().await?;
-    let number = known_space(&mut transaction, space).await?;
-    sqlx::query("UPDATE embedding_space SET active = 0 WHERE active = 1")
-        .execute(&mut *transaction)
-        .await?;
-    sqlx::query("UPDATE embedding_space SET active = 1 WHERE space_no = ?")
-        .bind(number)
-        .execute(&mut *transaction)
-        .await?;
-    Ok(transaction.commit().await?)
+    change(project, &Activate(space)).await
 }
 
 pub async fn active(connection: &mut SqliteConnection) -> Result<Option<SpaceId>> {
@@ -96,38 +115,58 @@ pub async fn result(
     Ok(found.map(|(_, result)| result))
 }
 
+struct Publish<'a> {
+    revision: &'a RevisionId,
+    space: &'a SpaceId,
+    result: &'a StageResult,
+}
+
+#[async_trait]
+impl Change for Publish<'_> {
+    type Out = ();
+
+    fn concerned(&self) -> Concerned {
+        Concerned::Revision(self.revision.clone())
+    }
+
+    fn is_patient(&self) -> bool {
+        true
+    }
+
+    async fn make(&self, transaction: &mut Transaction<'static, Sqlite>) -> Result<()> {
+        let revision = known_revision(transaction, self.revision).await?;
+        let number = known_space(transaction, self.space).await?;
+        let sql = "SELECT count(*) FROM result r JOIN result_set l USING (result_no) \
+                   JOIN set_chunk c USING (set_no) WHERE r.revision_no = ? AND r.stage = 0 \
+                   AND NOT EXISTS (SELECT 1 FROM text_vector v \
+                                   WHERE v.text_no = c.text_no AND v.space_no = ?)";
+        let missing: i64 = sqlx::query_scalar(sql)
+            .bind(revision)
+            .bind(number)
+            .fetch_one(&mut **transaction)
+            .await?;
+        if missing > 0 {
+            let message = format!("{missing} chunks have no vector of model {}", self.space.0);
+            return Err(StoreError::Refused(message));
+        }
+        let (stage, result) = (Stage::Vectors, self.result);
+        insert_result(transaction, revision, stage, number, result, None).await?;
+        Ok(())
+    }
+}
+
 pub async fn publish(
     project: &Project,
     revision: &RevisionId,
     space: &SpaceId,
     result: &StageResult,
 ) -> Result<()> {
-    let mut transaction = project.write_patiently().await?;
-    let revision = known_revision(&mut transaction, revision).await?;
-    let number = known_space(&mut transaction, space).await?;
-    let sql = "SELECT count(*) FROM result r JOIN result_set l USING (result_no) \
-               JOIN set_chunk c USING (set_no) WHERE r.revision_no = ? AND r.stage = 0 \
-               AND NOT EXISTS (SELECT 1 FROM text_vector v \
-                               WHERE v.text_no = c.text_no AND v.space_no = ?)";
-    let missing: i64 = sqlx::query_scalar(sql)
-        .bind(revision)
-        .bind(number)
-        .fetch_one(&mut *transaction)
-        .await?;
-    if missing > 0 {
-        let message = format!("{missing} chunks have no vector of model {}", space.0);
-        return Err(StoreError::Refused(message));
-    }
-    insert_result(
-        &mut transaction,
+    let publish = Publish {
         revision,
-        Stage::Vectors,
-        number,
+        space,
         result,
-        None,
-    )
-    .await?;
-    Ok(transaction.commit().await?)
+    };
+    change(project, &publish).await
 }
 
 pub async fn truncated_chunks(

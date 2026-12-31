@@ -5,7 +5,8 @@
 //! [entity whose impact to show]...`
 //!
 //! `CIE_DATA=<folder>` says where the index is kept, else it is `target/cie-data`.
-//! `CIE_WATCH=1` goes on: edit the project, and it says when names and calls are up to date.
+//! `CIE_WATCH=1` goes on: edit the project, and it says what changed and when names and
+//! calls are up to date.
 //! `CIE_DUMP=1` lists every relationship.
 //! `CIE_SAMPLE=30` also prints that many verified and guessed calls to check by hand.
 
@@ -13,8 +14,8 @@
 mod common;
 
 use cie_core::{
-    EntityKey, EvidenceGrade, EvidenceRef, ExtractionBatch, RelationshipKind, RevisionRef, Stage,
-    TenantScope,
+    EntityKey, Event, EventHistory, EvidenceGrade, EvidenceRef, ExtractionBatch, RelationshipKind,
+    RevisionRef, Stage, TenantScope,
 };
 use cie_graph::{Direction, TraversalRequest, find_entities, traverse_levels};
 use cie_ingestion::{
@@ -25,7 +26,7 @@ use cie_retrieval::{Needed, Snapshots};
 use cie_semantic::RustAnalyzerProvider;
 use cie_semantic::process::ProcessLimits;
 use cie_sqlite_store::SqliteStore;
-use cie_sync::{Runner, RunnerOptions, SyncStore};
+use cie_sync::{Events, Runner, RunnerOptions, SyncStore};
 use common::{edges, file::scope};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -187,6 +188,7 @@ async fn watch(
     let mut changed: Option<Instant> = None;
     let mut last = [String::new(), String::new()];
     let mut read = Instant::now();
+    let mut position = store.event_position(s).await?;
     loop {
         if read.elapsed() > Duration::from_secs(1) {
             let accepted = read_folder(store, &connector, s, source, &at, &rules).await?;
@@ -217,7 +219,42 @@ async fn watch(
             }
             *last = now;
         }
+        let events = store.events_after(s, &position.generation, position.number, 100);
+        match events.await? {
+            EventHistory::Events(events) => {
+                for event in events {
+                    position.number = event.number;
+                    tell(&event);
+                }
+            }
+            EventHistory::NotAvailable => {
+                println!("  all may be different now");
+                position = store.event_position(s).await?;
+            }
+        }
         tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
+/// Says which entities are not what they were.
+fn tell(event: &Event) {
+    let files = event.files.map(|files| format!("{files} files, "));
+    println!(
+        "  event {}, {}: {}{} entities changed",
+        event.number,
+        event.stage.as_str(),
+        files.unwrap_or_default(),
+        event.count
+    );
+    for changed in event.entities.iter().flatten().take(20) {
+        let marks: Vec<&str> = changed.marks.iter().map(|mark| mark.as_str()).collect();
+        let name = &changed.entity;
+        println!(
+            "    {} {} ({})",
+            name.kind,
+            name.qualified_name,
+            marks.join(", ")
+        );
     }
 }
 

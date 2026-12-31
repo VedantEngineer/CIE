@@ -137,6 +137,7 @@ async fn facts_belong_to_a_revision_and_only_the_tool_that_ran_proves() -> TestR
             semantic: semantic.clone(),
             coverage: IndexCoverage::default(),
             indexer: Some(indexer),
+            only_semantic: false,
         };
         let refused = publish(
             &store,

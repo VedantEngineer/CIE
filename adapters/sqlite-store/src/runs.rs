@@ -5,7 +5,7 @@ use crate::folder::open_file;
 use crate::project::{Project, bytes, hex};
 use crate::revisions::{move_reference, newest_move, now, revision_no};
 use crate::snapshot::results;
-use crate::{Result, StoreError, settings};
+use crate::{Result, StoreError, events, settings};
 use async_trait::async_trait;
 use cie_core::{RevisionId, RevisionKind, RevisionRef, Stage, StageState};
 use cie_retrieval::Needed;
@@ -24,7 +24,7 @@ const STARTS: i64 = 2;
 
 const STAGES: [Stage; 3] = [Stage::Syntax, Stage::Semantic, Stage::Vectors];
 
-fn stage_of(number: i64) -> Result<Stage> {
+pub fn stage_of(number: i64) -> Result<Stage> {
     let stage = STAGES.into_iter().find(|stage| stage_no(*stage) == number);
     stage.ok_or_else(|| StoreError::Damaged(format!("the stage {number}")))
 }
@@ -50,6 +50,10 @@ revision_no IN (SELECT m.revision_no FROM reference_move m WHERE m.reference LIK
 
 pub async fn recover(project: &Project) -> Result<()> {
     let mut transaction = project.write_patiently().await?;
+    if !events::has_own_numbers(&mut transaction).await? {
+        // Another CIE ran the stages until now, and its results answer nothing any more.
+        events::begin_anew(&mut transaction).await?;
+    }
     let sql = format!("DELETE FROM attempt WHERE NOT {CURRENT}");
     let query = sqlx::query(AssertSqlSafe(sql));
     query.execute(&mut *transaction).await?;
@@ -301,6 +305,30 @@ pub async fn attempt(
         input: row.try_get::<Option<&[u8]>, _>(1)?.map(hex),
         starts: row.try_get(2)?,
     }))
+}
+
+/// Why a revision has no up-to-date result of this stage.
+pub async fn missing_state(
+    connection: &mut SqliteConnection,
+    revision: i64,
+    stage: Stage,
+) -> Result<StageState> {
+    if let Some(attempt) = attempt(connection, revision, stage).await? {
+        return Ok(attempt.state);
+    }
+    // A saved state of a workspace gets all stages, one that was only typed gets names.
+    let sql = "SELECT count(*) FROM reference_move m WHERE m.revision_no = ?1 \
+               AND m.reference LIKE 'workspace:%' AND (?2 = 0 AND NOT EXISTS ( \
+               SELECT 1 FROM reference_move n WHERE n.reference = m.reference \
+               AND n.number > m.number) OR m.saved = 1 AND NOT EXISTS ( \
+               SELECT 1 FROM reference_move n WHERE n.reference = m.reference \
+               AND n.number > m.number AND n.saved = 1))";
+    let query = sqlx::query_scalar(sql).bind(revision).bind(stage_no(stage));
+    let planned: i64 = query.fetch_one(connection).await?;
+    Ok(match planned {
+        0 => StageState::NotPlanned,
+        _ => StageState::Waiting,
+    })
 }
 
 pub async fn attempt_of(

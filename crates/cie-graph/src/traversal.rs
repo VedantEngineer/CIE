@@ -215,14 +215,7 @@ async fn walk(
     let coverage = if !needs_index(request) {
         SemanticCoverage::NotNeeded
     } else {
-        match levels.coverage().await? {
-            None => SemanticCoverage::Unknown,
-            Some(found) if found.is_complete() => SemanticCoverage::Complete,
-            Some(found) => SemanticCoverage::Partial {
-                unindexed_files: found.unindexed_files.len(),
-                unresolved_calls: found.unresolved_calls,
-            },
-        }
+        SemanticCoverage::of(levels.coverage().await?.as_ref())
     };
     let reading = levels.reading(needs_index(request)).await?;
     // Documents say nothing about code.

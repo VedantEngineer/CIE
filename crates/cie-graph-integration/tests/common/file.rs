@@ -187,6 +187,8 @@ pub struct Facts<'a> {
     pub semantic: ExtractionBatch,
     pub coverage: IndexCoverage,
     pub indexer: Option<ProducerRef>,
+    /// The syntax stage is finished already.
+    pub only_semantic: bool,
 }
 
 /// Checks and publishes facts as the stages do.
@@ -213,12 +215,18 @@ pub async fn publish(
         entities: Vec::new(),
         ..facts.semantic.clone()
     };
+    let built_on = SyncStore::result(store, s, revision, Stage::Syntax).await?;
+    let built_on = built_on.filter(|_| facts.only_semantic);
+    let code = built_on.map_or_else(|| Some(hash("code")), |result| result.code);
     let nothing = BTreeMap::new();
     let settings = SyncStore::settings(store, s).await?;
     for (stage, batch, known, chunks, symbols) in [
         (Stage::Syntax, &facts.syntax, &nothing, facts.chunks, vec![]),
         (Stage::Semantic, &semantic, &known, &[], symbols.collect()),
     ] {
+        if facts.only_semantic && stage == Stage::Syntax {
+            continue;
+        }
         let checked = check(&CheckInput {
             scope: s,
             revision,
@@ -237,7 +245,7 @@ pub async fn publish(
                 numbers: numbers(stage),
                 hash: hash("made by a test"),
             },
-            code: Some(hash("code")),
+            code: code.clone(),
             texts: is_syntax.then(|| hash("texts")),
             is_final: false,
             outdated: false,

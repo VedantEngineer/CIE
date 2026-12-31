@@ -3,6 +3,8 @@
 //! Stores each project in one SQLite file (ADR 0022). All SQL for SQLite lives here.
 
 mod check;
+mod compare;
+mod events;
 mod facts;
 mod folder;
 mod pack;

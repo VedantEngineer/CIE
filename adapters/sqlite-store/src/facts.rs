@@ -1,5 +1,6 @@
 //! Writes fact sets, and publishes finished stages.
 
+use crate::events::{Change, Concerned, change};
 use crate::pack::{Packed, Place, pack, pack_span};
 use crate::project::{Project, bytes, hex, json};
 use crate::revisions::{now, revision_no};
@@ -12,7 +13,7 @@ use cie_sync::{
     Attempt, CheckedFacts, Due, FactSet, Lead, Log, SET_FORMAT, SetChunk, Settings, StageInput,
     StageResult, StoreResult, SyncStore, Watch,
 };
-use sqlx::{Row, SqliteConnection};
+use sqlx::{Row, Sqlite, SqliteConnection, Transaction};
 use std::collections::{BTreeMap, HashMap};
 use std::time::Duration;
 
@@ -368,6 +369,58 @@ pub async fn known_revision(connection: &mut SqliteConnection, id: &RevisionId) 
     number.ok_or_else(|| StoreError::Refused(format!("the revision {id} is not stored")))
 }
 
+/// The last step of publishing: the result and the list of its sets, which are stored.
+struct Publish<'a> {
+    revision: &'a RevisionId,
+    result: &'a StageResult,
+    facts: &'a CheckedFacts,
+    settings: &'a Settings,
+}
+
+#[async_trait]
+impl Change for Publish<'_> {
+    type Out = ();
+
+    fn concerned(&self) -> Concerned {
+        Concerned::Revision(self.revision.clone())
+    }
+
+    fn is_patient(&self) -> bool {
+        true
+    }
+
+    async fn make(&self, transaction: &mut Transaction<'static, Sqlite>) -> Result<()> {
+        let (facts, mut result) = (self.facts, self.result.clone());
+        // Compared here, so that no change can come between the comparison and the result.
+        let now = settings::load(transaction).await?;
+        if now.permissions != self.settings.permissions {
+            let message = "the permissions have changed during the run, so nothing was stored";
+            return Err(StoreError::Refused(message.into()));
+        }
+        if result.permissions != now.permissions.fingerprint(facts.stage()) {
+            let message = "the result does not name the permissions of its stage";
+            return Err(StoreError::Refused(message.into()));
+        }
+        result.is_final &= now.number == self.settings.number;
+        let revision = known_revision(transaction, self.revision).await?;
+        let stage = facts.stage();
+        let result = insert_result(transaction, revision, stage, 0, &result, None).await?;
+        let Some(result) = result else {
+            return Ok(());
+        };
+        for hash in facts.sets().keys() {
+            let set = set_no(transaction, hash).await?;
+            let set = set.ok_or_else(|| StoreError::Refused(format!("the set {hash} is gone")))?;
+            sqlx::query("INSERT INTO result_set (result_no, set_no) VALUES (?, ?)")
+                .bind(result)
+                .bind(set)
+                .execute(&mut **transaction)
+                .await?;
+        }
+        Ok(())
+    }
+}
+
 async fn publish(
     project: &Project,
     revision: &RevisionId,
@@ -400,34 +453,13 @@ async fn publish(
         transaction.commit().await?;
     }
 
-    let mut transaction = project.write_patiently().await?;
-    let mut result = result.clone();
-    // Compared here, so that no change can come between the comparison and the result.
-    let now = settings::load(&mut transaction).await?;
-    if now.permissions != settings.permissions {
-        let message = "the permissions have changed during the run, so nothing was stored";
-        return Err(StoreError::Refused(message.into()));
-    }
-    if result.permissions != now.permissions.fingerprint(facts.stage()) {
-        let message = "the result does not name the permissions of its stage";
-        return Err(StoreError::Refused(message.into()));
-    }
-    result.is_final &= now.number == settings.number;
-    let revision = known_revision(&mut transaction, revision).await?;
-    let result = insert_result(&mut transaction, revision, facts.stage(), 0, &result, None).await?;
-    let Some(result) = result else {
-        return Ok(transaction.commit().await?);
+    let publish = Publish {
+        revision,
+        result,
+        facts,
+        settings,
     };
-    for hash in facts.sets().keys() {
-        let set = set_no(&mut transaction, hash).await?;
-        let set = set.ok_or_else(|| StoreError::Refused(format!("the set {hash} is gone")))?;
-        sqlx::query("INSERT INTO result_set (result_no, set_no) VALUES (?, ?)")
-            .bind(result)
-            .bind(set)
-            .execute(&mut *transaction)
-            .await?;
-    }
-    Ok(transaction.commit().await?)
+    change(project, &publish).await
 }
 
 pub(crate) async fn load_result(
@@ -464,54 +496,66 @@ pub(crate) async fn load_result(
     Ok(Some((row.try_get(0)?, result)))
 }
 
-async fn take_over(
-    project: &Project,
-    revision: &RevisionId,
+struct TakeOver<'a> {
+    revision: &'a RevisionId,
     stage: Stage,
-    input: &StageInput,
-    code: &str,
-) -> Result<bool> {
-    let mut transaction = project.write_patiently().await?;
-    let revision = known_revision(&mut transaction, revision).await?;
-    let permissions = settings::load(&mut transaction).await?.permissions;
-    let permissions = permissions.fingerprint(stage);
-    let permissions = permissions.as_deref().map(bytes).transpose()?;
-    let sql = "SELECT revision_no, run_no FROM result \
-               WHERE input = ? AND stage = ? AND numbers = ? AND code = ? AND final = 1 \
-               AND permissions = ? \
-               ORDER BY run_no DESC LIMIT 1";
-    let from: Option<(i64, i64)> = sqlx::query_as(sql)
-        .bind(bytes(&input.hash)?)
-        .bind(stage_no(stage))
-        .bind(&input.numbers)
-        .bind(bytes(code)?)
-        .bind(permissions)
-        .fetch_optional(&mut *transaction)
-        .await?;
-    let Some((from, run)) = from else {
-        return Ok(false);
-    };
-    let Some((old, mut result)) = load_result(&mut transaction, from, stage, 0).await? else {
-        return Ok(false);
-    };
-    // The caller has just compared the input.
-    result.outdated = false;
-    if from == revision {
-        forget_attempt(&mut transaction, revision, stage).await?;
-        transaction.commit().await?;
-        return Ok(true);
+    input: &'a StageInput,
+    code: &'a str,
+}
+
+#[async_trait]
+impl Change for TakeOver<'_> {
+    type Out = bool;
+
+    fn concerned(&self) -> Concerned {
+        Concerned::Revision(self.revision.clone())
     }
-    let new = insert_result(&mut transaction, revision, stage, 0, &result, Some(run)).await?;
-    let Some(new) = new else { return Ok(false) };
-    let sql = "INSERT INTO result_set (result_no, set_no) \
-               SELECT ?, set_no FROM result_set WHERE result_no = ?";
-    sqlx::query(sql)
-        .bind(new)
-        .bind(old)
-        .execute(&mut *transaction)
-        .await?;
-    transaction.commit().await?;
-    Ok(true)
+
+    fn is_patient(&self) -> bool {
+        true
+    }
+
+    async fn make(&self, transaction: &mut Transaction<'static, Sqlite>) -> Result<bool> {
+        let (stage, input, code) = (self.stage, self.input, self.code);
+        let revision = known_revision(transaction, self.revision).await?;
+        let permissions = settings::load(transaction).await?.permissions;
+        let permissions = permissions.fingerprint(stage);
+        let permissions = permissions.as_deref().map(bytes).transpose()?;
+        let sql = "SELECT revision_no, run_no FROM result \
+                   WHERE input = ? AND stage = ? AND numbers = ? AND code = ? AND final = 1 \
+                   AND permissions = ? \
+                   ORDER BY run_no DESC LIMIT 1";
+        let from: Option<(i64, i64)> = sqlx::query_as(sql)
+            .bind(bytes(&input.hash)?)
+            .bind(stage_no(stage))
+            .bind(&input.numbers)
+            .bind(bytes(code)?)
+            .bind(permissions)
+            .fetch_optional(&mut **transaction)
+            .await?;
+        let Some((from, run)) = from else {
+            return Ok(false);
+        };
+        let Some((old, mut result)) = load_result(transaction, from, stage, 0).await? else {
+            return Ok(false);
+        };
+        // The caller has just compared the input.
+        result.outdated = false;
+        if from == revision {
+            forget_attempt(transaction, revision, stage).await?;
+            return Ok(true);
+        }
+        let new = insert_result(transaction, revision, stage, 0, &result, Some(run)).await?;
+        let Some(new) = new else { return Ok(false) };
+        let sql = "INSERT INTO result_set (result_no, set_no) \
+                   SELECT ?, set_no FROM result_set WHERE result_no = ?";
+        sqlx::query(sql)
+            .bind(new)
+            .bind(old)
+            .execute(&mut **transaction)
+            .await?;
+        Ok(true)
+    }
 }
 
 #[async_trait]
@@ -655,7 +699,13 @@ impl SyncStore for SqliteStore {
         code: &str,
     ) -> StoreResult<bool> {
         let project = self.project(scope, false).await?;
-        Ok(take_over(&project, revision, stage, input, code).await?)
+        let take_over = TakeOver {
+            revision,
+            stage,
+            input,
+            code,
+        };
+        Ok(change(&project, &take_over).await?)
     }
 
     async fn vector_result(

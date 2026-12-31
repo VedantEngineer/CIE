@@ -1,7 +1,7 @@
 //! One open project: its locks, its connections, and the version of its tables.
 
 use crate::folder::{self, Paths, open_file};
-use crate::{Result, StoreError, StoreOptions, settings};
+use crate::{Result, StoreError, StoreOptions, events, settings};
 use cie_core::TenantScope;
 use cie_evidence::Permissions;
 use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions, SqliteSynchronous};
@@ -207,7 +207,7 @@ impl Project {
         MIGRATIONS.run(writer).await?;
         // With the version, so that a program that stops in between does both again.
         let mut transaction = writer.begin().await?;
-        settings::update(&mut transaction, Permissions::standard()).await?;
+        let has_changed = settings::update(&mut transaction, Permissions::standard()).await?;
         let sql = "INSERT INTO project (one, tenant, project, version) VALUES (1, ?, ?, ?) \
                    ON CONFLICT (one) DO UPDATE SET version = excluded.version";
         sqlx::query(sql)
@@ -216,6 +216,14 @@ impl Project {
             .bind(known_version())
             .execute(&mut *transaction)
             .await?;
+        // Results of before may answer no more, or a migration has emptied the facts.
+        let sql = "SELECT EXISTS (SELECT 1 FROM sqlite_sequence WHERE name = 'event') \
+                   AND NOT EXISTS (SELECT 1 FROM result)";
+        let is_emptied: bool = sqlx::query_scalar(sql).fetch_one(&mut *transaction).await?;
+        let has_own_numbers = events::has_own_numbers(&mut transaction).await?;
+        if has_changed || is_emptied || !has_own_numbers {
+            events::begin_anew(&mut transaction).await?;
+        }
         Ok(transaction.commit().await?)
     }
 

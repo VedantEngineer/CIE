@@ -5,7 +5,7 @@ use crate::pack::Place;
 use crate::project::{Project, hex};
 use crate::revisions::load_files;
 use crate::snapshot::load_set;
-use crate::{Result, StoreError};
+use crate::{Result, StoreError, events};
 use cie_core::{ArtifactId, Stage};
 use cie_graph::parse_relationship_kind;
 use cie_ingestion::RepositoryId;
@@ -99,6 +99,7 @@ pub async fn check(project: &Project) -> Result<Vec<String>> {
             found.push(format!("fact set {set}: {error}"));
         }
     }
+    found.extend(events::check(&mut transaction).await?);
     Ok(found)
 }
 

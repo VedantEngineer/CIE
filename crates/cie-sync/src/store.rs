@@ -4,8 +4,8 @@ use crate::facts::CheckedFacts;
 use crate::index::numbers;
 use async_trait::async_trait;
 use cie_core::{
-    ChunkId, Evidence, Fingerprint, Gap, IndexCoverage, Relationship, RevisionId, RevisionRef,
-    Stage, StageState, TenantScope,
+    ChunkId, EventHistory, EventPosition, Evidence, Fingerprint, Gap, IndexCoverage, Relationship,
+    RevisionId, RevisionRef, Stage, StageState, TenantScope,
 };
 use cie_evidence::Permissions;
 use cie_indexing::{EmbeddingProvider, SpaceId, SpaceStatus, VectorStore};
@@ -128,6 +128,23 @@ pub trait ProjectSettings: Send + Sync {
         expected: i64,
         permissions: Permissions,
     ) -> StoreResult<Settings>;
+}
+
+/// Tells what has changed for whoever keeps something that came from CIE (ADR 0023, section 3).
+/// The transaction that makes a change also stores its events. The reader keeps its position.
+#[async_trait]
+pub trait Events: Send + Sync {
+    /// Where a new reader begins: what answers now, and the newest event.
+    async fn event_position(&self, scope: &TenantScope) -> StoreResult<EventPosition>;
+
+    /// The next events after this position, at most `limit`.
+    async fn events_after(
+        &self,
+        scope: &TenantScope,
+        generation: &str,
+        number: u64,
+        limit: u32,
+    ) -> StoreResult<EventHistory>;
 }
 
 /// What the last attempt of a stage without an up-to-date result came to.

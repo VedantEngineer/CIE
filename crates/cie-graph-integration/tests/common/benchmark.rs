@@ -2,9 +2,10 @@
 //! another Rust project instead, with its documentation as the questions.
 //! Needs rust-analyzer; skipped without it unless `CIE_REQUIRE_RUST_ANALYZER` is set.
 
-use super::Project;
+use super::changes::{moved_modules, rename_case};
 use super::file::{Facts, accept, publish, publish_vectors, scope, workspace};
 use super::memory::memory;
+use super::{Project, copy};
 use cie_core::{
     ContextBundle, EmbeddingUse, EntityKind, EvidenceGrade, ExtractionBatch, RelationshipKind,
     RevisionRef,
@@ -207,6 +208,7 @@ impl Bench {
                     ..resolved.batch
                 },
                 indexer: Some(indexer.clone()),
+                only_semantic: false,
             };
             publish(store, &s, &revision, facts).await?;
             let model = embedder.as_ref();
@@ -389,19 +391,6 @@ fn relevant(label: &Label) -> BTreeSet<String> {
     names.map(str::to_owned).collect()
 }
 
-fn copy(from: &Path, to: &Path) -> std::io::Result<()> {
-    if from.is_dir() {
-        std::fs::create_dir_all(to)?;
-        for entry in std::fs::read_dir(from)? {
-            let entry = entry?;
-            copy(&entry.path(), &to.join(entry.file_name()))?;
-        }
-    } else {
-        std::fs::copy(from, to)?;
-    }
-    Ok(())
-}
-
 /// Hash of the paths and contents of a project.
 fn revision_of(project: &Project) -> String {
     let mut files: Vec<String> = project
@@ -505,8 +494,8 @@ pub async fn search_quality(embedder: Arc<dyn EmbeddingProvider>, about: Value) 
                     names(&r.neighborhood(s, at, &request).await?)
                 }
                 "RenameLookup" => {
-                    println!("{} not possible before Phase 5: {}", label.id, label.query);
-                    continue;
+                    assert_eq!(min_grade, EvidenceGrade::Inferred);
+                    moved_modules(&rename_case(&label.id).await)
                 }
                 other => panic!("unknown query type {other}"),
             };
