@@ -4,8 +4,8 @@
 mod common;
 
 use cie_core::{
-    EntityKey, EvidenceGrade, ExtractionBatch, Gap, GapReason, Known, Reading, RelationshipKind,
-    RevisionId, RevisionRef, SemanticCoverage, Stage, TenantScope,
+    EntityKey, Evidence, EvidenceGrade, ExtractionBatch, Gap, GapReason, Known, Reading,
+    RelationshipKind, RevisionId, RevisionRef, SemanticCoverage, Stage, TenantScope,
 };
 use cie_evidence::ProducerRegistration;
 use cie_graph::{
@@ -23,7 +23,7 @@ use cie_retrieval::{ContextRequest, Needed, Retriever, Snapshot as _, SubjectReq
 use cie_semantic::process::ProcessLimits;
 use cie_semantic::{RustAnalyzerProvider, SemanticProvider};
 use cie_sqlite_store::SqliteStore;
-use cie_sync::{CheckInput, Indexer, Outcome, ProjectSettings, SyncStore, check};
+use cie_sync::{CheckInput, FactRecord, Indexer, Outcome, ProjectSettings, SyncStore, check};
 use common::file::{During, Guesses, scope};
 use common::registrations;
 use sqlx::{ConnectOptions, Connection};
@@ -143,6 +143,15 @@ impl Bench {
         let ask = ContextRequest::new("nowhere");
         let words = retriever.context_for_task(s, &at, &ask).await.unwrap();
         [name.reading, path.reading, callers.reading, words.reading]
+    }
+
+    async fn record_of_the_call(&self) -> FactRecord {
+        let found = self.callers_of_a().await;
+        let (at, needs) = (editor(), with_calls());
+        let snapshot = self.store.answering(&self.scope, &at, &needs);
+        let mut snapshot = snapshot.await.unwrap().expect("indexed");
+        let record = snapshot.record(&found.edges[0]).await.unwrap();
+        record.expect("the answer names it")
     }
 
     /// As if rust-analyzer had indexed every file, because the stand-in indexes none.
@@ -490,6 +499,36 @@ async fn a_change_during_a_run_makes_its_result_not_final() -> Test {
     bench.save().await;
     let (.., semantic) = bench.save().await;
     assert_eq!(semantic, Outcome::Computed);
+    Ok(())
+}
+
+/// A fact leads back to the run that found it, also where its result was only taken over.
+#[tokio::test]
+async fn a_fact_names_its_run() -> Test {
+    let bench = Bench::new();
+    bench.write("src/lib.rs", "pub fn a() {}\npub fn user() { a(); }\n");
+    let (first, ..) = bench.save().await;
+    let record = bench.record_of_the_call().await;
+    assert_eq!(record.run.revision, first);
+    assert_eq!(record.evidence.len(), 1);
+    assert_eq!(record.evidence[0].verifier, None, "a guess is not accepted");
+    assert!(record.is_final);
+
+    bench.write("README.md", "# Demo\n");
+    let (second, _, semantic) = bench.save().await;
+    assert_eq!(semantic, Outcome::TakenOver);
+    let taken = bench.record_of_the_call().await;
+    assert_ne!(first, second);
+    assert_eq!((&taken.run, &taken.input), (&record.run, &record.input));
+
+    let settings = SyncStore::settings(&bench.store, &bench.scope).await?;
+    bench.store.force_run(&bench.scope, settings.number).await?;
+    bench.save().await;
+    let again = bench.record_of_the_call().await;
+    assert_eq!(again.run.revision, second);
+    assert!(again.run.number > record.run.number);
+    assert_eq!(again.relationship.id, record.relationship.id);
+    assert_eq!(bench.store.check(&bench.scope).await?, Vec::<String>::new());
     Ok(())
 }
 
@@ -891,6 +930,16 @@ async fn walkdir_answers_from_the_file_what_was_found() -> Test {
     let found = traverse_levels(&mut snapshot, &request).await?;
     let next = named("walkdir::IntoIter::<Iterator>::next");
     assert!(found.nodes.iter().any(|n| n.key == next && n.depth == 1));
+    // Who found it, with which version, and who accepted it.
+    let edge = found.edges.iter().find(|edge| edge.source == next);
+    let record = snapshot.record(edge.expect("call")).await?.expect("record");
+    let indexer = provider.observe(&[], 0)?.input.producer();
+    assert_eq!(indexer.name, "rust-analyzer");
+    assert_eq!(record.run.revision, revision);
+    let accepted = |e: &Evidence| {
+        e.producer == indexer && e.verifier.as_ref() == Some(&cie_semantic::resolver())
+    };
+    assert!(record.evidence.iter().any(accepted), "{record:?}");
 
     // The best answers, recorded with the storage before this one.
     for (name, best) in [

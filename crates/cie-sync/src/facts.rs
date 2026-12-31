@@ -15,7 +15,7 @@ use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet};
 
 /// Raise it when the same facts would be divided or written differently.
-pub const SET_FORMAT: &str = "3";
+pub const SET_FORMAT: &str = "4";
 /// Raise it when `check` would merge, normalise or refuse the same facts differently. It covers
 /// `normalize_batch` and `validate_batch` too.
 pub const NORMALISER_NUMBER: &str = "1";
@@ -27,6 +27,7 @@ pub struct SetEvidence {
     pub grade: EvidenceGrade,
     pub confidence: Option<f32>,
     pub producer: ProducerRef,
+    pub verifier: Option<ProducerRef>,
     pub reference: EvidenceRef,
 }
 
@@ -109,28 +110,6 @@ impl CheckedFacts {
     /// Texts of the chunks by their hash.
     pub fn texts(&self) -> &BTreeMap<String, String> {
         &self.texts
-    }
-}
-
-/// The one stage that finds a kind of relationship. `None` for kinds that are made when a
-/// question asks for them, and for those that nothing finds yet.
-fn stage_of(kind: &RelationshipKind) -> Option<Stage> {
-    use RelationshipKind as K;
-    match kind {
-        K::Contains | K::Imports | K::DependsOn | K::Documents => Some(Stage::Syntax),
-        K::Calls
-        | K::References
-        | K::Defines
-        | K::Implements
-        | K::Extends
-        | K::Overrides
-        | K::Tests => Some(Stage::Semantic),
-        K::Configures
-        | K::Supersedes
-        | K::ObservedIn
-        | K::ExecutedAs
-        | K::DeployedIn
-        | K::Extension(_) => None,
     }
 }
 
@@ -224,7 +203,7 @@ pub fn check(input: &CheckInput) -> Result<CheckedFacts> {
     let evidence: BTreeMap<_, &Evidence> = batch.evidence.iter().map(|e| (&e.id, e)).collect();
     for relationship in &batch.relationships {
         let kind = &relationship.kind;
-        if stage_of(kind) != Some(input.stage) {
+        if kind.stage() != Some(input.stage) {
             let stage = input.stage.as_str();
             return Err(invalid(format!("the {stage} stage does not find {kind}")));
         }
@@ -240,6 +219,7 @@ pub fn check(input: &CheckInput) -> Result<CheckedFacts> {
                 grade,
                 confidence: evidence.confidence,
                 producer: evidence.producer.clone(),
+                verifier: evidence.verifier.clone(),
                 reference: evidence.reference.clone(),
             });
         }
@@ -248,7 +228,14 @@ pub fn check(input: &CheckInput) -> Result<CheckedFacts> {
             evidence.sort_by_cached_key(|evidence| {
                 let producer = &evidence.producer;
                 let place = canonical_evidence_ref(&evidence.reference);
-                (place, producer.name.clone(), producer.version.clone())
+                let verifier = evidence.verifier.as_ref();
+                let verifier = verifier.map(|v| (v.name.clone(), v.version.clone()));
+                (
+                    place,
+                    producer.name.clone(),
+                    producer.version.clone(),
+                    verifier,
+                )
             });
             let set = sets.entry(Some(file)).or_default();
             set.relationships.push(SetRelationship {

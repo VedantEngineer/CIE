@@ -1,4 +1,6 @@
+use crate::Stage;
 use crate::ids::{ArtifactId, EntityKey, EvidenceId, RelationshipId, RevisionId};
+use crate::ids::{derive_evidence_id, derive_verified_id};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::fmt;
@@ -267,6 +269,30 @@ pub struct Entity {
     pub content_hash: Option<String>,
 }
 
+impl RelationshipKind {
+    /// The one stage that finds a kind of relationship. `None` for kinds that are made when a
+    /// question asks for them, and for those that nothing finds yet.
+    pub fn stage(&self) -> Option<Stage> {
+        use RelationshipKind as K;
+        match self {
+            K::Contains | K::Imports | K::DependsOn | K::Documents => Some(Stage::Syntax),
+            K::Calls
+            | K::References
+            | K::Defines
+            | K::Implements
+            | K::Extends
+            | K::Overrides
+            | K::Tests => Some(Stage::Semantic),
+            K::Configures
+            | K::Supersedes
+            | K::ObservedIn
+            | K::ExecutedAs
+            | K::DeployedIn
+            | K::Extension(_) => None,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Relationship {
     pub id: RelationshipId,
@@ -311,11 +337,30 @@ pub struct Evidence {
     pub static_grade: Option<EvidenceGrade>,
     pub confidence: Option<f32>,
     pub producer: ProducerRef,
+    /// Who accepted what the producer says. There for `Verified`, and only for it (ADR 0024,
+    /// section 5).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub verifier: Option<ProducerRef>,
     pub revision: RevisionId,
     pub reference: EvidenceRef,
 }
 
 impl Evidence {
+    /// The identifier that belongs to the other fields.
+    pub fn derived_id(&self) -> EvidenceId {
+        let place = crate::ids::canonical_evidence_ref(&self.reference);
+        let (producer, revision) = (&self.producer, &self.revision);
+        match &self.verifier {
+            None => derive_evidence_id(&producer.name, &producer.version, revision, &place),
+            Some(verifier) => derive_verified_id(producer, verifier, revision, &place),
+        }
+    }
+
+    /// Whether it names a verifier exactly if it is `Verified`.
+    pub fn has_fitting_verifier(&self) -> bool {
+        self.verifier.is_some() == (self.static_grade == Some(EvidenceGrade::Verified))
+    }
+
     pub fn is_runtime(&self) -> bool {
         self.static_grade.is_none()
     }

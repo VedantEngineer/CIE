@@ -1,4 +1,4 @@
-use crate::model::EvidenceRef;
+use crate::model::{EvidenceRef, ProducerRef};
 use serde::{Deserialize, Serialize};
 use std::fmt;
 
@@ -146,6 +146,26 @@ pub fn derive_evidence_id(
             producer_version,
             revision.as_str(),
             reference,
+        ],
+    ))
+}
+
+/// The same with the verifier, so that evidence without one keeps the identifier it had.
+pub fn derive_verified_id(
+    producer: &ProducerRef,
+    verifier: &ProducerRef,
+    revision: &RevisionId,
+    reference: &str,
+) -> EvidenceId {
+    EvidenceId::from_hash(derive_id(
+        "cie:evidence",
+        &[
+            &producer.name,
+            &producer.version,
+            revision.as_str(),
+            reference,
+            &verifier.name,
+            &verifier.version,
         ],
     ))
 }

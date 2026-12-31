@@ -113,6 +113,7 @@ mod tests {
             static_grade: Some(grade),
             confidence: None,
             producer: prod,
+            verifier: None,
             revision: rev,
             reference: EvidenceRef::IndexRecord {
                 locator: "x".into(),
@@ -129,6 +130,7 @@ mod tests {
             static_grade: None,
             confidence: None,
             producer: prod,
+            verifier: None,
             revision: rev,
             reference: EvidenceRef::ExternalRecord {
                 system: "otel".into(),

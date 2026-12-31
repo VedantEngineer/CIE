@@ -2,7 +2,7 @@
 
 mod common;
 
-use cie_core::ids::{canonical_evidence_ref, derive_evidence_id, derive_relationship_id};
+use cie_core::ids::{canonical_evidence_ref, derive_relationship_id};
 use cie_core::{
     Entity, EvidenceGrade, EvidenceRef, ExtractionBatch, IndexCoverage, ProducerRef,
     RelationshipKind, RevisionId, RuntimeMode, TenantScope,
@@ -115,12 +115,14 @@ async fn facts_belong_to_a_revision_and_only_registered_verifiers_prove() -> Tes
             locator: "src/lib.rs:2:10".into(),
         };
         let place = canonical_evidence_ref(&reference);
+        let verifier = ProducerRef::new("test-verifier", "1");
         let evidence = cie_core::Evidence {
-            id: derive_evidence_id(&scip.name, &scip.version, &revision, &place),
+            id: cie_core::ids::derive_verified_id(&scip, &verifier, &revision, &place),
             method: cie_core::EvidenceMethod::SemanticIndex,
             static_grade: Some(EvidenceGrade::Verified),
             confidence: None,
             producer: scip.clone(),
+            verifier: Some(verifier),
             revision: revision.clone(),
             reference,
         };

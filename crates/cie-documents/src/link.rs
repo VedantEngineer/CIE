@@ -308,6 +308,7 @@ impl Links<'_> {
             static_grade: Some(grade),
             confidence: None,
             producer,
+            verifier: None,
             revision: self.ctx.revision.clone(),
             reference,
         });

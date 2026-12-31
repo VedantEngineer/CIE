@@ -18,6 +18,6 @@ pub use built_on::{BuiltOnSyntax, CodeEntity, CodeLink, LinkKind};
 pub use input::{Computer, LockedPackage, Marks, Observation, SemanticInput, Tool};
 pub use provider::{ProjectFile, RustAnalyzerProvider, SemanticError, SemanticProvider};
 pub use resolve::{
-    ParsedProject, RESOLVER_NUMBER, SemanticFile, SemanticOutput, SemanticStats, index_coverage,
-    resolve,
+    ParsedProject, RESOLVER, RESOLVER_NUMBER, SemanticFile, SemanticOutput, SemanticStats,
+    index_coverage, resolve, resolver,
 };

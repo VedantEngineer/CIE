@@ -7,7 +7,7 @@
 
 use crate::built_on::{BuiltOnSyntax, CodeEntity, LinkKind};
 use crate::scip::{Index, Occurrence, SymbolClass, outside_target, symbol_class};
-use cie_core::ids::{canonical_evidence_ref, derive_evidence_id, derive_relationship_id};
+use cie_core::ids::derive_relationship_id;
 use cie_core::syntax::{CallForm, CallSite, SyntaxFacts};
 use cie_core::{
     ArtifactId, Attributes, EntityKey, EntityKind, Evidence, EvidenceGrade, EvidenceId,
@@ -20,6 +20,7 @@ use std::collections::{BTreeMap, BTreeSet};
 /// another way (ADR 0021).
 pub const RESOLVER_NUMBER: &str = "1";
 pub const HEURISTIC_PRODUCER: &str = "cie-semantic-heuristics";
+pub const RESOLVER: &str = "cie-resolver";
 /// A name shared by more functions than this says nothing useful.
 const MAX_CANDIDATES: usize = 16;
 
@@ -74,6 +75,13 @@ pub struct SemanticOutput {
 /// the indexer never extends to guesses.
 pub fn heuristic_producer() -> ProducerRef {
     ProducerRef::new(HEURISTIC_PRODUCER, RESOLVER_NUMBER)
+}
+
+/// Who accepts what the indexer says: only if the place is in a file of the revision, and the
+/// definition stands at an entity with this name and a fitting kind. It does not do the work of
+/// the indexer again.
+pub fn resolver() -> ProducerRef {
+    ProducerRef::new(RESOLVER, RESOLVER_NUMBER)
 }
 
 /// Counts source files by the package that contains them, so that a project that was
@@ -164,7 +172,6 @@ fn byte_range(occurrence: &Occurrence, lines: &[usize], text: &str) -> Option<(u
 struct Resolver<'a> {
     input: &'a ParsedProject<'a>,
     indexer: &'a ProducerRef,
-    heuristics: ProducerRef,
     by_key: BTreeMap<&'a EntityKey, &'a CodeEntity>,
     parent: BTreeMap<&'a EntityKey, &'a EntityKey>,
     /// Crates and the project crates they depend on.
@@ -202,7 +209,6 @@ impl<'a> Resolver<'a> {
         Self {
             input,
             indexer,
-            heuristics: heuristic_producer(),
             by_key,
             crate_dependencies,
             parent: contained.map(|(source, target)| (target, source)).collect(),
@@ -278,30 +284,25 @@ impl<'a> Resolver<'a> {
         verified: bool,
         reference: EvidenceRef,
     ) {
-        let (producer, method, grade) = if verified {
-            let method = EvidenceMethod::SemanticIndex;
-            (self.indexer, method, EvidenceGrade::Verified)
-        } else {
-            let method = EvidenceMethod::Heuristic;
-            (&self.heuristics, method, EvidenceGrade::Inferred)
+        let mut evidence = Evidence {
+            id: EvidenceId::from_raw(""),
+            method: EvidenceMethod::Heuristic,
+            static_grade: Some(EvidenceGrade::Inferred),
+            confidence: None,
+            producer: heuristic_producer(),
+            verifier: None,
+            revision: self.input.revision.clone(),
+            reference,
         };
-        let evidence_id = derive_evidence_id(
-            &producer.name,
-            &producer.version,
-            self.input.revision,
-            &canonical_evidence_ref(&reference),
-        );
-        self.evidence
-            .entry(evidence_id.clone())
-            .or_insert_with(|| Evidence {
-                id: evidence_id.clone(),
-                method,
-                static_grade: Some(grade),
-                confidence: None,
-                producer: producer.clone(),
-                revision: self.input.revision.clone(),
-                reference,
-            });
+        if verified {
+            evidence.method = EvidenceMethod::SemanticIndex;
+            evidence.static_grade = Some(EvidenceGrade::Verified);
+            evidence.producer = self.indexer.clone();
+            evidence.verifier = Some(resolver());
+        }
+        evidence.id = evidence.derived_id();
+        let evidence_id = evidence.id.clone();
+        self.evidence.entry(evidence_id.clone()).or_insert(evidence);
         let id = derive_relationship_id(kind.as_str(), &source.key, &target.key, None);
         let relationship = self
             .relationships

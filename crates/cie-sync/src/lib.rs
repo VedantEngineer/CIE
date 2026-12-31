@@ -16,6 +16,6 @@ pub use index::{EmbeddingOutcome, IndexReport, Indexer, Outcome, SyncError, numb
 pub use input::{BuiltOnTexts, SyntaxInput, VectorInput};
 pub use project::Project;
 pub use store::{
-    ProjectSettings, Settings, StageCoverage, StageInput, StageResult, StoreError, StoreResult,
-    SyncStore,
+    FactRecord, ProjectSettings, Run, Settings, StageCoverage, StageInput, StageResult, StoreError,
+    StoreResult, SyncStore,
 };

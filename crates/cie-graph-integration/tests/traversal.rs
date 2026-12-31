@@ -2,9 +2,8 @@
 
 mod common;
 
-use cie_core::ids::{
-    canonical_evidence_ref, derive_entity_key, derive_evidence_id, derive_relationship_id,
-};
+use cie_core::EvidenceId;
+use cie_core::ids::{derive_entity_key, derive_relationship_id};
 use cie_core::{
     Attributes, Entity, EntityKey, EntityKind, Evidence, EvidenceGrade, EvidenceMethod,
     EvidenceRef, ExtractionBatch, IndexCoverage, PackageCoverage, ProducerRef, Relationship,
@@ -62,12 +61,17 @@ fn calls(
         let reference = EvidenceRef::IndexRecord {
             locator: format!("lib.rs:{}:1", at + 1),
         };
-        let evidence = derive_evidence_id(
-            &producer.name,
-            &producer.version,
-            revision,
-            &canonical_evidence_ref(&reference),
-        );
+        let mut evidence = Evidence {
+            id: EvidenceId::from_raw(""),
+            method,
+            static_grade: Some(*grade),
+            confidence: None,
+            producer,
+            verifier: (*grade == Verified).then(cie_semantic::resolver),
+            revision: revision.clone(),
+            reference,
+        };
+        evidence.id = evidence.derived_id();
         let (from, to) = (key(s, source), key(s, target));
         batch.relationships.push(Relationship {
             id: derive_relationship_id("CALLS", &from, &to, None),
@@ -75,17 +79,9 @@ fn calls(
             source: from,
             target: to,
             attrs: Attributes::new(),
-            evidence: vec![evidence.clone()],
+            evidence: vec![evidence.id.clone()],
         });
-        batch.evidence.push(Evidence {
-            id: evidence,
-            method,
-            static_grade: Some(*grade),
-            confidence: None,
-            producer,
-            revision: revision.clone(),
-            reference,
-        });
+        batch.evidence.push(evidence);
     }
     batch
 }

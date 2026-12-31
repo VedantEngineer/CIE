@@ -3,7 +3,7 @@
 //! Canonical relationship allowlist, validation and duplicate merging (RFC 0001 §4, §10).
 //! Derivation layer; no I/O. A relationship without evidence is always rejected.
 
-use cie_core::ids::{canonical_evidence_ref, derive_evidence_id, derive_relationship_id};
+use cie_core::ids::derive_relationship_id;
 use cie_core::{
     CieError, EntityKey, EntityKind, Evidence, EvidenceGrade, EvidenceId, ExtractionBatch,
     Relationship, RelationshipId, RelationshipKind, RevisionId, RuntimeMode,
@@ -237,12 +237,16 @@ pub fn validate_batch(
 
     let mut evidence_map: BTreeMap<EvidenceId, Evidence> = BTreeMap::new();
     for e in &batch.evidence {
-        let locator = canonical_evidence_ref(&e.reference);
-        let expected =
-            derive_evidence_id(&e.producer.name, &e.producer.version, &e.revision, &locator);
+        let expected = e.derived_id();
         if e.id != expected {
             return Err(CieError::InvalidRelationship(format!(
                 "evidence ID mismatch: {} != {expected}",
+                e.id
+            )));
+        }
+        if !e.has_fitting_verifier() {
+            return Err(CieError::InvalidRelationship(format!(
+                "evidence {} must name a verifier if it is Verified, and only then",
                 e.id
             )));
         }
@@ -389,7 +393,7 @@ pub fn select_by_grade(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use cie_core::ids::derive_entity_key;
+    use cie_core::ids::{canonical_evidence_ref, derive_entity_key, derive_evidence_id};
     use cie_core::ids::{derive_project_id, derive_tenant_id};
     use cie_core::{
         ArtifactId, Attributes, EvidenceMethod, EvidenceRef, ProducerRef, SourceSpan, TenantScope,
@@ -446,6 +450,7 @@ mod tests {
             static_grade: grade,
             confidence: None,
             producer,
+            verifier: None,
             revision: rev.clone(),
             reference,
         }
@@ -612,7 +617,37 @@ mod tests {
             &opts,
         )
         .unwrap_err();
-        assert!(matches!(err, CieError::GradeCeilingExceeded { .. }));
+        assert!(matches!(err, CieError::InvalidRelationship(_)));
+    }
+
+    #[test]
+    fn verified_needs_a_verifier_and_nothing_else_has_one() {
+        let rev = RevisionId::from_raw("rev-1");
+        let known = BTreeMap::new();
+        let index = ProducerRef::new("index", "1.0.0");
+        let trusted = [ProducerRegistration::new(
+            index,
+            EvidenceGrade::Verified,
+            true,
+        )];
+        let opts = ValidationOptions::new(&rev, &known, &trusted);
+        let accepted = |grade, verifier: Option<&str>| {
+            let method = EvidenceMethod::SemanticIndex;
+            let mut e = evidence(method, Some(grade), "index", &rev, "1");
+            e.verifier = verifier.map(|version| ProducerRef::new("resolver", version));
+            e.id = e.derived_id();
+            let id = e.id.clone();
+            let batch = ExtractionBatch {
+                evidence: vec![e],
+                ..Default::default()
+            };
+            validate_batch(&batch, &opts).map(|_| id)
+        };
+        assert!(accepted(EvidenceGrade::Verified, None).is_err());
+        assert!(accepted(EvidenceGrade::Structural, Some("1")).is_err());
+        let one = accepted(EvidenceGrade::Verified, Some("1")).unwrap();
+        let two = accepted(EvidenceGrade::Verified, Some("2")).unwrap();
+        assert_ne!(one, two, "another verifier is another piece of evidence");
     }
 
     #[test]

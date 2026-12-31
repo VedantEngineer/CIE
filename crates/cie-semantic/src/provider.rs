@@ -8,7 +8,7 @@ use cie_core::{Content, DuplicateKey, Known, Sorted};
 use prost::Message;
 use std::path::{Path, PathBuf};
 
-pub const RUST_ANALYZER_PRODUCER: &str = "cie-rust-analyzer-scip";
+pub const RUST_ANALYZER_PRODUCER: &str = "rust-analyzer";
 /// Platforms indexed unless configured otherwise, whatever platform CIE runs on.
 pub const DEFAULT_TARGETS: [&str; 3] = [
     "x86_64-unknown-linux-gnu",

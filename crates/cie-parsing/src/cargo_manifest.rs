@@ -404,6 +404,7 @@ impl Output<'_> {
             static_grade: Some(EvidenceGrade::Declared),
             confidence: None,
             producer,
+            verifier: None,
             revision: self.ctx.revision_id.clone(),
             reference,
         });

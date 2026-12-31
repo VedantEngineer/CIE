@@ -118,7 +118,15 @@ pub async fn publish(
         let message = format!("{missing} chunks have no vector of model {}", space.0);
         return Err(StoreError::Refused(message));
     }
-    insert_result(&mut transaction, revision, Stage::Vectors, number, result).await?;
+    insert_result(
+        &mut transaction,
+        revision,
+        Stage::Vectors,
+        number,
+        result,
+        None,
+    )
+    .await?;
     Ok(transaction.commit().await?)
 }
 

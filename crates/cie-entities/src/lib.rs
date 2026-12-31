@@ -4,9 +4,7 @@
 //! Derivation layer: deterministic canonicalisation of adapter batches before
 //! validation and persistence; performs no I/O.
 
-use cie_core::ids::{
-    canonical_evidence_ref, derive_entity_key, derive_evidence_id, derive_relationship_id,
-};
+use cie_core::ids::{derive_entity_key, derive_relationship_id};
 use cie_core::{
     CieError, Entity, EntityKey, Evidence, EvidenceGrade, ExtractionBatch, Relationship,
     RelationshipId, TenantScope,
@@ -90,13 +88,7 @@ fn merge_entity(first: Entity, second: Entity) -> Entity {
 }
 
 fn canonical_evidence(evidence: &Evidence) -> Result<Evidence, CieError> {
-    let locator = canonical_evidence_ref(&evidence.reference);
-    let id = derive_evidence_id(
-        &evidence.producer.name,
-        &evidence.producer.version,
-        &evidence.revision,
-        &locator,
-    );
+    let id = evidence.derived_id();
     if let Some(ceiling) = default_static_ceiling_for_method(&evidence.method) {
         enforce_static_grade_ceiling(evidence, ceiling)?;
     }
@@ -224,6 +216,7 @@ pub fn relationship_ids(batch: &ExtractionBatch) -> BTreeSet<RelationshipId> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use cie_core::ids::{canonical_evidence_ref, derive_evidence_id};
     use cie_core::ids::{derive_project_id, derive_tenant_id};
     use cie_core::{EvidenceMethod, EvidenceRef, ProducerRef, RevisionId, SourceSpan};
 
@@ -259,6 +252,7 @@ mod tests {
             static_grade: grade,
             confidence: None,
             producer,
+            verifier: None,
             revision,
             reference,
         }

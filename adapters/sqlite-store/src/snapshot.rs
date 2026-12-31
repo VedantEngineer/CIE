@@ -2,16 +2,16 @@
 
 use crate::facts::load_result;
 use crate::pack::{Place, unpack, unpack_span};
-use crate::project::{Project, hex, json};
+use crate::project::{Project, bytes, hex, json};
 use crate::revisions::{content, revision_no};
 use crate::vectors::{active, space_no};
 use crate::{Result, SqliteStore, StoreError};
 use async_trait::async_trait;
-use cie_core::ids::{canonical_evidence_ref, derive_evidence_id, derive_relationship_id};
+use cie_core::ids::derive_relationship_id;
 use cie_core::{
-    ArtifactId, Attributes, ChunkId, Entity, EntityKey, Evidence, EvidenceGrade, EvidenceRef,
-    ExtractionBatch, IndexCoverage, ProducerRef, ReadinessLevel, Reading, Relationship, RevisionId,
-    RevisionRef, RuntimeMode, Stage, SymbolId, TenantScope,
+    ArtifactId, Attributes, ChunkId, Entity, EntityKey, Evidence, EvidenceGrade, EvidenceId,
+    EvidenceRef, ExtractionBatch, IndexCoverage, ProducerRef, ReadinessLevel, Reading,
+    Relationship, RevisionId, RevisionRef, RuntimeMode, Stage, SymbolId, TenantScope,
 };
 use cie_graph::{
     Direction, EntityInfo, FoundEdge, GraphError, GraphLevels, GraphNames, PathInfo,
@@ -20,9 +20,11 @@ use cie_graph::{
 use cie_indexing::SpaceId;
 use cie_ingestion::BlobStore;
 use cie_retrieval::{Needed, RetrievalError, Snapshots};
-use cie_sync::{FactSet, SetChunk, SetEvidence, SetRelationship, StageResult, numbers};
+use cie_sync::{
+    FactRecord, FactSet, Run, SetChunk, SetEvidence, SetRelationship, StageResult, numbers,
+};
 use sqlx::sqlite::SqliteRow;
-use sqlx::{Row, Sqlite, SqliteConnection, Transaction};
+use sqlx::{AssertSqlSafe, Row, Sqlite, SqliteConnection, Transaction};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -421,7 +423,7 @@ impl Snapshot {
                 content_hash: row.try_get::<Option<&[u8]>, _>(7)?.map(hex),
             });
         }
-        let (relationships, evidence) = self.relationships().await?;
+        let (relationships, evidence) = self.relationships(None).await?;
         Ok(ExtractionBatch {
             entities,
             relationships,
@@ -429,8 +431,54 @@ impl Snapshot {
         })
     }
 
-    async fn relationships(&mut self) -> Result<(Vec<Relationship>, Vec<Evidence>)> {
+    /// Where a relationship of an answer comes from. `None` if this revision does not have it.
+    pub async fn record(&mut self, edge: &TraversedEdge) -> Result<Option<FactRecord>> {
+        let between = Some((&edge.source, &edge.target));
+        let (mut found, mut evidence) = self.relationships(between).await?;
+        found.retain(|relationship| relationship.id == edge.id);
+        let (Some(relationship), Some(stage)) = (found.pop(), edge.kind.stage()) else {
+            return Ok(None);
+        };
+        evidence.retain(|evidence| relationship.evidence.contains(&evidence.id));
+        let (number, result) = match stage {
+            Stage::Syntax => (Some(self.syntax), Some(&self.syntax_result)),
+            _ => (self.semantic, self.semantic_result.as_ref()),
+        };
+        let Some(result) = result else {
+            return Ok(None);
+        };
+        let sql = "SELECT u.run_no, u.revision, u.time FROM run u JOIN result r USING (run_no) \
+                   WHERE r.result_no = ?";
+        let row = sqlx::query(sql)
+            .bind(number)
+            .fetch_one(&mut *self.transaction)
+            .await?;
+        Ok(Some(FactRecord {
+            relationship,
+            evidence,
+            run: Run {
+                number: row.try_get(0)?,
+                revision: RevisionId::from_raw(hex(row.try_get(1)?)),
+                time: row.try_get(2)?,
+            },
+            input: result.input.clone(),
+            is_final: result.is_final,
+        }))
+    }
+
+    /// All of them, or those between two entities.
+    async fn relationships(
+        &mut self,
+        between: Option<(&EntityKey, &EntityKey)>,
+    ) -> Result<(Vec<Relationship>, Vec<Evidence>)> {
         let origins = origins(&mut self.transaction).await?;
+        let filter = match between {
+            None => "",
+            Some(_) => {
+                " AND r.source_no = (SELECT entity_no FROM entity WHERE key = ?) \
+                 AND r.target_no = (SELECT entity_no FROM entity WHERE key = ?)"
+            }
+        };
         let sql = "SELECT s.key, t.key, k.name, r.qualifier, r.attributes, r.evidence, a.id, \
                    a.path FROM set_relationship r JOIN kind k USING (kind_no) \
                    JOIN entity s ON s.entity_no = r.source_no \
@@ -438,11 +486,14 @@ impl Snapshot {
                    JOIN fact_set f USING (set_no) JOIN artifact a USING (artifact_no) \
                    WHERE EXISTS (SELECT 1 FROM result_set l \
                                  WHERE l.result_no IN (?, ?) AND l.set_no = r.set_no)";
-        let rows = sqlx::query(sql)
-            .bind(self.syntax)
-            .bind(self.semantic)
-            .fetch_all(&mut *self.transaction)
-            .await?;
+        let sql = AssertSqlSafe(format!("{sql}{filter}"));
+        let mut query = sqlx::query(sql).bind(self.syntax).bind(self.semantic);
+        if let Some((source, target)) = between {
+            query = query
+                .bind(bytes(source.as_str())?)
+                .bind(bytes(target.as_str())?);
+        }
+        let rows = query.fetch_all(&mut *self.transaction).await?;
         let mut relationships: BTreeMap<_, Relationship> = BTreeMap::new();
         let mut evidence = BTreeMap::new();
         for row in rows {
@@ -469,22 +520,19 @@ impl Snapshot {
                 let origin = origins.get(&one.origin);
                 let origin = origin
                     .ok_or_else(|| StoreError::Damaged(format!("no origin {}", one.origin)))?;
-                let id = derive_evidence_id(
-                    &origin.producer.name,
-                    &origin.producer.version,
-                    &self.revision,
-                    &canonical_evidence_ref(&one.reference),
-                );
-                relationship.evidence.push(id.clone());
-                evidence.entry(id.clone()).or_insert_with(|| Evidence {
-                    id,
+                let mut one = Evidence {
+                    id: EvidenceId::from_raw(""),
                     method: origin.method.clone(),
                     static_grade: Some(origin.grade),
                     confidence: one.confidence,
                     producer: origin.producer.clone(),
+                    verifier: origin.verifier.clone(),
                     revision: self.revision.clone(),
                     reference: one.reference,
-                });
+                };
+                one.id = one.derived_id();
+                relationship.evidence.push(one.id.clone());
+                evidence.entry(one.id.clone()).or_insert(one);
             }
         }
         let mut relationships: Vec<Relationship> = relationships.into_values().collect();
@@ -605,18 +653,21 @@ fn attributes(text: Option<&str>) -> Result<Attributes> {
 }
 
 async fn origins(connection: &mut SqliteConnection) -> Result<HashMap<i64, SetEvidence>> {
-    let sql = "SELECT origin_no, method, grade, producer, producer_version FROM origin";
+    let sql = "SELECT origin_no, method, grade, producer, producer_version, verifier, \
+               verifier_version FROM origin";
     let mut out = HashMap::new();
     for row in sqlx::query(sql).fetch_all(connection).await? {
         let method = serde_json::from_str(row.try_get(1)?)
             .map_err(|error| StoreError::Damaged(format!("a method: {error}")))?;
         let producer: (String, String) = (row.try_get(3)?, row.try_get(4)?);
+        let verifier: (String, String) = (row.try_get(5)?, row.try_get(6)?);
         // Place and confidence are filled in for each piece of evidence.
         let evidence = SetEvidence {
             method,
             grade: grade(row.try_get(2)?)?,
             confidence: None,
             producer: ProducerRef::new(producer.0, producer.1),
+            verifier: (!verifier.0.is_empty()).then(|| ProducerRef::new(verifier.0, verifier.1)),
             reference: EvidenceRef::IndexRecord {
                 locator: String::new(),
             },
@@ -727,7 +778,7 @@ impl GraphNames for Snapshot {
             "{ENTITY} AND (s.name = ?2 OR s.entity_no IN \
              (SELECT entity_no FROM entity WHERE qualified_name = ?3)) ORDER BY e.key LIMIT ?4"
         );
-        let rows = sqlx::query(sqlx::AssertSqlSafe(sql))
+        let rows = sqlx::query(AssertSqlSafe(sql))
             .bind(self.syntax)
             .bind(name)
             .bind(qualified_name)
@@ -759,7 +810,7 @@ impl GraphNames for Snapshot {
     async fn entity_infos(&mut self, keys: &[EntityKey]) -> GraphResult<Vec<EntityInfo>> {
         let numbers: Vec<i64> = self.entity_numbers(keys).await?.into_keys().collect();
         let sql = format!("{ENTITY} AND s.entity_no IN (SELECT value FROM json_each(?2))");
-        let rows = sqlx::query(sqlx::AssertSqlSafe(sql))
+        let rows = sqlx::query(AssertSqlSafe(sql))
             .bind(self.syntax)
             .bind(list(&numbers))
             .fetch_all(&mut *self.transaction)

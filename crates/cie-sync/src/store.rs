@@ -3,7 +3,10 @@
 use crate::facts::CheckedFacts;
 use crate::index::numbers;
 use async_trait::async_trait;
-use cie_core::{ChunkId, Fingerprint, Gap, IndexCoverage, RevisionId, Stage, TenantScope};
+use cie_core::{
+    ChunkId, Evidence, Fingerprint, Gap, IndexCoverage, Relationship, RevisionId, Stage,
+    TenantScope,
+};
 use cie_indexing::{EmbeddingProvider, SpaceId, SpaceStatus, VectorStore};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
@@ -64,6 +67,27 @@ impl StageResult {
         let same = |own: &Option<String>, other| own.is_none() || own == other;
         same(&self.code, &syntax.code) && same(&self.texts, &syntax.texts)
     }
+}
+
+/// When and for which revision a stage ran.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Run {
+    pub number: i64,
+    /// Another one than the revision that is asked about if its result was taken over.
+    pub revision: RevisionId,
+    /// Milliseconds since 1970.
+    pub time: i64,
+}
+
+/// Everything that is known about where a relationship comes from (ADR 0024, section 5).
+#[derive(Debug, Clone, PartialEq)]
+pub struct FactRecord {
+    pub relationship: Relationship,
+    pub evidence: Vec<Evidence>,
+    /// The run that found it, and what it was given.
+    pub run: Run,
+    pub input: StageInput,
+    pub is_final: bool,
 }
 
 /// What the owner of a project has set.

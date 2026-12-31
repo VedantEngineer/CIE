@@ -33,7 +33,7 @@ pub fn stage_no(stage: Stage) -> i64 {
 struct Numbers {
     entities: HashMap<EntityKey, i64>,
     kinds: HashMap<String, i64>,
-    origins: HashMap<(String, u8, String, String), i64>,
+    origins: HashMap<(String, u8, [String; 4]), i64>,
 }
 
 impl Numbers {
@@ -70,25 +70,25 @@ impl Numbers {
         connection: &mut SqliteConnection,
         evidence: &cie_sync::SetEvidence,
     ) -> Result<i64> {
+        let producer = evidence.producer.clone();
+        let verifier = evidence.verifier.clone().map(|v| (v.name, v.version));
+        let verifier = verifier.unwrap_or_default();
         let origin = (
             json(&evidence.method)?,
             evidence.grade.rank(),
-            evidence.producer.name.clone(),
-            evidence.producer.version.clone(),
+            [producer.name, producer.version, verifier.0, verifier.1],
         );
         if let Some(number) = self.origins.get(&origin) {
             return Ok(*number);
         }
-        let sql = "INSERT INTO origin (method, grade, producer, producer_version) \
-                   VALUES (?, ?, ?, ?) ON CONFLICT (method, grade, producer, producer_version) \
+        let sql = "INSERT INTO origin (method, grade, producer, producer_version, verifier, \
+                   verifier_version) VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT \
                    DO UPDATE SET grade = excluded.grade RETURNING origin_no";
-        let number = sqlx::query_scalar(sql)
-            .bind(&origin.0)
-            .bind(origin.1)
-            .bind(&origin.2)
-            .bind(&origin.3)
-            .fetch_one(connection)
-            .await?;
+        let mut query = sqlx::query_scalar(sql).bind(&origin.0).bind(origin.1);
+        for name in &origin.2 {
+            query = query.bind(name);
+        }
+        let number = query.fetch_one(connection).await?;
         self.origins.insert(origin, number);
         Ok(number)
     }
@@ -281,13 +281,15 @@ async fn insert_set(
 }
 
 /// Stores a result in place of an earlier one, or gives `None` if that one stays because only it
-/// is final. `space` is 0 for all stages but the vectors.
+/// is final. `space` is 0 for all stages but the vectors. `run` is the one that computed it, if
+/// that was not just now.
 pub async fn insert_result(
     connection: &mut SqliteConnection,
     revision: i64,
     stage: Stage,
     space: i64,
     result: &StageResult,
+    run: Option<i64>,
 ) -> Result<Option<i64>> {
     if !result.is_final
         && let Some((_, old)) = load_result(connection, revision, stage, space).await?
@@ -318,9 +320,18 @@ pub async fn insert_result(
         .bind(space)
         .execute(&mut *connection)
         .await?;
+    let run = match run {
+        Some(run) => run,
+        None => {
+            let sql = "INSERT INTO run (revision, time) \
+                       SELECT id, ? FROM revision WHERE revision_no = ? RETURNING run_no";
+            let query = sqlx::query_scalar(sql).bind(now()).bind(revision);
+            query.fetch_one(&mut *connection).await?
+        }
+    };
     let sql = "INSERT INTO result \
                (revision_no, stage, space_no, numbers, input, code, texts, final, coverage, \
-                time) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING result_no";
+                run_no) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING result_no";
     let query = sqlx::query_scalar(sql)
         .bind(revision)
         .bind(stage_no(stage))
@@ -331,7 +342,7 @@ pub async fn insert_result(
         .bind(texts)
         .bind(result.is_final)
         .bind(json(&result.coverage)?)
-        .bind(now());
+        .bind(run);
     Ok(Some(query.fetch_one(connection).await?))
 }
 
@@ -387,7 +398,7 @@ async fn publish(
     // Compared here, so that no change can come between the comparison and the result.
     result.is_final &= settings::load(&mut transaction).await?.number == settings;
     let revision = known_revision(&mut transaction, revision).await?;
-    let result = insert_result(&mut transaction, revision, facts.stage(), 0, &result).await?;
+    let result = insert_result(&mut transaction, revision, facts.stage(), 0, &result, None).await?;
     let Some(result) = result else { return Ok(()) };
     for hash in facts.sets().keys() {
         let set = set_no(&mut transaction, hash).await?;
@@ -441,24 +452,26 @@ async fn take_over(
 ) -> Result<bool> {
     let mut transaction = project.write().await?;
     let revision = known_revision(&mut transaction, revision).await?;
-    let sql = "SELECT revision_no FROM result \
+    let sql = "SELECT revision_no, run_no FROM result \
                WHERE input = ? AND stage = ? AND numbers = ? AND code = ? AND final = 1 \
-               ORDER BY time DESC LIMIT 1";
-    let from: Option<i64> = sqlx::query_scalar(sql)
+               ORDER BY run_no DESC LIMIT 1";
+    let from: Option<(i64, i64)> = sqlx::query_as(sql)
         .bind(bytes(&input.hash)?)
         .bind(stage_no(stage))
         .bind(&input.numbers)
         .bind(bytes(code)?)
         .fetch_optional(&mut *transaction)
         .await?;
-    let Some(from) = from else { return Ok(false) };
+    let Some((from, run)) = from else {
+        return Ok(false);
+    };
     let Some((old, result)) = load_result(&mut transaction, from, stage, 0).await? else {
         return Ok(false);
     };
     if from == revision {
         return Ok(true);
     }
-    let new = insert_result(&mut transaction, revision, stage, 0, &result).await?;
+    let new = insert_result(&mut transaction, revision, stage, 0, &result, Some(run)).await?;
     let Some(new) = new else { return Ok(false) };
     let sql = "INSERT INTO result_set (result_no, set_no) \
                SELECT ?, set_no FROM result_set WHERE result_no = ?";

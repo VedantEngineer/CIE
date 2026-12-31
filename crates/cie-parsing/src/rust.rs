@@ -193,6 +193,7 @@ impl<'a> Extractor<'a> {
                 static_grade: Some(EvidenceGrade::Structural),
                 confidence: None,
                 producer: self.producer.clone(),
+                verifier: None,
                 revision: self.ctx.revision_id.clone(),
                 reference,
             },
