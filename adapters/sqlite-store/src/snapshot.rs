@@ -727,7 +727,8 @@ impl GraphNames for Snapshot {
             .bind(qualified_name)
             .bind(limit as i64)
             .fetch_all(&mut *self.transaction)
-            .await?;
+            .await
+            .map_err(StoreError::from)?;
         Ok(rows.iter().map(info).collect::<Result<_>>()?)
     }
 
@@ -737,10 +738,11 @@ impl GraphNames for Snapshot {
         let rows = sqlx::query(sql)
             .bind(self.syntax)
             .fetch_all(&mut *self.transaction)
-            .await?;
+            .await
+            .map_err(StoreError::from)?;
         let read = |row: &SqliteRow| {
             let key = EntityKey::from_raw(hex(row.try_get(0)?));
-            Ok::<_, sqlx::Error>((key, row.try_get(1)?))
+            Ok::<_, StoreError>((key, row.try_get(1)?))
         };
         Ok(rows
             .iter()
@@ -755,7 +757,8 @@ impl GraphNames for Snapshot {
             .bind(self.syntax)
             .bind(list(&numbers))
             .fetch_all(&mut *self.transaction)
-            .await?;
+            .await
+            .map_err(StoreError::from)?;
         Ok(rows.iter().map(info).collect::<Result<_>>()?)
     }
 
@@ -765,9 +768,10 @@ impl GraphNames for Snapshot {
         let rows = sqlx::query(sql)
             .bind(self.revision_no)
             .fetch_all(&mut *self.transaction)
-            .await?;
+            .await
+            .map_err(StoreError::from)?;
         let read = |row: &SqliteRow| {
-            Ok::<_, sqlx::Error>(PathInfo {
+            Ok::<_, StoreError>(PathInfo {
                 path: row.try_get(0)?,
                 artifact_id: ArtifactId::from_raw(hex(row.try_get(1)?)),
                 content_hash: hex(row.try_get(2)?),
