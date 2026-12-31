@@ -2,8 +2,7 @@
 //! another Rust project instead, with its documentation as the questions.
 //! Needs rust-analyzer; skipped without it unless `CIE_REQUIRE_RUST_ANALYZER` is set.
 
-use super::db::scope;
-use super::file::{Facts, accept, publish, publish_vectors, workspace};
+use super::file::{Facts, accept, publish, publish_vectors, scope, workspace};
 use super::memory::memory;
 use super::{Project, registrations};
 use cie_core::{

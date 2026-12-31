@@ -16,8 +16,7 @@ use cie_graph::{
 };
 use cie_sqlite_store::{SqliteStore, StoreError};
 use cie_sync::{Indexer, Outcome};
-use common::db::scope;
-use common::file::{Facts, Guesses, accept, publish, write};
+use common::file::{Facts, Guesses, accept, publish, scope, write};
 use common::registrations;
 use sqlx::{Connection, SqliteConnection};
 use std::collections::BTreeSet;

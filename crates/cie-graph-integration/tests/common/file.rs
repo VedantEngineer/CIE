@@ -1,5 +1,6 @@
 //! A project file for one test, and the ways to fill it.
 
+use cie_core::ids::{derive_project_id, derive_tenant_id};
 use cie_core::{
     EntityKey, ExtractionBatch, IndexCoverage, ProducerRef, RevisionId, RevisionRef, Stage,
     TenantScope,
@@ -52,6 +53,12 @@ impl SemanticProvider for Guesses {
         self.runs.fetch_add(1, Ordering::Relaxed);
         Ok(resolve(input, &[], &self.id()))
     }
+}
+
+pub fn scope(name: &str) -> TenantScope {
+    let tenant = derive_tenant_id(&format!("{name}-tenant"));
+    let project = derive_project_id(&tenant, &format!("{name}-project"));
+    TenantScope::new(tenant, project)
 }
 
 pub fn workspace() -> RevisionRef {

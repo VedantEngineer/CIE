@@ -13,8 +13,7 @@ use cie_retrieval::{
 };
 use cie_sqlite_store::SqliteStore;
 use cie_sync::{EmbeddingOutcome, IndexReport, Indexer, SyncStore};
-use common::db::scope;
-use common::file::{Guesses, accept, workspace, write};
+use common::file::{Guesses, accept, scope, workspace, write};
 use sqlx::{Connection, SqliteConnection};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};

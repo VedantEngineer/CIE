@@ -12,8 +12,7 @@ use cie_graph::filter_relationships;
 use cie_sqlite_store::{SqliteStore, StoreError};
 use cie_sync::Outcome;
 use common::Project;
-use common::db::scope;
-use common::file::{Facts, Guesses, accept, publish, write};
+use common::file::{Facts, Guesses, accept, publish, scope, write};
 use std::path::Path;
 
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;

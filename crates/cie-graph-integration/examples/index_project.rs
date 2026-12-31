@@ -23,7 +23,7 @@ use cie_semantic::process::ProcessLimits;
 use cie_semantic::{RustAnalyzerProvider, SemanticProvider};
 use cie_sqlite_store::SqliteStore;
 use cie_sync::Indexer;
-use common::{db::scope, edges, registrations};
+use common::{edges, file::scope, registrations};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::time::Instant;

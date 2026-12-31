@@ -1,6 +1,5 @@
 //! A PostgreSQL database for one test: `TEST_DATABASE_URL`, or a container.
 
-use cie_core::ids::{derive_project_id, derive_tenant_id};
 use cie_core::{RevisionId, TenantScope};
 use cie_graph::{PostgresIngestionStore, migrate};
 use cie_ingestion::{
@@ -117,12 +116,6 @@ impl Drop for EphemeralPg {
             let _ = Command::new("docker").args(["rm", "-f", id]).output();
         }
     }
-}
-
-pub fn scope(name: &str) -> TenantScope {
-    let tenant = derive_tenant_id(&format!("{name}-tenant"));
-    let project = derive_project_id(&tenant, &format!("{name}-project"));
-    TenantScope::new(tenant, project)
 }
 
 /// Ingests a directory and returns its revision and files.
