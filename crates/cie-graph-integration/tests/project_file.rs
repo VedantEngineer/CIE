@@ -21,8 +21,8 @@ use cie_retrieval::{Needed, Snapshot as _};
 use cie_semantic::process::ProcessLimits;
 use cie_semantic::{RustAnalyzerProvider, SemanticProvider};
 use cie_sqlite_store::SqliteStore;
-use cie_sync::{CheckInput, Indexer, Outcome, SyncStore, check};
-use common::file::{Guesses, scope};
+use cie_sync::{CheckInput, Indexer, Outcome, ProjectSettings, SyncStore, check};
+use common::file::{During, Guesses, scope};
 use common::registrations;
 use sqlx::{ConnectOptions, Connection};
 use std::collections::BTreeMap;
@@ -268,7 +268,7 @@ async fn a_document_does_not_start_the_semantic_stage_but_a_download_does() -> T
     assert_eq!(bench.callers("demo::a").await.unwrap(), ["demo::user"]);
     assert_eq!(everything(&bench, &second).await, fresh(&bench).await);
 
-    *bench.provider.computer.lock().unwrap() = Known::Value("1.94".into());
+    bench.provider.set_computer(Known::Value("1.94".into()));
     let (_, syntax, semantic) = bench.save().await;
     assert_eq!((syntax, semantic), (Outcome::Present, Outcome::Computed));
     assert_ne!(first, second);
@@ -389,6 +389,95 @@ async fn an_update_of_the_tool_is_noticed_while_the_program_runs() -> Test {
     Ok(())
 }
 
+/// Whatever happens during a run and is over at its end, the result may be a mixture.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_change_during_a_run_makes_its_result_not_final() -> Test {
+    let value = |text: &str| Known::Value(text.to_owned());
+    let store = |bench: &Bench| (bench.store.clone(), bench.scope.clone());
+    type Case<'a> = (&'a str, Box<dyn Fn(&Bench) -> During + 'a>);
+    let cases: Vec<Case> = vec![
+        (
+            "changed and changed back",
+            Box::new(|_| {
+                Box::new(move |computer| {
+                    computer.set_computer(value("2"));
+                    computer.set_computer(value("1"));
+                })
+            }),
+        ),
+        (
+            "changed back only after the run",
+            Box::new(|_| Box::new(move |computer| computer.set_computer(value("2")))),
+        ),
+        (
+            "a setting of the project",
+            Box::new(|bench| {
+                let (store, scope) = store(bench);
+                Box::new(move |_| {
+                    let change = async {
+                        let now = SyncStore::settings(&store, &scope).await.unwrap();
+                        store.force_run(&scope, now.number).await.unwrap();
+                    };
+                    let runtime = tokio::runtime::Handle::current();
+                    tokio::task::block_in_place(|| runtime.block_on(change));
+                })
+            }),
+        ),
+    ];
+    for (name, during) in cases {
+        let bench = Bench::new();
+        bench.provider.set_computer(value("1"));
+        bench.write("src/lib.rs", "pub fn a() {}\npub fn user() { a(); }\n");
+        *bench.provider.during.lock().unwrap() = Some(during(&bench));
+        let (revision, ..) = bench.save().await;
+        assert_eq!(
+            bench.callers("demo::a").await.unwrap(),
+            ["demo::user"],
+            "{name}"
+        );
+        let stored = SyncStore::result(&bench.store, &bench.scope, &revision, Stage::Semantic);
+        assert!(!stored.await?.expect("published").is_final, "{name}");
+        bench.provider.set_computer(value("1"));
+        let (.., semantic) = bench.save().await;
+        assert_eq!(semantic, Outcome::Computed, "{name}");
+        let (.., semantic) = bench.save().await;
+        assert_eq!(semantic, Outcome::Present, "{name}");
+    }
+
+    // A value that nobody can read may have changed.
+    let bench = Bench::new();
+    bench.provider.set_computer(Known::Unknown);
+    bench.write("src/lib.rs", "pub fn a() {}\n");
+    bench.save().await;
+    let (.., semantic) = bench.save().await;
+    assert_eq!(semantic, Outcome::Computed);
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_run_can_be_forced_but_not_with_old_settings() -> Test {
+    let bench = Bench::new();
+    bench.write("src/lib.rs", "pub fn a() {}\n");
+    bench.save().await;
+    let old = SyncStore::settings(&bench.store, &bench.scope).await?;
+    let new = bench.store.force_run(&bench.scope, old.number).await?;
+    assert_eq!(new, SyncStore::settings(&bench.store, &bench.scope).await?);
+    assert!(new.number > old.number);
+    // Two changes at the same time: the second one has read the old settings.
+    assert!(
+        bench
+            .store
+            .force_run(&bench.scope, old.number)
+            .await
+            .is_err()
+    );
+    let (_, syntax, semantic) = bench.save().await;
+    assert_eq!((syntax, semantic), (Outcome::Present, Outcome::Computed));
+    let (.., semantic) = bench.save().await;
+    assert_eq!(semantic, Outcome::Present);
+    Ok(())
+}
+
 #[tokio::test]
 async fn a_result_that_is_not_final_never_replaces_a_final_one() -> Test {
     let bench = Bench::new();
@@ -408,12 +497,12 @@ async fn a_result_that_is_not_final_never_replaces_a_final_one() -> Test {
     })?;
     let mut worse = stored(Stage::Semantic).await?.expect("indexed");
     worse.is_final = false;
-    SyncStore::publish(&bench.store, &bench.scope, &revision, &worse, &nothing).await?;
+    SyncStore::publish(&bench.store, &bench.scope, &revision, &worse, &nothing, 1).await?;
     assert!(stored(Stage::Semantic).await?.expect("kept").is_final);
     assert_eq!(bench.callers("demo::a").await.unwrap(), ["demo::user"]);
     // With another input, the final one is out of date and goes.
     worse.input.hash = "0".repeat(64);
-    SyncStore::publish(&bench.store, &bench.scope, &revision, &worse, &nothing).await?;
+    SyncStore::publish(&bench.store, &bench.scope, &revision, &worse, &nothing, 1).await?;
     assert!(!stored(Stage::Semantic).await?.expect("replaced").is_final);
     Ok(())
 }
@@ -656,7 +745,8 @@ async fn walkdir_answers_from_the_file_what_was_found() -> Test {
     let Some(provider) = rust_analyzer() else {
         return Ok(());
     };
-    let trusted: Vec<ProducerRegistration> = registrations(provider.observe(&[], 0)?.producer());
+    let trusted: Vec<ProducerRegistration> =
+        registrations(provider.observe(&[], 0)?.input.producer());
     let s = scope("whole");
     let data = tempfile::tempdir()?;
     let store = SqliteStore::new(data.path());
@@ -671,6 +761,12 @@ async fn walkdir_answers_from_the_file_what_was_found() -> Test {
         trusted: &trusted,
     };
     indexer.index(&s, &revision).await?;
+    // Nothing that the run itself does may look like a change from outside.
+    let again = indexer.index(&s, &revision).await?;
+    assert_eq!(
+        (again.syntax, again.semantic),
+        (Outcome::Present, Outcome::Present)
+    );
     assert_eq!(store.check(&s).await?, Vec::<String>::new());
     store.close().await;
 

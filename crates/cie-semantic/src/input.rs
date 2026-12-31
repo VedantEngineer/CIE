@@ -6,6 +6,8 @@ use crate::provider::{ProjectFile, SemanticError};
 use cie_core::{Content, Fingerprint, Known, ProducerRef, Sorted};
 use serde::Serialize;
 use std::collections::BTreeSet;
+use std::path::PathBuf;
+use std::time::SystemTime;
 
 /// A program that finds facts, as it names itself.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -95,6 +97,26 @@ impl SemanticInput {
     /// Whether something could not be read. The result is then not final.
     pub fn has_unknown(&self) -> bool {
         self.computer.has_unknown()
+    }
+}
+
+/// When something was last changed, for what CIE can neither copy nor hold still. Compared before
+/// and after a run, they show a change that was taken back. They are no part of the input: a
+/// folder that was only copied would make good results useless.
+pub type Marks = Sorted<PathBuf, Known<SystemTime>>;
+
+/// What a run uses, and the marks from when this was looked up.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Observation {
+    pub input: SemanticInput,
+    pub marks: Marks,
+}
+
+impl Observation {
+    /// Whether a run between the two used nothing but this input, as far as CIE can see.
+    pub fn held_until(&self, after: &Self) -> bool {
+        let unknown = self.input.has_unknown() || self.marks.values().any(Known::is_unknown);
+        self == after && !unknown
     }
 }
 

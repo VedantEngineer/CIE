@@ -1,7 +1,7 @@
 //! Runs `rust-analyzer scip` on a private copy of a revision (ADR 0014, ADR 0016).
 
 use crate::computer;
-use crate::input::{SemanticInput, Tool, needed_files};
+use crate::input::{Observation, SemanticInput, Tool, needed_files};
 use crate::process::{CommandRunner, ProcessError, ProcessLimits};
 use crate::scip::Index;
 use cie_core::{Content, DuplicateKey, Known, Sorted};
@@ -50,7 +50,10 @@ pub trait SemanticProvider: Send + Sync {
         &self,
         project: &[ProjectFile],
         forced_runs: u64,
-    ) -> Result<SemanticInput, SemanticError>;
+    ) -> Result<Observation, SemanticError>;
+
+    /// The same after a run with `before`: every value and mark is looked up again.
+    fn observe_again(&self, before: &Observation) -> Result<Observation, SemanticError>;
 
     /// Uses nothing but `input`. Gives one index for each platform it looked at.
     fn analyze(&self, input: &SemanticInput) -> Result<Vec<Index>, SemanticError>;
@@ -93,6 +96,36 @@ impl RustAnalyzerProvider {
         self
     }
 
+    fn look(
+        &self,
+        files: Sorted<String, Content>,
+        toolchain: Known<String>,
+        forced_runs: u64,
+    ) -> Result<Observation, SemanticError> {
+        let (version, computer) = std::thread::scope(|scope| {
+            let version = scope.spawn(|| self.version(&toolchain));
+            let computer = computer::look_up(&files, toolchain.clone(), &self.limits);
+            let version = version.join();
+            (
+                version.unwrap_or_else(|panic| std::panic::resume_unwind(panic)),
+                computer,
+            )
+        });
+        let (computer, marks) = computer?;
+        let input = SemanticInput {
+            files,
+            indexer: Tool {
+                name: RUST_ANALYZER_PRODUCER.to_owned(),
+                version: version?,
+            },
+            platforms: self.targets.clone(),
+            limits: self.limits.clone(),
+            computer,
+            forced_runs,
+        };
+        Ok(Observation { input, marks })
+    }
+
     fn index_target(&self, input: &SemanticInput, target: &str) -> Result<Index, SemanticError> {
         let temp = tempfile::tempdir()?;
         let root = temp.path().join("project");
@@ -127,29 +160,15 @@ impl SemanticProvider for RustAnalyzerProvider {
         &self,
         project: &[ProjectFile],
         forced_runs: u64,
-    ) -> Result<SemanticInput, SemanticError> {
-        let files = needed_files(project)?;
+    ) -> Result<Observation, SemanticError> {
         let toolchain = computer::active_toolchain(&self.limits);
-        let (version, computer) = std::thread::scope(|scope| {
-            let version = scope.spawn(|| self.version(&toolchain));
-            let computer = computer::look_up(&files, toolchain.clone(), &self.limits);
-            let version = version.join();
-            (
-                version.unwrap_or_else(|panic| std::panic::resume_unwind(panic)),
-                computer,
-            )
-        });
-        Ok(SemanticInput {
-            files,
-            indexer: Tool {
-                name: RUST_ANALYZER_PRODUCER.to_owned(),
-                version: version?,
-            },
-            platforms: self.targets.clone(),
-            limits: self.limits.clone(),
-            computer: computer?,
-            forced_runs,
-        })
+        self.look(needed_files(project)?, toolchain, forced_runs)
+    }
+
+    fn observe_again(&self, before: &Observation) -> Result<Observation, SemanticError> {
+        let input = &before.input;
+        let toolchain = input.computer.toolchain.clone();
+        self.look(input.files.clone(), toolchain, input.forced_runs)
     }
 
     /// One index for each target, in order. They run at the same time, each with its

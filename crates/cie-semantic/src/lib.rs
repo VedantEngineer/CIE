@@ -13,7 +13,7 @@ pub mod provider;
 pub mod resolve;
 pub mod scip;
 
-pub use input::{Computer, LockedPackage, SemanticInput, Tool};
+pub use input::{Computer, LockedPackage, Marks, Observation, SemanticInput, Tool};
 pub use provider::{ProjectFile, RustAnalyzerProvider, SemanticError, SemanticProvider};
 pub use resolve::{
     ParsedProject, RESOLVER_NUMBER, SemanticFile, SemanticOutput, SemanticStats, index_coverage,

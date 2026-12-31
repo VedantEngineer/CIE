@@ -169,7 +169,7 @@ impl Bench {
                 project.documents = Default::default();
             }
             if semantic.is_none() {
-                let input = provider.observe(&project.project_files(), 0)?;
+                let input = provider.observe(&project.project_files(), 0)?.input;
                 semantic = Some((provider.analyze(&input)?, input.producer()));
             }
             let (indexes, indexer) = semantic.as_ref().expect("just indexed");
@@ -443,7 +443,7 @@ pub async fn search_quality(embedder: Arc<dyn EmbeddingProvider>, about: Value) 
         return record(
             &model,
             dataset,
-            &provider.observe(&[], 0)?.producer().to_string(),
+            &provider.observe(&[], 0)?.input.producer().to_string(),
             vec![set],
         );
     }
@@ -549,7 +549,7 @@ pub async fn search_quality(embedder: Arc<dyn EmbeddingProvider>, about: Value) 
         "project": "walkdir",
         "content_hash": revision_of(&full.project),
     });
-    let provider = provider.observe(&[], 0)?.producer().to_string();
+    let provider = provider.observe(&[], 0)?.input.producer().to_string();
     record(&model, dataset, &provider, vec![tasks, documentation])?;
     // The first baseline was 0.351; word search has no reason to get worse.
     assert!(labelled[0].recall_10 > 0.34, "{:?}", labelled[0]);

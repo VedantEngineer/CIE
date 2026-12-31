@@ -122,7 +122,7 @@ fn indexing_never_runs_project_code() {
         bytes: text.as_bytes(),
     });
     let provider = provider.with_targets([DEFAULT_TARGETS[0]]);
-    let input = provider.observe(&files, 0).expect("input");
+    let input = provider.observe(&files, 0).expect("input").input;
     let index = provider.analyze(&input);
     let index = index.expect("index").remove(0);
     assert!(!mark("build").exists(), "the build script ran");
@@ -144,7 +144,8 @@ fn walkdir_relationships_match_the_labels() {
     let started = std::time::Instant::now();
     let input = provider
         .observe(&project.project_files(), 0)
-        .expect("input");
+        .expect("input")
+        .input;
     let indexes = provider.analyze(&input).expect("index");
     let indexed = started.elapsed();
     let started = std::time::Instant::now();

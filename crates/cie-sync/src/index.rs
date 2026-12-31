@@ -13,7 +13,7 @@ use cie_evidence::ProducerRegistration;
 use cie_indexing::{Chunk, EmbeddingProvider, SpaceStatus, embed_missing};
 use cie_ingestion::{IngestionError, RevisionStore, content_hash};
 use cie_parsing::ParseLimits;
-use cie_semantic::{ProjectFile, SemanticError, SemanticInput, SemanticProvider, resolve};
+use cie_semantic::{Observation, ProjectFile, SemanticError, SemanticProvider, resolve};
 use std::collections::BTreeMap;
 use thiserror::Error;
 
@@ -146,6 +146,8 @@ impl<S: SyncStore + RevisionStore> Indexer<'_, S> {
     ) -> Result<IndexReport, SyncError> {
         let listed = RevisionStore::files(self.store, scope, revision).await?;
         let listed = listed.ok_or_else(|| SyncError::UnknownRevision(revision.clone()))?;
+        // Read before everything else, because whoever changes them wants this run to know.
+        let settings = self.store.settings(scope).await?;
         let syntax_input = StageInput::of(
             Stage::Syntax,
             &SyntaxInput {
@@ -173,15 +175,17 @@ impl<S: SyncStore + RevisionStore> Indexer<'_, S> {
                 .present_vectors(scope, revision, syntax.texts.as_deref())
                 .await?
         {
-            let input = self.provider.observe(&project_files(&files), 0)?;
-            if semantic.input == StageInput::of(Stage::Semantic, &input) {
+            let before = self
+                .provider
+                .observe(&project_files(&files), settings.forced_runs)?;
+            if semantic.input == StageInput::of(Stage::Semantic, &before.input) {
                 return Ok(IndexReport {
                     syntax: Outcome::Present,
                     vectors,
                     semantic: Outcome::Present,
                 });
             }
-            observed = Some(input);
+            observed = Some(before);
         }
 
         let repository = self.store.repository_name(scope, revision).await?;
@@ -216,8 +220,15 @@ impl<S: SyncStore + RevisionStore> Indexer<'_, S> {
         let syntax = match present.filter(same) {
             Some(_) => Outcome::Present,
             None => {
-                self.publish_syntax(&project, &chunks, &ids, syntax_input, found.clone())
-                    .await?;
+                self.publish_syntax(
+                    &project,
+                    &chunks,
+                    &ids,
+                    syntax_input,
+                    found.clone(),
+                    settings.number,
+                )
+                .await?;
                 Outcome::Computed
             }
         };
@@ -225,11 +236,13 @@ impl<S: SyncStore + RevisionStore> Indexer<'_, S> {
             Some(vectors) => vectors,
             None => self.publish_vectors(&project, &texts, all).await?,
         };
-        let input = match observed {
-            Some(input) => input,
-            None => self.provider.observe(&project.project_files(), 0)?,
+        let before = match observed {
+            Some(before) => before,
+            None => self
+                .provider
+                .observe(&project.project_files(), settings.forced_runs)?,
         };
-        let semantic_input = StageInput::of(Stage::Semantic, &input);
+        let semantic_input = StageInput::of(Stage::Semantic, &before.input);
         let fits = |result: StageResult| result.input == semantic_input && result.code == found.0;
         if semantic.is_some_and(fits) {
             return Ok(IndexReport {
@@ -252,7 +265,7 @@ impl<S: SyncStore + RevisionStore> Indexer<'_, S> {
                 semantic: Outcome::TakenOver,
             });
         }
-        self.publish_semantic(&project, &ids, &known, &input, code)
+        self.publish_semantic(&project, &ids, &known, &before, code, settings.number)
             .await?;
         Ok(IndexReport {
             syntax,
@@ -358,6 +371,7 @@ impl<S: SyncStore + RevisionStore> Indexer<'_, S> {
         files: &BTreeMap<String, ArtifactId>,
         input: StageInput,
         (code, texts): (Option<String>, Option<String>),
+        settings: i64,
     ) -> Result<(), SyncError> {
         let mut batch = project.batch.clone();
         batch.entities.extend(project.documents.entities.clone());
@@ -385,9 +399,9 @@ impl<S: SyncStore + RevisionStore> Indexer<'_, S> {
                 index: None,
             },
         };
-        let publish = self
-            .store
-            .publish(&project.scope, &project.revision, &result, &facts);
+        let publish =
+            self.store
+                .publish(&project.scope, &project.revision, &result, &facts, settings);
         Ok(publish.await?)
     }
 
@@ -396,16 +410,14 @@ impl<S: SyncStore + RevisionStore> Indexer<'_, S> {
         project: &Project,
         files: &BTreeMap<String, ArtifactId>,
         known: &BTreeMap<EntityKey, Entity>,
-        input: &SemanticInput,
+        before: &Observation,
         code: String,
+        settings: i64,
     ) -> Result<(), SyncError> {
+        let input = &before.input;
         let indexes = self.provider.analyze(input)?;
+        let after = self.provider.observe_again(before)?;
         let out = project.with_input(|parsed| resolve(parsed, &indexes, &input.producer()));
-        // What it depends on can have changed while it ran, such as a download.
-        let after = self
-            .provider
-            .observe(&project.project_files(), input.forced_runs)?;
-        let unchanged = after == *input && !input.has_unknown();
         let symbols = out.batch.entities.iter().filter_map(|entity| {
             let symbol = entity.symbol.clone()?;
             Some((entity.key.clone(), symbol))
@@ -427,7 +439,7 @@ impl<S: SyncStore + RevisionStore> Indexer<'_, S> {
         })?;
         let result = StageResult {
             input: StageInput::of(Stage::Semantic, input),
-            is_final: project.is_final() && unchanged,
+            is_final: project.is_final() && before.held_until(&after),
             code: Some(code),
             texts: None,
             coverage: StageCoverage {
@@ -435,9 +447,9 @@ impl<S: SyncStore + RevisionStore> Indexer<'_, S> {
                 index: Some(project.coverage(&out.stats)),
             },
         };
-        let publish = self
-            .store
-            .publish(&project.scope, &project.revision, &result, &facts);
+        let publish =
+            self.store
+                .publish(&project.scope, &project.revision, &result, &facts, settings);
         Ok(publish.await?)
     }
 }

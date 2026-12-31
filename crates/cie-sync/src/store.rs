@@ -65,8 +65,29 @@ impl StageResult {
     }
 }
 
+/// What the owner of a project has set.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Settings {
+    /// Raised by each change.
+    pub number: i64,
+    /// An input of the semantic stage.
+    pub forced_runs: u64,
+}
+
+/// Changes the settings of a project. Kept apart from `SyncStore`, because a program that only
+/// runs stages must not do this (ADR 0024, section 6). Each change names the number of the
+/// settings that the caller has read, and is refused if they have changed since.
+#[async_trait]
+pub trait ProjectSettings: Send + Sync {
+    /// Lets the semantic stage run again for every revision that is indexed from now on, for
+    /// changes on the computer that CIE cannot see (ADR 0024, section 2).
+    async fn force_run(&self, scope: &TenantScope, expected: i64) -> StoreResult<Settings>;
+}
+
 #[async_trait]
 pub trait SyncStore: VectorStore {
+    async fn settings(&self, scope: &TenantScope) -> StoreResult<Settings>;
+
     /// The result of the syntax or the semantic stage.
     async fn result(
         &self,
@@ -77,13 +98,15 @@ pub trait SyncStore: VectorStore {
 
     /// Stores the sets that are new, then the result in one step. It replaces an earlier one
     /// of the same revision and stage, but a result that is not final never replaces a final one
-    /// with the same input, built on the same.
+    /// with the same input, built on the same. `settings` is the number from before the run. If
+    /// it is no longer the present one, the result is stored as not final.
     async fn publish(
         &self,
         scope: &TenantScope,
         revision: &RevisionId,
         result: &StageResult,
         facts: &CheckedFacts,
+        settings: i64,
     ) -> StoreResult<()>;
 
     /// Gives the revision the sets of a final result with the same input, if there is one.

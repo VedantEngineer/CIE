@@ -2,7 +2,8 @@
 
 use cie_core::ids::{derive_project_id, derive_tenant_id};
 use cie_core::{
-    EntityKey, ExtractionBatch, IndexCoverage, Known, RevisionId, RevisionRef, Stage, TenantScope,
+    Content, EntityKey, ExtractionBatch, IndexCoverage, Known, RevisionId, RevisionRef, Sorted,
+    Stage, TenantScope,
 };
 use cie_evidence::ProducerRegistration;
 use cie_indexing::{Chunk, EmbeddingProvider, embed_missing};
@@ -13,13 +14,16 @@ use cie_ingestion::{
 use cie_semantic::input::needed_files;
 use cie_semantic::process::ProcessLimits;
 use cie_semantic::scip::Index;
-use cie_semantic::{Computer, ProjectFile, SemanticError, SemanticInput, SemanticProvider, Tool};
+use cie_semantic::{
+    Computer, Observation, ProjectFile, SemanticError, SemanticInput, SemanticProvider, Tool,
+};
 use cie_sqlite_store::SqliteStore;
 use cie_sync::{CheckInput, StageCoverage, StageInput, StageResult, SyncStore, check, numbers};
 use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::{Duration, SystemTime};
 
 type AnyResult<T> = Result<T, Box<dyn std::error::Error>>;
 
@@ -27,9 +31,14 @@ type AnyResult<T> = Result<T, Box<dyn std::error::Error>>;
 pub struct Guesses {
     pub runs: AtomicUsize,
     pub version: Mutex<String>,
-    /// Something on the computer.
-    pub computer: Mutex<Known<String>>,
+    computer: Mutex<Known<String>>,
+    /// When `computer` was last changed.
+    changed: Mutex<Known<SystemTime>>,
+    /// Happens while it runs.
+    pub during: Mutex<Option<During>>,
 }
+
+pub type During = Box<dyn Fn(&Guesses) + Send>;
 
 impl Default for Guesses {
     fn default() -> Self {
@@ -37,18 +46,24 @@ impl Default for Guesses {
             runs: AtomicUsize::new(0),
             version: Mutex::new("1".into()),
             computer: Mutex::new(Known::Absent),
+            changed: Mutex::new(Known::Absent),
+            during: Mutex::new(None),
         }
     }
 }
 
-impl SemanticProvider for Guesses {
-    fn observe(
-        &self,
-        project: &[ProjectFile],
-        forced: u64,
-    ) -> Result<SemanticInput, SemanticError> {
-        Ok(SemanticInput {
-            files: needed_files(project)?,
+impl Guesses {
+    /// Changes something on the computer.
+    pub fn set_computer(&self, value: Known<String>) {
+        *self.computer.lock().unwrap() = value;
+        let mut changed = self.changed.lock().unwrap();
+        let time = changed.value().copied().unwrap_or(SystemTime::UNIX_EPOCH);
+        *changed = Known::Value(time + Duration::from_secs(1));
+    }
+
+    fn look(&self, files: Sorted<String, Content>, forced_runs: u64) -> Observation {
+        let input = SemanticInput {
+            files,
             indexer: Tool {
                 name: "stand-in".into(),
                 version: self.version.lock().unwrap().clone(),
@@ -59,12 +74,28 @@ impl SemanticProvider for Guesses {
                 rust: self.computer.lock().unwrap().clone(),
                 ..Computer::unused()
             },
-            forced_runs: forced,
-        })
+            forced_runs,
+        };
+        let mark = ("computer".into(), self.changed.lock().unwrap().clone());
+        let marks = Sorted::new([mark]).unwrap();
+        Observation { input, marks }
+    }
+}
+
+impl SemanticProvider for Guesses {
+    fn observe(&self, project: &[ProjectFile], forced: u64) -> Result<Observation, SemanticError> {
+        Ok(self.look(needed_files(project)?, forced))
+    }
+
+    fn observe_again(&self, before: &Observation) -> Result<Observation, SemanticError> {
+        Ok(self.look(before.input.files.clone(), before.input.forced_runs))
     }
 
     fn analyze(&self, _: &SemanticInput) -> Result<Vec<Index>, SemanticError> {
         self.runs.fetch_add(1, Ordering::Relaxed);
+        if let Some(during) = self.during.lock().unwrap().take() {
+            during(self);
+        }
         Ok(Vec::new())
     }
 }
@@ -149,6 +180,7 @@ pub async fn publish(
         ..facts.semantic.clone()
     };
     let nothing = BTreeMap::new();
+    let settings = SyncStore::settings(store, s).await?.number;
     for (stage, batch, known, chunks, symbols) in [
         (Stage::Syntax, &facts.syntax, &nothing, facts.chunks, vec![]),
         (Stage::Semantic, &semantic, &known, &[], symbols.collect()),
@@ -178,7 +210,7 @@ pub async fn publish(
                 index: (!is_syntax).then(|| facts.coverage.clone()),
             },
         };
-        SyncStore::publish(store, s, revision, &result, &checked).await?;
+        SyncStore::publish(store, s, revision, &result, &checked, settings).await?;
     }
     Ok(())
 }

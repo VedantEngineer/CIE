@@ -15,4 +15,7 @@ pub use facts::{
 pub use index::{EmbeddingOutcome, IndexReport, Indexer, Outcome, SyncError, numbers};
 pub use input::{BuiltOnTexts, SyntaxInput, VectorInput};
 pub use project::Project;
-pub use store::{StageCoverage, StageInput, StageResult, StoreError, StoreResult, SyncStore};
+pub use store::{
+    ProjectSettings, Settings, StageCoverage, StageInput, StageResult, StoreError, StoreResult,
+    SyncStore,
+};

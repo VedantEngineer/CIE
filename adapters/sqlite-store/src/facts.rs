@@ -3,12 +3,13 @@
 use crate::pack::{Packed, Place, pack, pack_span};
 use crate::project::{Project, bytes, hex, json};
 use crate::revisions::{now, revision_no};
-use crate::{Result, SqliteStore, StoreError, vectors};
+use crate::{Result, SqliteStore, StoreError, settings, vectors};
 use async_trait::async_trait;
 use cie_core::{ArtifactId, ChunkId, EntityKey, RevisionId, Stage, TenantScope};
 use cie_indexing::{EmbeddingProvider, SpaceId, SpaceStatus, words_of_text};
 use cie_sync::{
-    CheckedFacts, FactSet, SET_FORMAT, SetChunk, StageInput, StageResult, StoreResult, SyncStore,
+    CheckedFacts, FactSet, SET_FORMAT, SetChunk, Settings, StageInput, StageResult, StoreResult,
+    SyncStore,
 };
 use sqlx::{Row, SqliteConnection};
 use std::collections::{BTreeMap, HashMap};
@@ -354,6 +355,7 @@ async fn publish(
     revision: &RevisionId,
     result: &StageResult,
     facts: &CheckedFacts,
+    settings: i64,
 ) -> Result<()> {
     // Each set in a transaction of its own. Nobody sees it, because no list names it.
     let mut new = Vec::new();
@@ -381,8 +383,11 @@ async fn publish(
     }
 
     let mut transaction = project.write().await?;
+    let mut result = result.clone();
+    // Compared here, so that no change can come between the comparison and the result.
+    result.is_final &= settings::load(&mut transaction).await?.number == settings;
     let revision = known_revision(&mut transaction, revision).await?;
-    let result = insert_result(&mut transaction, revision, facts.stage(), 0, result).await?;
+    let result = insert_result(&mut transaction, revision, facts.stage(), 0, &result).await?;
     let Some(result) = result else { return Ok(()) };
     for hash in facts.sets().keys() {
         let set = set_no(&mut transaction, hash).await?;
@@ -492,9 +497,16 @@ impl SyncStore for SqliteStore {
         revision: &RevisionId,
         result: &StageResult,
         facts: &CheckedFacts,
+        settings: i64,
     ) -> StoreResult<()> {
         let project = self.project(scope, false).await?;
-        Ok(publish(&project, revision, result, facts).await?)
+        Ok(publish(&project, revision, result, facts, settings).await?)
+    }
+
+    async fn settings(&self, scope: &TenantScope) -> StoreResult<Settings> {
+        let project = self.project(scope, false).await?;
+        let mut transaction = project.read().await?;
+        Ok(settings::load(&mut transaction).await?)
     }
 
     async fn take_over(

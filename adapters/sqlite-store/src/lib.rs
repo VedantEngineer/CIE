@@ -9,6 +9,7 @@ mod pack;
 mod project;
 mod revisions;
 mod search;
+mod settings;
 mod snapshot;
 mod vectors;
 
