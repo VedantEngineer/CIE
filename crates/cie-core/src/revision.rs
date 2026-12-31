@@ -125,10 +125,10 @@ pub struct RevisionRange {
 
 impl RevisionRange {
     pub fn new(start: u64, end: Option<u64>) -> Result<Self> {
-        if let Some(end) = end {
-            if start > end {
-                return Err(CieError::InvalidRevisionRange { start, end });
-            }
+        if let Some(end) = end
+            && start > end
+        {
+            return Err(CieError::InvalidRevisionRange { start, end });
         }
         Ok(Self { start, end })
     }

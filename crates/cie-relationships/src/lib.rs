@@ -272,33 +272,33 @@ pub fn validate_batch(
 
     let mut entity_kinds: BTreeMap<EntityKey, EntityKind> = opts.known_entities.clone();
     for e in &batch.entities {
-        if let Some(end) = e.valid.end {
-            if e.valid.start > end {
-                return Err(CieError::InvalidRevisionRange {
-                    start: e.valid.start,
-                    end,
-                });
-            }
+        if let Some(end) = e.valid.end
+            && e.valid.start > end
+        {
+            return Err(CieError::InvalidRevisionRange {
+                start: e.valid.start,
+                end,
+            });
         }
-        if let Some(prev) = entity_kinds.insert(e.key.clone(), e.kind.clone()) {
-            if prev != e.kind {
-                return Err(CieError::InvalidRelationship(format!(
-                    "conflicting kinds for entity {}",
-                    e.key
-                )));
-            }
+        if let Some(prev) = entity_kinds.insert(e.key.clone(), e.kind.clone())
+            && prev != e.kind
+        {
+            return Err(CieError::InvalidRelationship(format!(
+                "conflicting kinds for entity {}",
+                e.key
+            )));
         }
     }
 
     let mut merged: BTreeMap<RelationshipId, Relationship> = BTreeMap::new();
     for r in &batch.relationships {
-        if let Some(end) = r.valid.end {
-            if r.valid.start > end {
-                return Err(CieError::InvalidRevisionRange {
-                    start: r.valid.start,
-                    end,
-                });
-            }
+        if let Some(end) = r.valid.end
+            && r.valid.start > end
+        {
+            return Err(CieError::InvalidRevisionRange {
+                start: r.valid.start,
+                end,
+            });
         }
         if r.evidence.is_empty() {
             return Err(CieError::MissingEvidence(r.id.to_string()));

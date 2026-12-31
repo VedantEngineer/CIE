@@ -58,10 +58,10 @@ fn seed_corpus() -> Vec<Vec<u8>> {
     if let Ok(entries) = std::fs::read_dir(root) {
         for entry in entries.flatten() {
             let path = entry.path();
-            if path.extension().and_then(|s| s.to_str()) == Some("rs") {
-                if let Ok(bytes) = std::fs::read(path) {
-                    corpus.push(bytes);
-                }
+            if path.extension().and_then(|s| s.to_str()) == Some("rs")
+                && let Ok(bytes) = std::fs::read(path)
+            {
+                corpus.push(bytes);
             }
         }
     }

@@ -54,13 +54,13 @@ pub fn stable_entity_key(scope: &TenantScope, entity: &Entity) -> EntityKey {
 }
 
 fn validate_range(range: &RevisionRange) -> Result<(), CieError> {
-    if let Some(end) = range.end {
-        if range.start > end {
-            return Err(CieError::InvalidRevisionRange {
-                start: range.start,
-                end,
-            });
-        }
+    if let Some(end) = range.end
+        && range.start > end
+    {
+        return Err(CieError::InvalidRevisionRange {
+            start: range.start,
+            end,
+        });
     }
     Ok(())
 }

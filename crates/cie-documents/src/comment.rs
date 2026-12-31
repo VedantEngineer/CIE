@@ -50,11 +50,9 @@ pub fn content(source: &str) -> Content {
             offset += line.len();
             continue;
         }
-        if in_block {
-            if let Some(end) = rest.find("*/") {
-                rest = &rest[..end];
-                in_block = false;
-            }
+        if in_block && let Some(end) = rest.find("*/") {
+            rest = &rest[..end];
+            in_block = false;
         }
         // `rest` is a part of `line`; one space after the marker is not content.
         let rest = rest.strip_prefix(' ').unwrap_or(rest);

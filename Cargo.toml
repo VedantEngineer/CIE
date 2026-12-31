@@ -29,7 +29,7 @@ version = "0.1.0"
 edition = "2024"
 license = "UNLICENSED"
 publish = false
-rust-version = "1.85"
+rust-version = "1.94"
 
 [workspace.dependencies]
 cie-core = { path = "crates/cie-core" }

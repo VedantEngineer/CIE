@@ -323,10 +323,10 @@ impl<'a> Extractor<'a> {
                         evidence_id,
                     );
                     // Methods belong to the trait whether or not it provides a body.
-                    if child.kind() == "trait_item" {
-                        if let Some(body) = child.child_by_field_name("body") {
-                            self.emit_method_definitions(body, &qual, &key, depth + 1)?;
-                        }
+                    if child.kind() == "trait_item"
+                        && let Some(body) = child.child_by_field_name("body")
+                    {
+                        self.emit_method_definitions(body, &qual, &key, depth + 1)?;
                     }
                 }
                 "function_item" => {
@@ -651,10 +651,10 @@ impl<'a> Extractor<'a> {
             for child in node.named_children(&mut cursor) {
                 match child.kind() {
                     "function_item" => {
-                        if let Some(name_node) = child.child_by_field_name("name") {
-                            if let Ok(name) = name_node.utf8_text(text.as_bytes()) {
-                                out.push((name.to_owned(), cfg_label(child, text), child));
-                            }
+                        if let Some(name_node) = child.child_by_field_name("name")
+                            && let Ok(name) = name_node.utf8_text(text.as_bytes())
+                        {
+                            out.push((name.to_owned(), cfg_label(child, text), child));
                         }
                     }
                     "impl_item" | "trait_item" => {}
