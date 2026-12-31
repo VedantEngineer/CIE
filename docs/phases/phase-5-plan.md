@@ -25,7 +25,7 @@ index built from changes equals an index built from nothing, on every tested rev
 | 5. What changed between two revisions | CIE answers "Where did `src/tests.rs` move to?" (q10 of the benchmark). After a save, an event names the functions that changed. | 10; events in 1 | ADR 0023 (`ChangesBetween`, renames, events) |
 | 6. Deployments, and care of the file | The owner can ask about the code that runs in production, and what changed between the last two deployments. A project can be copied and restored. | 11 and 16 | ADR 0023 (deployments); ADR 0022 (copies, restoring) |
 | 7. Cleaning up | A preview shows what would go. The file no longer grows with every save. | 9; cleanings in 1 and 5 | ADR 0022 (cleaning up) |
-| 8. Measurements and report | The Phase 5 report with all numbers. The owner decides on Gate B and the merge. | Long runs of 1, 2, 5 and 6 | Section 3 |
+| 8. Measurements and report | The Phase 5 report with all numbers. The owner decides on Gate B and the merge. | Long runs of the tests of Gate B | Section 3 |
 
 What is built in each step:
 
@@ -73,8 +73,12 @@ Rules for all steps:
 - Each step can be reviewed on its own and passes all checks of CI at its end.
 - Moving code and changing what it does are separate commits, so that a changed number has one
   cause.
-- Until step 3 the old storage stays beside the new one, with its old interfaces, and both are
-  compared on the same facts.
+- **Two storages until step 3.** CIE has no users yet, only tests and the example program. No
+  code writes to both. A test gives the same input to each storage on its own and compares the
+  answers; if one of them fails, the test fails. The example uses PostgreSQL until step 2 is
+  finished, then SQLite. No index is carried over, so neither storage has to follow the other.
+- In step 2 the stages run one after another. That is only a step on the way. From step 4 on they
+  run as ADR 0021 says.
 - A step that needs tables brings its own numbered migration file. A committed one is never
   edited.
 - The owner can try each step with the example program `index_project`, which grows with the
@@ -93,7 +97,7 @@ Four tools serve several tests:
   fit together. Tests run it after each step.
 - **A clock that the test sets,** for pauses, the age of answers and the 7 days.
 
-### The tests that decide Gate B
+### The main tests of Gate B
 
 **Test 1. Incremental equals full, on random series of changes.**
 
@@ -138,24 +142,27 @@ stage waiting, running, failed, not planned and outdated. Also a function that w
 an unknown entity, no model and a failing model. *Failure:* another revision than the rule
 says, a missing note, or an empty answer where the rule demands an error.
 
-**Gate B passes** if tests 1, 2, 5 and 6 pass without exception on Windows (the laptop) and
-Linux (CI). A normal test run plays a few series, a long run by hand many more, and the report
-gives the numbers. No failing series is left out, and no run is repeated until it passes. A
-failure that cannot be corrected in this phase goes to the owner. The time limit for reading a
-file depends on how busy the computer is, so tests 1 and 2 set it high, and test 3 checks it.
+**Gate B passes** if tests 1 to 6, 8, 9 and 14 pass without exception on Windows (the laptop)
+and Linux (CI). Test 1 has fixed amounts, which may be raised but not lowered without the
+owner. A normal run plays the seeds 1 to 50 with 30 changes each. The long run before the gate
+plays the seeds 1 to 2,000 with 50 changes each, and the report names them. Test 2 plays every
+state of its projects and the last 40 commits of CIE. No failing series is left out, and no run
+is repeated until it passes. A failure that cannot be corrected in this phase goes to the
+owner. The time limit for reading a file depends on how busy the computer is, so tests 1 and 2
+set it high, and test 3 checks it.
 
 ### The other tests
 
 | # | What it does | What counts as a failure | Protects |
 |---|---|---|---|
-| 3 | **Skipped steps.** Changes each input of each stage alone, then something that is no input. The same for results of parsing kept in memory. Cuts a file short by the time limit. | The stage does not run, or runs without need. A result that was cut short is taken over, or one is published for a syntax result that was replaced meanwhile. | Skipping, inputs of the stages |
+| 3 | **Skipped steps.** Changes each input of each stage alone, then something that is no input. The same for results of parsing kept in memory. Has a case for each outcome in the table of ADR 0021, section 5: complete, gaps, cut short, input changed, failed. A changed document must not start rust-analyzer. | The stage does not run, or runs without need. An outcome is taken over, published or named other than that table says. A result is published for a syntax result that was replaced meanwhile. | Skipping, inputs of the stages |
 | 4 | **Numbers of the producers.** Keeps a hash of all facts of `repo`, `walkdir` and `revisions` for each producer, with the stand-in. | The hash changes, but the number does not | No old facts after an update of CIE |
 | 7 | **Changes and runs.** Refused change sets, a lost reply, two senders, a skipped file. Pauses of 300 ms and 2 s. Save, and type on within a second. Order of waiting revisions. A second program that hands in changes, and one that wants to run stages. A writer that blocks the others for more than 5 s. | Two runs for one unit of work, a saved mark that is lost when the same content is sent again, a started run that is dropped, a saved state without calls, rust-analyzer started by unsaved typing, old content that stays, a change of another program that is not noticed, a result lost because it had to wait, a stage lost after a restart | Changes from an editor, runs, the lock |
 | 8 | **Crash.** Kills the program before and after each transaction, also of a migration, and at random moments, then starts it again. Imitates a full disk with SQLite's limit on the size of a file. | The check of the file fails, a half-finished stage is visible, or CIE does not start after two crashes in one stage | Transactions, publishing, attempts |
 | 9 | **Cleaning up.** One case for each kind of revision that is kept or not, also a saved state whose calls are still due, and events after 7 days. Another program undoes a change between two cleaning transactions, or hands in a content that is just being removed. A stage becomes due. | A question loses its answer or gets another one, something in use goes, something unused stays, the preview was wrong, another program waits until its 5 s are over, or cleaning goes on beside a stage | What is kept |
 | 10 | **Comparisons, renames, events.** `ChangesBetween` against a comparison of two fresh indexes, in both directions. Renames that must be found: the three labelled ones with their 56, 47 and 3 functions, a renamed function, one edited while its module moved. Renames that must not be found: two equal candidates, two unrelated modules `util`. Every case in the table of events in ADR 0023. A reader who had read every event, after an update of CIE and after the same copy was restored twice. | Any difference, a missed or wrong rename, a rename without asking for guesses, shifted lines shown as a change, calls shown as removed that were only not compared, a list that was cut without saying so, a reader who does not notice that events began anew | ADR 0023 |
-| 11 | **Deployments.** Records that arrive late, twice, in the wrong order or without an end, records that must be refused, and a repetition that lacks a known end. A commit that is not indexed. | A wrong end, two records for one deployment, `DEPLOYED_IN` without asking for it or at another commit, a record lost by cleaning or a new index | Deployment records |
-| 12 | **The project file.** Two tenants with projects of the same name, a file put in another tenant's place, identifiers that are not 64 hexadecimal digits, a folder that is a link, network drives and unknown file systems (Windows and Linux), a connection without the right settings, a question about a project without a file, the settings. An older file, a file from a newer CIE, an older CIE that holds the lock, two programs with other numbers in their code, a migration while another program has the project open. The program with the lock is killed, and another takes over. A long question delays emptying the `-wal`. Damages a file in every way that the check must notice. | Any access to another project's data, a question that creates a file, a newer or damaged file that is written to, files and records lost by a migration, a damage that is not named | One file for each project, migrations, the check |
+| 11 | **Deployments.** Records that arrive late, twice, in the wrong order or without an end, records that must be refused, and a repetition that lacks a known end. A commit that is not indexed. An end before the next start. A reporter that is not trusted. | A wrong end, a change of the open record without an event, two records for one deployment, `DEPLOYED_IN` without asking for it or at another commit, a record lost by cleaning or a new index | Deployment records |
+| 12 | **The project file.** Two tenants with projects of the same name, a file put in another tenant's place, identifiers that are not 64 hexadecimal digits, a folder that is a link, network drives and unknown file systems (Windows and Linux), a connection without the right settings, a question about a project without a file, the settings. An older file, a file from a newer CIE, an older CIE that holds the lock, two programs with other numbers in their code, a migration while another program has the project open. The program with the lock is killed, and another takes over. Overlapping questions of several programs hold up emptying the `-wal` beyond its limit. Another version of SQLite. Damages a file in every way that the check must notice. | Any access to another project's data, a question that creates a file, a newer or damaged file that is written to, files and records lost by a migration, a damage that is not named | One file for each project, migrations, the check |
 | 13 | **Privacy.** Tries to load an extension. Uses quotes, `%`, `;` and SQL as names, contents and questions, and looks for them in the log. `cargo deny` and `cargo tree` show what is built. | An extension loads, a name acts as a statement or stands in the log, or the build holds an HTTP client or the driver of a database server | ADR 0020, ADR 0022 |
 | 14 | **Old rules on the new storage** (section 5). Also: a relationship to an entity that only an earlier revision has, a producer that claims a grade it may not claim, runtime evidence beside static evidence, one package declared twice under other names, two versions of one package, a declaration without a version in the lockfile, every form of evidence, similar names with the values PostgreSQL gave before it went, how SQLite runs the statement for one level of a traversal, and the vector store in memory in place of the file. | A rule of an existing test is no longer checked, that relationship is accepted, evidence comes back changed, a traversal reads a whole table, or the two vector stores answer differently | Phases 1 to 4, checking facts, graph and names |
 | 15 | **Accuracy and search quality,** the existing benchmarks | Another number than in the reports of Phases 3 and 4, apart from the intended corrections | Phases 2 to 4 |
@@ -180,6 +187,9 @@ together with their code.
 
 - Limits for times and sizes are set by the owner, only after the first measurement
   (`AGENTS.md` section 2). Until then the report shows numbers and no verdict.
+- Renames stay experimental and are no part of Gate B. Test 10 must pass, and the report gives
+  the share of right ones among at least 100 checked by hand, as far as CIE and `tokio` have
+  them. The owner then decides whether they lose this mark.
 - **The laptop stays usable:** at most half of the processors, lowest priority, no builds for
   Windows and Linux at the same time, no measurement beside a build. Long runs can be stopped
   and go on later.
@@ -260,7 +270,7 @@ Some old checks cannot stay as they are, because the design changes the rule:
 | A rule that the simulation did not cover, because it was a small model | Test 1 uses the real code, and every failing series is kept |
 | The number of a producer is not raised | Test 4 sees only what its projects contain. New kinds of code need an example there. |
 | Locks and killed programs behave differently on each system | Tests 5, 7 and 8 run on Windows and Linux. macOS is not tested. |
-| A power cut, which no trial covered | SQLite reports a change only once it is safely on the disk. The index can be made again, deployment records need copies. |
+| A power cut, which no trial covered | SQLite reports a change only after the system has confirmed that it is on the disk. This holds if system and disk tell the truth. The index can be made again, deployment records need copies. |
 | Search results change by accident | Equal scores keep the order by chunk. For the rarity of a word a chunk counts once, also if its file stands at two paths, as today. |
 | The owner refuses a row of RFC 0003 | Rows 1 to 5, 10 and 12 concern the whole plan, row 6 step 4, row 7 step 5, row 8 step 6, row 9 step 7, row 11 only Phase 6. |
 

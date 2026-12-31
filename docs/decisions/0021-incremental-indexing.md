@@ -104,8 +104,9 @@ Today only the PostgreSQL store checks facts. Now `cie-sync` does it in each run
 2. **Merge.** `normalize_batch` (`cie-entities`) derives all identifiers again and joins equal
    relationships with their attributes and evidence.
 3. **Check.** `validate_batch` (`cie-relationships`) checks kinds, ends, grades and producers.
-   Both ends must be entities of this revision, for the semantic stage those of its stored syntax
-   result. If one fact is refused, the stage fails and publishes nothing.
+   A fixed table names the stage of each kind of relationship. A kind from another stage is
+   refused. Both ends must be entities of this revision, for the semantic stage those of its
+   stored syntax result. If one fact is refused, the stage fails and publishes nothing.
 4. **Divide.** Evidence that supports no relationship is dropped. The rest goes here:
 
 | Fact | Set |
@@ -127,10 +128,11 @@ Today only the PostgreSQL store checks facts. Now `cie-sync` does it in each run
   static evidence. Runtime evidence is never stored in sets and never raises a grade.
 - **Dependencies** stay as ADR 0018 defines them. A package depends on its declaration, and the
   declaration on the version in the lockfile. These are two relationships with different ends.
-- No kind of relationship comes from two stages (checked on CIE's facts).
-- **Trust.** The program that starts `cie-sync` gives it the trusted producers, with the highest
-  grade each may claim (ADR 0015). What a producer says about itself does not count. The store
-  accepts only the type that this check returns, so no producer can write facts itself.
+- **Trust.** The program that starts `cie-sync` gives it the trusted producers, with the
+  highest grade each may claim (ADR 0015). What a producer says about itself does not count.
+  The store accepts only the type that this check returns, so no producer can write facts
+  itself. Each piece of `Verified` evidence names the producer with the version of its tool,
+  the revision and the place. The result it belongs to adds the input and the time of the run.
 
 ### 3. Revisions and references
 
@@ -165,7 +167,14 @@ Today only the PostgreSQL store checks facts. Now `cie-sync` does it in each run
 | Input: limits | Size, nesting and time for reading a file | The same | None |
 | Input: from the computer | Nothing | Which packages of `Cargo.lock` are downloaded, Cargo's settings file of the user, versions of Rust and rust-analyzer, whether the sources of the standard library are there, platforms, number of forced runs | Nothing |
 
-- `SemanticProvider` gets a function that reports its inputs without running the analysis.
+- **Hash of an input.** It is built like the identifiers of RFC 0001 §5, from a fixed domain for
+  each stage and named fields in a fixed order. The fields are exactly the rows of this table. A
+  field without a value is written as empty, never left out. Lists are sorted. A new field or a
+  new format raises a number, so old results do not count. Ingestion rules are no field, because
+  all they do shows in the list of files.
+- `SemanticProvider` gets a function that reports its inputs as such named fields without running
+  the analysis. That the list is complete cannot be proven. Test 3 of the plan changes each field
+  alone, and compares runs in which something else changed.
 - **Numbers** are constants, which producers give as their version in evidence. A number is
   raised when the same input would give other facts. A test keeps a hash of all facts of fixed
   projects and fails if the hash changes but the number does not.
@@ -191,24 +200,38 @@ Today only the PostgreSQL store checks facts. Now `cie-sync` does it in each run
 
 **Skipping.** Before a stage runs, `cie-sync` determines its input. If any revision of the
 project has a finished result with the same input, its list of sets and its coverage are taken
-over, and nothing runs. For a semantic result, CIE first checks again that both ends of every
-relationship exist in the syntax result of this revision, and notes it as built on that one. Of
-the last 39 commits of CIE, 14 changed no Rust or Cargo file. In 7 of these rust-analyzer could
-be skipped; the other 7 change `README.md`, which CIE's code names.
+over, and nothing runs. Of the last 39 commits of CIE, 14 changed no Rust or Cargo file. In 7
+of these rust-analyzer could be skipped; the other 7 change `README.md`, which CIE's code
+names.
 
 **Publishing.** Each new set is written in one transaction. Nobody can see it, because no list
 names it. Then one transaction writes the result with its input, list of sets, coverage and
 events, in place of an earlier result of the same revision and stage. A crash therefore never
 leaves a half-finished stage. Sets without a list are used by the next run or cleaned up.
 
-**Built on.** A semantic and a vector result note the syntax result they were built on. The
-transaction that publishes them checks that it is still the syntax result of the revision. If
-not, nothing is published and the stage is due again. A question uses a result only together with
-the syntax result it was built on. The syntax result as a whole is not part of the input of the
-semantic stage. Otherwise every changed document would start rust-analyzer.
+**Built on.** The later stages depend only on a part of the syntax result, and note a hash of it:
 
-**Complete, partial, outdated.** For each stage it used, an answer says which of these the result
-is. Partial means that the coverage names files that could not be read to their end.
+| Stage | Part it is built on |
+|---|---|
+| Semantic | All entities from Rust and Cargo files, with key, kind, place, signature and body hash |
+| Vectors | The hashes of all texts, and the number of the word splitter |
+
+The transaction that publishes a result, also one that is taken over, checks that this part of
+the present syntax result has the same hash. If not, nothing is published and the stage is due
+again. A question uses a result only if the hashes agree. So calls can never name an entity
+that the syntax result lacks, and a changed document neither starts rust-analyzer nor makes
+calls useless.
+
+**How complete a result is.** One rule decides about use by other revisions: a result may be
+taken over only if the same input always gives the same result.
+
+| Outcome | Published | Taken over | Later stages | The answer says |
+|---|---|---|---|---|
+| Complete | Yes | Yes | Run | Complete |
+| Gaps that the input causes: a file that is no valid text, too large or nested too deeply, or that makes the parser fail | Yes, the coverage names the files | Yes, the gaps would be the same | Run on what is there | Partial, with the files |
+| Cut short by the time limit | Yes, the coverage names the files | No | Run on what is there, and their results are not taken over either. Single vectors stay usable, because they depend only on their text. | Partial, with the files |
+| The input changed during the run | Yes | No | Run | Outdated |
+| Failed: anything else, such as a missing content, a full disk, or rust-analyzer stopped by its limits | No | No | Wait, if it is the syntax stage | The reason, with an older revision or an error |
 
 **Old results**, whose input is no longer the present one:
 
@@ -243,13 +266,12 @@ one of these states:
 A failed stage runs again only with the next change, with another input, or on request. CIE can
 therefore start even if a file makes it crash.
 
-**Time limits.** Parsing a file may take 2 s of clock time, so the result can depend on how busy
-the computer is. If this limit cuts a file short, the result is published and the coverage names
-the file. It is neither kept in memory nor taken over, and nor is a semantic result built on it.
-The stage runs again with the next change, or on request. If a new syntax result replaces one of
-the same revision and either was cut short, the semantic result goes too, because it may name
-entities that are no longer there. Apart from outdated results, only such a revision can differ
-from a full index. The other limits always cut at the same place.
+**Time limits.** Parsing a file may take 2 s of clock time, so the result can depend on how
+busy the computer is. If this limit cuts a file short, the result is published and the coverage
+names the file. It is neither kept in memory nor taken over, and nor is a semantic result built
+on it. The stage runs again with the next change, or on request. If the new syntax result has
+another part for a later stage (see "Built on"), the result of that stage goes too. The other
+limits always cut at the same place.
 
 ### 6. rust-analyzer
 

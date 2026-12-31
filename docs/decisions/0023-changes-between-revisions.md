@@ -128,8 +128,9 @@ with the same code. `area` was edited, and `round` is now called `round_mm`.
 | `shapes::Circle::area` | `geometry::Circle::area` | Step 3, same header and name |
 | `shapes::round` | `geometry::round_mm` | Step 3, same body, other name |
 
-**The result** is `SUPERSEDES`, from the newer entity to the older one, always `Inferred`. It
-is computed for each question and not stored, because it belongs to two revisions (RFC 0003).
+**The result** is experimental: it is `SUPERSEDES`, from the newer entity to the older one,
+always `Inferred`. It is computed for each question and not stored, because it belongs to two
+revisions (RFC 0003).
 
 - It is given only if guesses are asked for, in place of "removed" and "added". Questions about
   impact and history no longer follow it. They ask for the changes between two revisions.
@@ -154,9 +155,10 @@ numbers are to be taken again with the finished code.
 
 ### 3. Events
 
-An event says that what answers for one stage of one reference has changed: a stage was
-published, a new result with other facts replaced an outdated one, or the reference moved. The
-transaction that makes the change stores the event, so neither exists without the other.
+There are two types of events. A **stage event** says that what answers for one stage of one
+reference has changed: a stage was published, a new result with other facts replaced an
+outdated one, or the reference moved. The transaction that makes the change stores the event,
+so neither exists without the other.
 
 It holds the generation of events, a running number, the time, the reference, the stage, the
 identifiers of the revision that answered before and of the one that answers now, and the
@@ -164,7 +166,10 @@ changed entities with key, kind, full name and marks. So it can still be read wh
 revisions and entities are gone. For the syntax stage these are the entities with a mark of
 section 1. For the syntax and the semantic stage, an entity also counts if a relationship of
 that stage changed at it, guesses included. Renames show as removed and added. The vector stage
-lists no entities. Above 10,000, only their number is stored.
+lists no entities. An event of the syntax stage also gives the number of changed files, because
+a changed constant or macro belongs to no entity. An empty list of entities therefore does not
+mean that nothing changed. `ChangesBetween` names the files. Above 10,000, only their number is
+stored.
 
 | Case | Events |
 |---|---|
@@ -208,9 +213,14 @@ revision. It holds who reported it (name and version) and its identifier there, 
 service, the full identifier of the commit, start, end, and the package if only one was
 deployed. Times are kept in UTC.
 
-- **Order.** Records are ordered by start, not by arrival. Each ends at the latest where the
-  next one for the same environment and service starts, so only the last can be open, that is,
-  without an end. CIE stores what was reported and works out the end when reading.
+- **Trust.** The program that starts CIE names the reporters it trusts, as it does for producers.
+  Records of others are refused, because a wrong record would change what
+  `deployment:production/api` stands for. Phase 6 ties this to the login of the caller.
+- **Order.** Records are ordered by start, not by arrival. CIE stores the end that was reported
+  and works out the real one when reading: the earlier of the reported end and the start of the
+  next record for the same environment and service. If only one of them exists, it is that one.
+  If neither exists, the record is open. So a deployment that ended at 10:15 stays ended then,
+  even if the next one starts at 10:30, and nothing ran in between.
 - **Late.** If a record for 10:00 arrives at 11:00, it falls into its place: the one that
   started at 09:00 now ends at 10:00, the late one ends where the next started at 10:30, and
   that one stays open.
@@ -223,7 +233,13 @@ deployed. Times are kept in UTC.
 
 **The reference** `deployment:<environment>/<service>` stands for the commit of the open
 record. If there is none, or its commit is not indexed, the question fails and says so. A
-record gives no event, because it changes no facts.
+record changes no facts, but it can change what the reference stands for.
+
+**Deployment events.** Every accepted record that changes something stores a deployment event
+in the same transaction: a new record, a late one, a new end or a corrected package. It holds
+the reference, the record, its start and end as worked out now, and the commit for which the
+reference stood before and stands now, or "none". It has no stage. Repeating a record without a
+change gives no event.
 
 **Comparing two deployments.** CIE lists the records of an environment and service, the newest
 start first. The caller compares the commits of two of them with `ChangesBetween`. After a

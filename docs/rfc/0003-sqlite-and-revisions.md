@@ -53,14 +53,17 @@ Rows 6 to 9 concern single steps of it, and row 11 follows from row 1. Details s
 
 ## 1. The database
 
-- SQLite 3.54.1 is compiled into CIE and used through `sqlx`, as PostgreSQL is today.
+- SQLite is compiled into CIE and used through `sqlx`, as PostgreSQL is today. The present
+  package brings SQLite 3.54.1, the version tried here. `Cargo.lock` fixes it, and a test fails
+  if CIE runs with another one. A newer version comes with an update of the package, after its
+  list of corrections was read and all tests passed. Security corrections come at once.
 - All SQL moves into one adapter, `adapters/sqlite-store`. Today 64 statements stand in six
   files of `cie-graph` and `cie-indexing`, and `cie-retrieval` names the PostgreSQL types.
   Afterwards the other crates know interfaces only, so another database would mean one other
   adapter.
 - Words and vectors go into the same file, the permanent store that ADR 0020 requires before
-  production use. Storing and searching vectors stay behind interfaces, so Qdrant remains
-  possible.
+  production use. Storing and searching vectors stay behind interfaces, but a separate vector
+  database such as Qdrant needs a decision of its own first (ADR 0022).
 
 ### Several programs at the same time
 
@@ -97,8 +100,9 @@ laptop, at the lowest priority on at most half of the processors:
   contents add 1.3 MB and vectors about 1.9 MB. Words and chunks are not measured yet. So the
   real file will be several times larger than 1.5 MB. The 45 MB of PostgreSQL hold chunks, but
   no contents, words or vectors either.
-- The memory was taken with one connection. A program has up to five for a project, and their
-  caches alone can take 160 MB.
+- The memory was taken with one connection. A program has up to five for a project. Their caches
+  get at most 64 MB, and those of all open projects 256 MB. That CIE stays light in this use is a
+  goal, and Phase 5 measures it.
 - A writing SQLite program was stopped by force 13 times during 117 complete replacements,
   while three others asked 4,565 questions. No answer was wrong and no data was half written.
 - The SQLite numbers were taken from Python. From Rust only single points were tried, such as
@@ -113,15 +117,17 @@ laptop, at the lowest priority on at most half of the processors:
 - **More work in our own code.** CIE compares words and vectors itself, as today, and now also
   similar names, which PostgreSQL does today. The time for vectors grows with their number.
 - **One computer and a local disk for each project.** On a network drive the file can be
-  damaged. CIE refuses such a drive on Windows, but does not notice it on Linux. The
+  damaged. CIE refuses such a drive on Windows and Linux. It also refuses a kind of drive it does
+  not know, until the owner allows it with a warning that the data is then not safe. The
   architecture planned several copies of the database for heavy load; this is given up. If it
   is ever needed, it takes an adapter for a database server.
 - **No wall between database and program.** A serious fault in SQLite would end CIE itself.
 
 ### Privacy
 
-- SQLite has no network code. The function that loads extensions, which are foreign program
-  parts, is not built in; in a trial, loading one was refused.
+- SQLite has no network code. It refuses to load extensions, which are foreign program parts,
+  until a program switches that on. CIE uses the `sqlx` feature `sqlite-bundled`, which has no
+  function for this, unlike `sqlite`. In a trial, loading one was refused.
 - Names, contents and questions reach the database as values, never as part of a statement.
 - The file holds the source code of the project and is not encrypted, like the stored contents
   today. The file and every copy need the same protection as the source itself.
@@ -153,6 +159,11 @@ of both:
   every storage function requires chooses it. The file states its tenant and project, and
   opening it under another scope fails.
 - A forgotten filter cannot show another customer's data, because that data is in another file.
+- This guards against mistakes. It does not decide who may ask. In Phase 5 CIE is a library:
+  the program that uses it makes the `TenantScope` and is trusted, and the operating system
+  decides who can read the files. In Phase 6 the scope comes only from the checked login of the
+  caller, never from the request (RFC 0001 §8), and tests ask for another customer's valid
+  scope.
 - File contents move into this file, so a change is stored completely or not at all. Today a
   crash can leave half a file that counts as complete from then on. The interface `BlobStore`
   stays for reading, so object storage remains possible for a hosted version.
