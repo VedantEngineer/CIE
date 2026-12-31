@@ -154,7 +154,8 @@ pub fn assert_error_tolerance(adapter: &dyn LanguageAdapter, ctx: &ExtractionCon
             }
             Err(AdapterError::SizeLimit { .. })
             | Err(AdapterError::TimeLimit { .. })
-            | Err(AdapterError::MemoryBudget)
+            | Err(AdapterError::NodeLimit { .. })
+            | Err(AdapterError::NestingLimit { .. })
             | Err(AdapterError::InvalidUtf8(_))
             | Err(AdapterError::Parser(_)) => {}
         }

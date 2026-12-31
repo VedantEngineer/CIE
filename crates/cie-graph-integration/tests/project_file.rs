@@ -4,11 +4,13 @@
 mod common;
 
 use cie_core::{
-    EntityKey, EvidenceGrade, ExtractionBatch, Known, RelationshipKind, RevisionId, RevisionRef,
-    Stage, TenantScope,
+    EntityKey, EvidenceGrade, ExtractionBatch, Gap, GapReason, Known, Reading, RelationshipKind,
+    RevisionId, RevisionRef, SemanticCoverage, Stage, TenantScope,
 };
 use cie_evidence::ProducerRegistration;
-use cie_graph::{Direction, TraversalRequest, find_entities, find_paths, traverse_levels};
+use cie_graph::{
+    Direction, Traversal, TraversalRequest, find_entities, find_paths, traverse_levels,
+};
 use cie_indexing::{
     Embedding, EmbeddingProvider, HashingEmbedding, MemoryVectorStore, RevisionChunk, SpaceId,
     VectorSearch, VectorStore, Words,
@@ -17,7 +19,7 @@ use cie_ingestion::{
     ChangeSet, IngestRules, LocalFilesystemConnector, SourceConnector, SourceRef, accept_state,
 };
 use cie_parsing::ParseLimits;
-use cie_retrieval::{Needed, Snapshot as _};
+use cie_retrieval::{ContextRequest, Needed, Retriever, Snapshot as _, SubjectRequest};
 use cie_semantic::process::ProcessLimits;
 use cie_semantic::{RustAnalyzerProvider, SemanticProvider};
 use cie_sqlite_store::SqliteStore;
@@ -27,6 +29,7 @@ use common::registrations;
 use sqlx::{ConnectOptions, Connection};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 type Test = Result<(), Box<dyn std::error::Error>>;
@@ -122,6 +125,42 @@ impl Bench {
         let path = self.tree.path().join(path);
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(path, text).unwrap();
+    }
+
+    /// Indexes the folder and asks for a name, a path, callers and words.
+    async fn answers(&self) -> [Reading; 4] {
+        self.save().await;
+        let (s, at) = (&self.scope, editor());
+        let retriever = Retriever {
+            snapshots: Arc::new(self.store.clone()),
+            embedder: None,
+        };
+        let name = retriever.symbol_lookup(s, &at, "nowhere", 1).await.unwrap();
+        let path = retriever.path_lookup(s, &at, "nowhere", 1).await.unwrap();
+        let a = retriever.symbol_lookup(s, &at, "demo::a", 1).await.unwrap();
+        let request = SubjectRequest::new(a.found[0].1.key.clone());
+        let callers = retriever.impact_of(s, &at, &request).await.unwrap();
+        let ask = ContextRequest::new("nowhere");
+        let words = retriever.context_for_task(s, &at, &ask).await.unwrap();
+        [name.reading, path.reading, callers.reading, words.reading]
+    }
+
+    /// As if rust-analyzer had indexed every file, because the stand-in indexes none.
+    async fn callers_of_a(&self) -> Traversal {
+        let (at, needs) = (editor(), with_calls());
+        let snapshot = self.store.answering(&self.scope, &at, &needs);
+        let mut snapshot = snapshot.await.unwrap().expect("indexed");
+        let found = find_entities(&mut snapshot, "demo::a", 1).await.unwrap();
+        let request = TraversalRequest {
+            start: vec![found[0].1.key.clone()],
+            direction: Direction::Incoming,
+            kinds: vec![RelationshipKind::Calls],
+            min_grade: EvidenceGrade::Inferred,
+            ..Default::default()
+        };
+        let mut found = traverse_levels(&mut snapshot, &request).await.unwrap();
+        found.coverage = SemanticCoverage::Complete;
+        found
     }
 
     /// Accepts the folder and indexes it. Returns how the two stages came to their results.
@@ -507,6 +546,67 @@ async fn a_result_that_is_not_final_never_replaces_a_final_one() -> Test {
     Ok(())
 }
 
+fn reasons(gaps: &[Gap]) -> Vec<(String, GapReason)> {
+    gaps.iter()
+        .map(|gap| (gap.path.clone(), gap.reason))
+        .collect()
+}
+
+/// Nothing that was not read may look like something that is not there.
+#[tokio::test]
+async fn every_gap_is_named_in_every_answer() -> Test {
+    let bench = Bench::new();
+    let bytes = |path: &str, bytes: &[u8]| {
+        bench.write(path, "");
+        std::fs::write(bench.tree.path().join(path), bytes).unwrap();
+    };
+    bench.write("src/lib.rs", "pub fn a() {}\npub fn user() { a(); }\n");
+    let clean = bench.answers().await;
+    assert!(clean.iter().all(|reading| *reading == Reading::default()));
+    assert!(bench.callers_of_a().await.is_complete());
+
+    // Documents say nothing about callers, but the answer names them.
+    bytes("NOTES.md", b"# N\xffotes\n");
+    bench.answers().await;
+    let callers = bench.callers_of_a().await;
+    assert!(callers.is_complete());
+    assert_eq!(callers.reading.gaps.len(), 1);
+
+    bench.write(
+        "Cargo.toml",
+        "[package]\nname = \"demo\"\n[dependencies]\nx = { workspace = true }\n",
+    );
+    bench.write("Cargo.lock", "[[package");
+    bench.write("broken/Cargo.toml", "[package");
+    bytes("coded/Cargo.toml", b"# \xff\n");
+    bytes("coded/Cargo.lock", b"# \xff\n");
+    bytes("src/coded.rs", b"// \xff\nfn b() {}\n");
+    bench.write("src/half.rs", "fn half( {}\n");
+    let deep = "mod m { ".repeat(400) + &"}".repeat(400);
+    bench.write("src/deep.rs", &deep);
+    let expected = [
+        ("Cargo.lock", GapReason::LockfileParseFailed),
+        ("Cargo.toml", GapReason::ManifestIncomplete),
+        ("NOTES.md", GapReason::InvalidEncoding),
+        ("broken/Cargo.toml", GapReason::ManifestParseFailed),
+        ("coded/Cargo.lock", GapReason::InvalidEncoding),
+        ("coded/Cargo.toml", GapReason::InvalidEncoding),
+        ("src/coded.rs", GapReason::InvalidEncoding),
+        ("src/deep.rs", GapReason::NestingLimit),
+        ("src/half.rs", GapReason::ParserFailed),
+    ];
+    let expected = expected.map(|(path, reason)| (path.to_owned(), reason));
+    for reading in bench.answers().await {
+        assert_eq!(reasons(&reading.gaps), expected);
+        assert!(reading.is_final);
+    }
+    assert!(!bench.callers_of_a().await.is_complete());
+    // The same files would give the same gaps, so nothing is due.
+    let (_, syntax, semantic) = bench.save().await;
+    assert_eq!((syntax, semantic), (Outcome::Present, Outcome::Present));
+    Ok(())
+}
+
 #[test]
 fn only_the_time_limit_makes_facts_not_final() {
     let long = "pub fn a() { b(); }\n".repeat(20_000);
@@ -518,14 +618,12 @@ fn only_the_time_limit_makes_facts_not_final() {
         };
         let files = vec![("src/lib.rs".to_owned(), long.clone().into_bytes())];
         let revision = RevisionId::from_raw("r");
-        cie_sync::Project::with_limits(scope("limits"), revision, files, limits)
+        let project = cie_sync::Project::with_limits(scope("limits"), revision, files, limits);
+        (reasons(&project.gaps), project.is_final())
     };
-    let slow = read(0, usize::MAX);
-    assert_eq!(slow.partial_files(), ["src/lib.rs"]);
-    assert!(!slow.is_final());
-    let large = read(u64::MAX, 10);
-    assert_eq!(large.partial_files(), ["src/lib.rs"]);
-    assert!(large.is_final());
+    let gap = |reason| vec![("src/lib.rs".to_owned(), reason)];
+    assert_eq!(read(0, usize::MAX), (gap(GapReason::TimeLimit), false));
+    assert_eq!(read(u64::MAX, 10), (gap(GapReason::NodeLimit), true));
 }
 
 #[tokio::test]

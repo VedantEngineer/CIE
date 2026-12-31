@@ -5,7 +5,8 @@
 
 use cie_core::syntax::SyntaxFacts;
 use cie_core::{
-    ArtifactId, EvidenceGrade, ExtractionBatch, Language, ProducerRef, RevisionId, TenantScope,
+    ArtifactId, EvidenceGrade, ExtractionBatch, Gap, GapReason, Language, ProducerRef, RevisionId,
+    TenantScope,
 };
 use std::collections::BTreeMap;
 use thiserror::Error;
@@ -20,9 +21,9 @@ pub use rust::RustAdapter;
 
 /// Raise it when the same file would give other facts. Results made with another number are
 /// computed again (ADR 0021).
-pub const PARSER_NUMBER: &str = "3";
+pub const PARSER_NUMBER: &str = "4";
 /// The same for `Cargo.toml` and `Cargo.lock`.
-pub const MANIFEST_NUMBER: &str = "1";
+pub const MANIFEST_NUMBER: &str = "2";
 
 pub const DEFAULT_MAX_BYTES: usize = 8 * 1024 * 1024;
 pub const DEFAULT_MAX_TIME_MS: u64 = 2_000;
@@ -121,9 +122,7 @@ pub struct AdapterStats {
 pub struct AdapterOutput {
     pub batch: ExtractionBatch,
     pub degraded: bool,
-    /// The time limit stopped it, so another run may find more.
-    pub cut_short: bool,
-    pub errors: Vec<String>,
+    pub errors: Vec<Gap>,
     /// For `imports::connect`, which needs all files. The evidence is in `batch`.
     pub imports: Vec<imports::Import>,
     /// Input for a semantic provider; not part of the persisted batch.
@@ -132,10 +131,9 @@ pub struct AdapterOutput {
 }
 
 impl AdapterOutput {
-    pub fn with_error(mut self, message: impl Into<String>) -> Self {
+    pub fn add_error(&mut self, error: Gap) {
         self.degraded = true;
-        self.errors.push(message.into());
-        self
+        self.errors.push(error);
     }
 }
 
@@ -145,12 +143,31 @@ pub enum AdapterError {
     SizeLimit { actual: usize, limit: usize },
     #[error("extraction exceeded time limit: {limit_ms} ms")]
     TimeLimit { limit_ms: u64 },
-    #[error("extraction exceeded node/depth memory budget")]
-    MemoryBudget,
+    #[error("more than {limit} parts")]
+    NodeLimit { limit: usize },
+    #[error("nested deeper than {limit}")]
+    NestingLimit { limit: usize },
     #[error("invalid UTF-8 source: {0}")]
     InvalidUtf8(#[from] std::str::Utf8Error),
     #[error("parser failure: {0}")]
     Parser(String),
+}
+
+impl AdapterError {
+    pub fn reason(&self) -> GapReason {
+        match self {
+            Self::SizeLimit { .. } => GapReason::SizeLimit,
+            Self::TimeLimit { .. } => GapReason::TimeLimit,
+            Self::NodeLimit { .. } => GapReason::NodeLimit,
+            Self::NestingLimit { .. } => GapReason::NestingLimit,
+            Self::InvalidUtf8(_) => GapReason::InvalidEncoding,
+            Self::Parser(_) => GapReason::ParserFailed,
+        }
+    }
+
+    pub fn in_file(&self, path: &str) -> Gap {
+        Gap::new(path, self.reason(), self)
+    }
 }
 
 /// Producer-owned contract finalized from RFC 0001 §9.2. Returns `AdapterOutput`

@@ -4,8 +4,8 @@
 use cie_core::ids::{derive_artifact_id, derive_entity_key};
 use cie_core::syntax::SyntaxFacts;
 use cie_core::{
-    ArtifactId, Entity, EntityKey, EntityKind, ExtractionBatch, IndexCoverage, Language,
-    RevisionId, TenantScope,
+    ArtifactId, Entity, EntityKey, EntityKind, ExtractionBatch, Gap, GapReason, IndexCoverage,
+    Language, RevisionId, TenantScope,
 };
 use cie_documents::{
     CodeIndex, Document, DocumentAdapter, DocumentContext, MarkdownAdapter, PlainTextAdapter,
@@ -32,16 +32,10 @@ pub struct Project {
     pub batch: ExtractionBatch,
     /// Document sections and their links to code.
     pub documents: ExtractionBatch,
-    /// Files or items that could not be read, with the reason.
-    pub problems: Vec<String>,
+    /// Everything that could not be read, sorted.
+    pub gaps: Vec<Gap>,
     /// Directory of every Cargo package.
     pub packages: Vec<String>,
-    /// Rust files that could not be parsed at all.
-    pub unreadable: Vec<String>,
-    /// Rust files that were not understood to their end, for whatever reason.
-    pub partial: Vec<String>,
-    /// Those of them that only the time limit stopped. Another run may find more.
-    pub cut_short: Vec<String>,
 }
 
 impl Project {
@@ -51,7 +45,7 @@ impl Project {
 
     /// Whether the same files would give the same facts again.
     pub fn is_final(&self) -> bool {
-        self.cut_short.is_empty()
+        self.gaps.iter().all(|gap| gap.reason.is_final())
     }
 
     pub fn with_limits(
@@ -65,18 +59,26 @@ impl Project {
             |path: &str, bytes: &[u8]| derive_artifact_id(&project, path, &content_hash(bytes));
         let text = |bytes: &[u8]| String::from_utf8_lossy(bytes).into_owned();
 
-        let manifest = |(path, bytes): &(String, Vec<u8>)| ManifestFile {
-            id: id(path, bytes),
-            path: path.clone(),
-            text: text(bytes),
+        let mut gaps = Vec::new();
+        let mut named = |name: &str| {
+            let mut out = Vec::new();
+            for (path, bytes) in &files {
+                if path.rsplit('/').next() != Some(name) {
+                    continue;
+                }
+                match std::str::from_utf8(bytes) {
+                    Ok(text) => out.push(ManifestFile {
+                        id: id(path, bytes),
+                        path: path.clone(),
+                        text: text.to_owned(),
+                    }),
+                    Err(error) => gaps.push(Gap::new(path, GapReason::InvalidEncoding, error)),
+                }
+            }
+            out
         };
-        let manifests: Vec<ManifestFile> = files
-            .iter()
-            .filter(|(path, _)| path == "Cargo.toml" || path.ends_with("/Cargo.toml"))
-            .map(manifest)
-            .collect();
-        let is_lock = |(path, _): &&(String, _)| path.rsplit('/').next() == Some("Cargo.lock");
-        let locks: Vec<_> = files.iter().filter(is_lock).map(manifest).collect();
+        let manifests = named("Cargo.toml");
+        let locks = named("Cargo.lock");
         let mut ctx = ExtractionContext::new(scope.clone(), revision.clone(), "root");
         let mut packages = Vec::new();
         for package in cargo_packages(&manifests) {
@@ -89,14 +91,11 @@ impl Project {
         }
 
         let manifest = extract_manifests(&manifests, &locks, &ctx);
-        let mut problems = manifest.errors;
+        gaps.extend(manifest.errors);
         let mut batch = manifest.batch;
         let adapter = RustAdapter::new(limits);
         let mut sources = Vec::new();
         let mut imports = Vec::new();
-        let mut unreadable = Vec::new();
-        let mut partial = Vec::new();
-        let mut cut_short = Vec::new();
         for (path, bytes) in files.iter().filter(|(path, _)| path.ends_with(".rs")) {
             let artifact_id = id(path, bytes);
             let source = SourceArtifact {
@@ -109,18 +108,11 @@ impl Project {
             let out = match adapter.extract(&source, &ctx) {
                 Ok(out) => out,
                 Err(error) => {
-                    problems.push(format!("{path}: {error}"));
-                    unreadable.push(path.clone());
+                    gaps.push(error.in_file(path));
                     continue;
                 }
             };
-            if out.degraded {
-                partial.push(path.clone());
-            }
-            if out.cut_short {
-                cut_short.push(path.clone());
-            }
-            problems.extend(out.errors.iter().map(|error| format!("{path}: {error}")));
+            gaps.extend(out.errors);
             batch.entities.extend(out.batch.entities);
             batch.relationships.extend(out.batch.relationships);
             batch.evidence.extend(out.batch.evidence);
@@ -131,7 +123,8 @@ impl Project {
         batch.entities = merge_entities(batch.entities);
         let found = connect(&imports, &batch.entities, &manifest.crates, &ctx);
         batch.relationships.extend(found);
-        let documents = read_documents(&files, &sources, &batch.entities, &ctx);
+        let documents = read_documents(&files, &sources, &batch.entities, &ctx, &mut gaps);
+        gaps.sort();
         Self {
             scope,
             revision,
@@ -139,11 +132,8 @@ impl Project {
             sources,
             batch,
             documents,
-            problems,
+            gaps,
             packages,
-            unreadable,
-            partial,
-            cut_short,
         }
     }
 
@@ -172,16 +162,12 @@ impl Project {
             .collect()
     }
 
-    /// Files of which facts may be missing, sorted.
-    pub fn partial_files(&self) -> Vec<String> {
-        let mut out = [&self.unreadable[..], &self.partial[..]].concat();
-        out.sort();
-        out.dedup();
-        out
-    }
-
     pub fn coverage(&self, stats: &SemanticStats) -> IndexCoverage {
-        self.with_input(|input| index_coverage(input, stats, &self.packages, &self.unreadable))
+        let read: BTreeSet<&String> = self.sources.iter().map(|(_, path, ..)| path).collect();
+        let paths = self.files.iter().map(|(path, _)| path);
+        let unreadable = paths.filter(|path| path.ends_with(".rs") && !read.contains(path));
+        let unreadable: Vec<String> = unreadable.cloned().collect();
+        self.with_input(|input| index_coverage(input, stats, &self.packages, &unreadable))
     }
 
     /// Chunks of every source file and document. Without `docs`, documentation comments
@@ -278,6 +264,7 @@ fn read_documents(
     sources: &[(ArtifactId, String, String, SyntaxFacts)],
     entities: &[Entity],
     ctx: &ExtractionContext,
+    gaps: &mut Vec<Gap>,
 ) -> ExtractionBatch {
     let ctx = DocumentContext {
         scope: ctx.scope.clone(),
@@ -290,11 +277,15 @@ fn read_documents(
     let adapters: [&dyn DocumentAdapter; 2] = [&MarkdownAdapter, &PlainTextAdapter];
     let mut sections = Vec::new();
     for (path, bytes) in files {
-        let (Some(adapter), Ok(text)) = (
-            adapters.iter().find(|adapter| adapter.accepts(path)),
-            std::str::from_utf8(bytes),
-        ) else {
+        let Some(adapter) = adapters.iter().find(|adapter| adapter.accepts(path)) else {
             continue;
+        };
+        let text = match std::str::from_utf8(bytes) {
+            Ok(text) => text,
+            Err(error) => {
+                gaps.push(Gap::new(path, GapReason::InvalidEncoding, error));
+                continue;
+            }
         };
         let id = derive_artifact_id(&ctx.scope.project_id, path, &content_hash(bytes));
         let document = Document {

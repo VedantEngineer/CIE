@@ -9,7 +9,7 @@ pub mod revision;
 pub mod search;
 pub mod syntax;
 
-pub use coverage::{IndexCoverage, PackageCoverage, SemanticCoverage};
+pub use coverage::{Gap, GapReason, IndexCoverage, PackageCoverage, Reading, SemanticCoverage};
 pub use error::{CieError, Result};
 pub use fingerprint::{Content, DuplicateKey, Fingerprint, Known, Sorted};
 pub use ids::{

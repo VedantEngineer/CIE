@@ -10,6 +10,7 @@ use cie_core::{
     ArtifactId, Attributes, Entity, EntityKey, EntityKind, Evidence, EvidenceGrade, EvidenceMethod,
     EvidenceRef, ExtractionBatch, ProducerRef, Relationship, RelationshipKind,
 };
+use cie_core::{Gap, GapReason};
 use std::collections::BTreeMap;
 use toml::{Table, Value};
 
@@ -29,7 +30,7 @@ pub struct ManifestFile {
 pub struct ManifestOutput {
     pub batch: ExtractionBatch,
     /// Files or dependencies that could not be read, with the reason.
-    pub errors: Vec<String>,
+    pub errors: Vec<Gap>,
     /// What each package may name in its code.
     pub crates: Crates,
 }
@@ -47,12 +48,52 @@ pub fn producer() -> ProducerRef {
     ProducerRef::new(CARGO_MANIFEST_PRODUCER, crate::MANIFEST_NUMBER)
 }
 
-fn parse(path: &str, text: &str) -> Result<Table, String> {
+fn parse(path: &str, text: &str, failed: GapReason) -> Result<Table, Gap> {
     if text.len() > MAX_MANIFEST_BYTES {
-        return Err(format!("{path}: larger than {MAX_MANIFEST_BYTES} bytes"));
+        let message = format!("larger than {MAX_MANIFEST_BYTES} bytes");
+        return Err(Gap::new(path, GapReason::SizeLimit, message));
     }
     text.parse::<Table>()
-        .map_err(|e| format!("{path}: {}", e.message()))
+        .map_err(|e| Gap::new(path, failed, e.message()))
+}
+
+/// What a valid manifest says in a way that Cargo does not know, so that it is left out.
+fn left_out(manifest: &Table) -> Vec<String> {
+    let mut out = Vec::new();
+    match manifest.get("package") {
+        Some(package) if package.get("name").and_then(Value::as_str).is_none() => {
+            out.push("the package has no name".to_owned());
+        }
+        None if manifest.get("workspace").is_none() => {
+            out.push("neither a package nor a workspace".to_owned());
+        }
+        _ => {}
+    }
+    let mut look = |prefix: &str, table: &Table| {
+        for section in SECTIONS {
+            match table.get(section) {
+                Some(Value::Table(entries)) => {
+                    let unknown = entries.iter().filter(|(_, spec)| !is_dependency(spec));
+                    let name = |(name, _)| format!("{prefix}{section}.{name} is no dependency");
+                    out.extend(unknown.map(name));
+                }
+                Some(_) => out.push(format!("{prefix}{section} is no table")),
+                None => {}
+            }
+        }
+    };
+    look("", manifest);
+    let targets = manifest.get("target").and_then(Value::as_table);
+    for (target, table) in targets.into_iter().flatten() {
+        if let Some(table) = table.as_table() {
+            look(&format!("target.'{target}'."), table);
+        }
+    }
+    out
+}
+
+fn is_dependency(spec: &Value) -> bool {
+    spec.is_str() || spec.is_table()
 }
 
 fn directory(path: &str) -> &str {
@@ -92,7 +133,12 @@ fn package(path: &str, manifest: &Table) -> Option<CargoPackage> {
 pub fn cargo_packages(manifests: &[ManifestFile]) -> Vec<CargoPackage> {
     let mut out: Vec<_> = manifests
         .iter()
-        .filter_map(|m| package(&m.path, &parse(&m.path, &m.text).ok()?))
+        .filter_map(|m| {
+            package(
+                &m.path,
+                &parse(&m.path, &m.text, GapReason::ManifestParseFailed).ok()?,
+            )
+        })
         .collect();
     out.sort_by(|a, b| a.directory.cmp(&b.directory));
     out
@@ -115,7 +161,8 @@ fn dependencies(manifest: &Table) -> Vec<Dependency<'_>> {
             let Some(entries) = table.get(section).and_then(Value::as_table) else {
                 continue;
             };
-            out.extend(entries.iter().map(|(alias, spec)| Dependency {
+            let entries = entries.iter().filter(|(_, spec)| is_dependency(spec));
+            out.extend(entries.map(|(alias, spec)| Dependency {
                 section: format!("{prefix}{section}"),
                 alias,
                 spec,
@@ -376,15 +423,19 @@ pub fn extract_manifests(
     let mut errors = Vec::new();
     let mut parsed: Vec<(&ManifestFile, Table)> = Vec::new();
     for file in manifests {
-        match parse(&file.path, &file.text) {
-            Ok(table) => parsed.push((file, table)),
+        match parse(&file.path, &file.text, GapReason::ManifestParseFailed) {
+            Ok(table) => {
+                let gap = |message| Gap::new(&file.path, GapReason::ManifestIncomplete, message);
+                errors.extend(left_out(&table).into_iter().map(gap));
+                parsed.push((file, table));
+            }
             Err(error) => errors.push(error),
         }
     }
     parsed.sort_by(|a, b| a.0.path.cmp(&b.0.path));
     let mut locks: BTreeMap<&str, Lock> = BTreeMap::new();
     for file in lockfiles {
-        match parse(&file.path, &file.text) {
+        match parse(&file.path, &file.text, GapReason::LockfileParseFailed) {
             Ok(table) => {
                 locks.insert(directory(&file.path), Lock::new(file, &table));
             }
@@ -431,10 +482,10 @@ pub fn extract_manifests(
                 match shared {
                     Some(found) => (root, found),
                     None => {
-                        errors.push(format!(
-                            "{}: {} is not declared by a workspace",
-                            file.path, dependency.alias
-                        ));
+                        let message =
+                            format!("{} is not declared by a workspace", dependency.alias);
+                        let reason = GapReason::ManifestIncomplete;
+                        errors.push(Gap::new(&file.path, reason, message));
                         continue;
                     }
                 }
@@ -684,6 +735,30 @@ mod tests {
     }
 
     const REGISTRY: &str = "registry+https://github.com/rust-lang/crates.io-index";
+
+    #[test]
+    fn what_a_manifest_says_wrongly_is_named() {
+        for (text, expected) in [
+            ("[package]\nversion='1'\n", "the package has no name"),
+            ("[lib]\n", "neither a package nor a workspace"),
+            (
+                "[package]\nname='a'\n[dependencies]\nb=1\n",
+                "dependencies.b is no dependency",
+            ),
+            (
+                "dependencies=1\n[package]\nname='a'\n",
+                "dependencies is no table",
+            ),
+            (
+                "[package]\nname='a'\n[target.x.dependencies]\nb=true\n",
+                "target.'x'.dependencies.b is no dependency",
+            ),
+        ] {
+            let out = extract_manifests(&[file("Cargo.toml", text)], &[], &ctx());
+            let gap = Gap::new("Cargo.toml", GapReason::ManifestIncomplete, expected);
+            assert_eq!(out.errors, [gap]);
+        }
+    }
 
     #[test]
     fn an_upgrade_changes_only_the_version() {

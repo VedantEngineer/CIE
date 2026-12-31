@@ -374,7 +374,7 @@ impl<S: SyncStore + RevisionStore> Indexer<'_, S> {
             texts,
             is_final: project.is_final(),
             coverage: StageCoverage {
-                partial_files: project.partial_files(),
+                gaps: project.gaps.clone(),
                 index: None,
             },
         };
@@ -408,13 +408,14 @@ impl<S: SyncStore + RevisionStore> Indexer<'_, S> {
             files,
             trusted: self.trusted,
         })?;
+        let gaps = project.gaps.iter().filter(|gap| gap.is_in_code());
         let result = StageResult {
             input: StageInput::of(Stage::Semantic, input),
             is_final: project.is_final() && before.held_until(&after),
             code: Some(code),
             texts: None,
             coverage: StageCoverage {
-                partial_files: project.partial_files(),
+                gaps: gaps.cloned().collect(),
                 index: Some(project.coverage(&out.stats)),
             },
         };

@@ -206,7 +206,7 @@ pub async fn publish(
             texts: is_syntax.then(|| hash("texts")),
             is_final: false,
             coverage: StageCoverage {
-                partial_files: Vec::new(),
+                gaps: Vec::new(),
                 index: (!is_syntax).then(|| facts.coverage.clone()),
             },
         };

@@ -4,8 +4,8 @@ use crate::Result;
 use crate::rank::{Candidate, Candidates, add_graph, add_list, around, best};
 use crate::snapshot::{Needed, Snapshot, Snapshots};
 use cie_core::{
-    CandidateSource, ContextBundle, ContextItem, EmbeddingUse, EntityKey, EvidenceGrade,
-    RelationshipKind, RevisionRef, RuntimeMode, SemanticCoverage, TenantScope,
+    CandidateSource, ContextBundle, ContextItem, EmbeddingUse, EntityKey, EvidenceGrade, Reading,
+    RelationshipKind, RevisionId, RevisionRef, RuntimeMode, SemanticCoverage, TenantScope,
 };
 use cie_graph::{
     Direction, EntityInfo, NameMatch, PathInfo, TraversalLimits, TraversalRequest, find_entities,
@@ -93,6 +93,14 @@ pub struct NeighborhoodRequest {
     /// Empty means every kind.
     pub kinds: Vec<RelationshipKind>,
     pub runtime: RuntimeMode,
+}
+
+/// What was found under a name or path, best match first, and what may be missing.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Lookup<T> {
+    pub revision: RevisionId,
+    pub found: Vec<T>,
+    pub reading: Reading,
 }
 
 pub struct Retriever {
@@ -244,6 +252,7 @@ impl Retriever {
             items: Vec::new(),
             truncated,
             coverage,
+            reading: snapshot.reading(semantic).await?,
             embedding,
         };
         let budget = (request.max_items, request.max_bytes);
@@ -299,10 +308,11 @@ impl Retriever {
         revision: &RevisionRef,
         name: &str,
         limit: usize,
-    ) -> Result<Vec<(NameMatch, EntityInfo)>> {
+    ) -> Result<Lookup<(NameMatch, EntityInfo)>> {
         let needed = Needed::default();
         let mut snapshot = self.snapshots.open(scope, revision, &needed).await?;
-        Ok(find_entities(snapshot.as_mut(), name, limit).await?)
+        let found = find_entities(snapshot.as_mut(), name, limit).await?;
+        lookup(snapshot.as_mut(), found).await
     }
 
     /// Files whose path contains `path`, best match first.
@@ -312,10 +322,11 @@ impl Retriever {
         revision: &RevisionRef,
         path: &str,
         limit: usize,
-    ) -> Result<Vec<PathInfo>> {
+    ) -> Result<Lookup<PathInfo>> {
         let needed = Needed::default();
         let mut snapshot = self.snapshots.open(scope, revision, &needed).await?;
-        Ok(find_paths(snapshot.as_mut(), path, limit).await?)
+        let found = find_paths(snapshot.as_mut(), path, limit).await?;
+        lookup(snapshot.as_mut(), found).await
     }
 
     /// Everything within a bounded distance of the subject.
@@ -347,6 +358,7 @@ impl Retriever {
             items: Vec::new(),
             truncated: graph.truncated(),
             coverage: graph.coverage,
+            reading: graph.reading.clone(),
             embedding: EmbeddingUse::NotRequested,
         };
         // An unknown subject gives an empty answer.
@@ -400,6 +412,14 @@ impl Retriever {
         };
         self.neighborhood(scope, revision, &request).await
     }
+}
+
+async fn lookup<T>(snapshot: &mut dyn Snapshot, found: Vec<T>) -> Result<Lookup<T>> {
+    Ok(Lookup {
+        revision: snapshot.revision().clone(),
+        found,
+        reading: snapshot.reading(false).await?,
+    })
 }
 
 /// Adds items in `order` until the budget is used up.

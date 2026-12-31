@@ -6,7 +6,9 @@ mod query;
 mod rank;
 mod snapshot;
 
-pub use query::{ContextRequest, NeighborhoodRequest, Retriever, SearchSources, SubjectRequest};
+pub use query::{
+    ContextRequest, Lookup, NeighborhoodRequest, Retriever, SearchSources, SubjectRequest,
+};
 pub use snapshot::{Needed, Snapshot, Snapshots};
 
 use cie_core::Stage;

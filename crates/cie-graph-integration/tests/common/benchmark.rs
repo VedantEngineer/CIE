@@ -478,7 +478,7 @@ pub async fn search_quality(embedder: Arc<dyn EmbeddingProvider>, about: Value) 
                     continue;
                 }
                 "SymbolLookup" => {
-                    let found = r.symbol_lookup(s, at, &label.query, 10).await?;
+                    let found = r.symbol_lookup(s, at, &label.query, 10).await?.found;
                     found
                         .into_iter()
                         .map(|(_, info)| info.qualified_name)
@@ -486,13 +486,13 @@ pub async fn search_quality(embedder: Arc<dyn EmbeddingProvider>, about: Value) 
                 }
                 "ImpactOf" => {
                     let anchor = label.anchor.as_deref().unwrap_or_default();
-                    let subject = r.symbol_lookup(s, at, anchor, 1).await?;
+                    let subject = r.symbol_lookup(s, at, anchor, 1).await?.found;
                     let mut request = SubjectRequest::new(subject[0].1.key.clone());
                     request.min_grade = min_grade;
                     names(&r.impact_of(s, at, &request).await?)
                 }
                 "DependencyLookup" => {
-                    let package = r.symbol_lookup(s, at, "walkdir", 10).await?;
+                    let package = r.symbol_lookup(s, at, "walkdir", 10).await?.found;
                     let package = package.iter().find(|(_, e)| e.kind == EntityKind::Package);
                     let mut subject = SubjectRequest::new(package.expect("package").1.key.clone());
                     subject.min_grade = min_grade;

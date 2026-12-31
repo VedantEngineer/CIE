@@ -10,7 +10,7 @@ use async_trait::async_trait;
 use cie_core::ids::{canonical_evidence_ref, derive_evidence_id, derive_relationship_id};
 use cie_core::{
     ArtifactId, Attributes, ChunkId, Entity, EntityKey, Evidence, EvidenceGrade, EvidenceRef,
-    ExtractionBatch, IndexCoverage, ProducerRef, ReadinessLevel, Relationship, RevisionId,
+    ExtractionBatch, IndexCoverage, ProducerRef, ReadinessLevel, Reading, Relationship, RevisionId,
     RevisionRef, RuntimeMode, Stage, SymbolId, TenantScope,
 };
 use cie_graph::{
@@ -20,12 +20,10 @@ use cie_graph::{
 use cie_indexing::SpaceId;
 use cie_ingestion::BlobStore;
 use cie_retrieval::{Needed, RetrievalError, Snapshots};
-use cie_sync::{
-    FactSet, SetChunk, SetEvidence, SetRelationship, StageCoverage, StageResult, numbers,
-};
+use cie_sync::{FactSet, SetChunk, SetEvidence, SetRelationship, StageResult, numbers};
 use sqlx::sqlite::SqliteRow;
 use sqlx::{Row, Sqlite, SqliteConnection, Transaction};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -61,8 +59,8 @@ pub struct Snapshot {
     /// Whether the active model has a vector for every text. True without an active model.
     vectors: bool,
     deadline: Instant,
-    pub syntax_coverage: StageCoverage,
-    pub semantic_coverage: Option<StageCoverage>,
+    pub syntax_result: StageResult,
+    pub semantic_result: Option<StageResult>,
     /// Keeps the project open.
     _project: Arc<Project>,
 }
@@ -176,8 +174,8 @@ async fn stop_at(transaction: &mut Transaction<'static, Sqlite>, end: Instant) -
 
 struct Results {
     revision: i64,
-    syntax: (i64, StageCoverage),
-    semantic: Option<(i64, StageCoverage)>,
+    syntax: (i64, StageResult),
+    semantic: Option<(i64, StageResult)>,
     vectors: bool,
 }
 
@@ -198,8 +196,8 @@ impl Results {
             semantic,
             vectors: self.vectors,
             deadline,
-            syntax_coverage: self.syntax.1,
-            semantic_coverage: self.semantic.map(|(_, coverage)| coverage),
+            syntax_result: self.syntax.1,
+            semantic_result: self.semantic.map(|(_, result)| result),
             _project: project,
         }
     }
@@ -238,8 +236,8 @@ async fn results(
     }
     Ok(Ok(Results {
         revision,
-        syntax: (syntax_no, syntax.coverage),
-        semantic: semantic.map(|(number, result)| (number, result.coverage)),
+        syntax: (syntax_no, syntax),
+        semantic,
         vectors: finished[1],
     }))
 }
@@ -650,8 +648,19 @@ type GraphResult<T> = std::result::Result<T, GraphError>;
 #[async_trait]
 impl GraphLevels for Snapshot {
     async fn coverage(&mut self) -> GraphResult<Option<IndexCoverage>> {
-        let coverage = self.semantic_coverage.as_ref();
-        Ok(coverage.and_then(|coverage| coverage.index.clone()))
+        let result = self.semantic_result.as_ref();
+        Ok(result.and_then(|result| result.coverage.index.clone()))
+    }
+
+    async fn reading(&mut self, semantic: bool) -> GraphResult<Reading> {
+        let semantic = self.semantic_result.as_ref().filter(|_| semantic);
+        let results = || [&self.syntax_result].into_iter().chain(semantic);
+        // Both stages name the gaps in the files that both read.
+        let gaps: BTreeSet<_> = results().flat_map(|result| &result.coverage.gaps).collect();
+        Ok(Reading {
+            gaps: gaps.into_iter().cloned().collect(),
+            is_final: results().all(|result| result.is_final),
+        })
     }
 
     async fn present(&mut self, keys: &[EntityKey]) -> GraphResult<Vec<EntityKey>> {

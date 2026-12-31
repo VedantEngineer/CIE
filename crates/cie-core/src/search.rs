@@ -1,7 +1,7 @@
 //! Answers to queries (RFC 0001 §9.1). Every item says why it is included.
 
 use crate::{
-    EntityKey, EntityKind, EvidenceGrade, ReadinessLevel, RelationshipKind, RevisionId,
+    EntityKey, EntityKind, EvidenceGrade, ReadinessLevel, Reading, RelationshipKind, RevisionId,
     SemanticCoverage, SourceSpan,
 };
 use serde::{Deserialize, Serialize};
@@ -74,5 +74,6 @@ pub struct ContextBundle {
     /// A limit left something out.
     pub truncated: bool,
     pub coverage: SemanticCoverage,
+    pub reading: Reading,
     pub embedding: EmbeddingUse,
 }

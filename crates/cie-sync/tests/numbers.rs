@@ -7,7 +7,7 @@ use cie_semantic::resolve;
 use cie_sync::{CheckInput, Project, check, numbers};
 use std::collections::BTreeMap;
 
-const FILES: [(&str, &str); 7] = [
+const FILES: [(&str, &str); 9] = [
     (
         "Cargo.toml",
         "[package]\nname = \"demo\"\nversion = \"0.1.0\"\n[dependencies]\nserde = \"1\"\n\
@@ -45,6 +45,8 @@ const FILES: [(&str, &str); 7] = [
         "# Demo\n\nUse `demo::measure`, or [the shapes](src/shape.rs).\n\n## Limits\n\n\
          `os` depends on the system.\n",
     ),
+    ("broken/Cargo.toml", "[package"),
+    ("broken/src/lib.rs", "fn half( {}\npub fn whole() {}\n"),
 ];
 
 /// The numbers, and the hash of everything found with them. If only the hash is new, raise the
@@ -52,7 +54,7 @@ const FILES: [(&str, &str); 7] = [
 /// `RESOLVER_NUMBER`, `CHUNKER_VERSION`, `SPLITTER_NUMBER`, `NORMALISER_NUMBER`, `SET_FORMAT`,
 /// `VECTOR_NUMBER`, or `GRAPH_MODEL_VERSION` for all facts. Then **add** both at the end. Never
 /// change or remove an old line: results with these numbers are stored on computers of others.
-const RECORDED: [(&str, &str); 5] = [
+const RECORDED: [(&str, &str); 9] = [
     (
         "graph=4 parser=3 manifests=1 documents=2 chunker=1 splitter=1 \
          bytes=8388608 milliseconds=2000 nodes=200000 depth=256",
@@ -76,6 +78,26 @@ const RECORDED: [(&str, &str); 5] = [
     (
         "vectors=1",
         "32f5bcdef1b5aacdbe1a98eaee98f5edb63ab50c98e5d8fc27df2bbdf7823f3f",
+    ),
+    (
+        "graph=4 parser=3 manifests=2 normaliser=1 sets=3 documents=2 chunker=1 splitter=1 \
+         bytes=8388608 milliseconds=2000 nodes=200000 depth=256",
+        "49f044c298d0b14c52c9ea8c6e211831cf27225f4ed195c05bcfaed6c167a71a",
+    ),
+    (
+        "graph=4 parser=3 manifests=2 normaliser=1 sets=3 resolver=1 \
+         bytes=8388608 milliseconds=2000 nodes=200000 depth=256",
+        "bcf589d4740134a65955f32fef730ea867094cac0486233c832159949270482d",
+    ),
+    (
+        "graph=4 parser=4 manifests=2 normaliser=1 sets=3 documents=2 chunker=1 splitter=1 \
+         bytes=8388608 milliseconds=2000 nodes=200000 depth=256",
+        "122054018363e9f9e8545ad88d39917236162dc5a8375acee3ff9f285d5a2bcc",
+    ),
+    (
+        "graph=4 parser=4 manifests=2 normaliser=1 sets=3 resolver=1 \
+         bytes=8388608 milliseconds=2000 nodes=200000 depth=256",
+        "bcf589d4740134a65955f32fef730ea867094cac0486233c832159949270482d",
     ),
 ];
 
@@ -137,7 +159,9 @@ fn other_facts_need_another_number() {
     let ids: BTreeMap<_, _> = files.iter().map(|(p, b)| (p.clone(), id(p, b))).collect();
     let project = Project::at(scope.clone(), RevisionId::from_raw("r"), files);
     let project = project.in_repository("demo");
-    assert_eq!(project.problems, Vec::<String>::new());
+    let gaps = project.gaps.iter().map(|gap| (&gap.path[..], gap.reason));
+    let gaps: Vec<_> = gaps.collect();
+    assert_eq!(gaps.len(), 2, "{gaps:?}");
 
     let documents = &project.documents;
     let mut syntax = project.batch.clone();
@@ -174,6 +198,8 @@ fn other_facts_need_another_number() {
         let mut hashes: Vec<String> = facts.sets().keys().cloned().collect();
         let words = facts.texts().values().map(|text| words_of_text(text));
         hashes.extend(words.map(|words| format!("{words:?}")));
+        // Without the messages, which come from other libraries.
+        hashes.push(format!("{gaps:?}"));
         let hash = cie_ingestion::content_hash(hashes.join("\n").as_bytes());
         found.push((numbers(stage), hash));
     }

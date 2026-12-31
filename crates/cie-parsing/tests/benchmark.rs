@@ -97,11 +97,7 @@ fn extract_all(
     for source in sources {
         let out = adapter.extract(source, ctx)?;
         if out.degraded {
-            degraded.push(format!(
-                "{}: {}",
-                source.project_relative_path,
-                out.errors.join("; ")
-            ));
+            degraded.push(format!("{:?}", out.errors));
         }
         for e in out.batch.entities {
             entities.insert(e.key.as_str().to_owned(), e);

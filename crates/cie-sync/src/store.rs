@@ -3,7 +3,7 @@
 use crate::facts::CheckedFacts;
 use crate::index::numbers;
 use async_trait::async_trait;
-use cie_core::{ChunkId, Fingerprint, IndexCoverage, RevisionId, Stage, TenantScope};
+use cie_core::{ChunkId, Fingerprint, Gap, IndexCoverage, RevisionId, Stage, TenantScope};
 use cie_indexing::{EmbeddingProvider, SpaceId, SpaceStatus, VectorStore};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
@@ -35,8 +35,9 @@ impl StageInput {
 /// What a stage could not look at.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StageCoverage {
-    /// Paths of files that were not read to their end, sorted.
-    pub partial_files: Vec<String>,
+    /// Sorted. Those of the semantic stage are only in files that it reads, because another
+    /// revision with the same ones may take its result over.
+    pub gaps: Vec<Gap>,
     /// Of the semantic stage only.
     pub index: Option<IndexCoverage>,
 }

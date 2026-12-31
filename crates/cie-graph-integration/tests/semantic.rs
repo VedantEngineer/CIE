@@ -139,7 +139,7 @@ fn walkdir_relationships_match_the_labels() {
     let labels = std::fs::read_to_string(root.join("ground_truth/relationships.json"));
     let labels: Labels = serde_json::from_str(&labels.expect("labels")).expect("parse");
     let project = project_from_dir(&root);
-    assert!(project.problems.is_empty(), "{:?}", project.problems);
+    assert!(project.gaps.is_empty(), "{:?}", project.gaps);
 
     let started = std::time::Instant::now();
     let input = provider

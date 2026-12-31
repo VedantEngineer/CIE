@@ -101,8 +101,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         );
         if !impact.is_complete() {
             println!(
-                "  INCOMPLETE: limits reached {:?}, index coverage {:?}",
-                impact.limits_hit, impact.coverage
+                "  INCOMPLETE: limits reached {:?}, index coverage {:?}, {} files not fully read",
+                impact.limits_hit,
+                impact.coverage,
+                impact.reading.gaps.len()
             );
         }
         for node in impact.nodes.iter().skip(1) {
@@ -113,13 +115,14 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let batch = snapshot.facts().await?;
     let dump = std::env::var_os("CIE_DUMP").is_some();
     println!("entities={}", batch.entities.len());
-    for path in &snapshot.syntax_coverage.partial_files {
-        println!("  not read to its end: {path}");
+    for gap in &snapshot.syntax_result.coverage.gaps {
+        let message = gap.message.as_deref().unwrap_or_default();
+        println!("  not fully read: {} {:?} {message}", gap.path, gap.reason);
     }
     if let Some(coverage) = snapshot
-        .semantic_coverage
+        .semantic_result
         .as_ref()
-        .and_then(|c| c.index.as_ref())
+        .and_then(|result| result.coverage.index.as_ref())
     {
         println!("unresolved_calls={}", coverage.unresolved_calls);
         for package in &coverage.packages {

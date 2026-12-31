@@ -3,8 +3,8 @@
 use crate::graph::Result;
 use async_trait::async_trait;
 use cie_core::{
-    EntityKey, EvidenceGrade, IndexCoverage, RelationshipId, RelationshipKind, RuntimeMode,
-    SemanticCoverage,
+    EntityKey, EvidenceGrade, Gap, IndexCoverage, Reading, RelationshipId, RelationshipKind,
+    RuntimeMode, SemanticCoverage,
 };
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::{Duration, Instant};
@@ -142,6 +142,9 @@ pub struct Traversal {
     /// does not mean that nothing is connected.
     pub missing_start: Vec<EntityKey>,
     pub coverage: SemanticCoverage,
+    pub reading: Reading,
+    /// Whether something that was asked for may stand in one of the gaps.
+    pub gaps_matter: bool,
 }
 
 impl Traversal {
@@ -151,13 +154,13 @@ impl Traversal {
     }
 
     /// Whether nothing is known to be missing: no limit was reached, every start entity
-    /// exists, and the index covered the whole revision.
+    /// exists, the files that matter were read to their end, and the index covered all of them.
     pub fn is_complete(&self) -> bool {
         let covered = matches!(
             self.coverage,
             SemanticCoverage::Complete | SemanticCoverage::NotNeeded
         );
-        !self.truncated() && self.missing_start.is_empty() && covered
+        !self.truncated() && self.missing_start.is_empty() && covered && !self.gaps_matter
     }
 }
 
@@ -174,6 +177,9 @@ pub struct FoundEdge {
 pub trait GraphLevels: Send {
     /// `None` when none was recorded.
     async fn coverage(&mut self) -> Result<Option<IndexCoverage>>;
+
+    /// How the files were read by the syntax stage and, if it is used, by the semantic one.
+    async fn reading(&mut self, semantic: bool) -> Result<Reading>;
 
     /// Those of `keys` that the revision has, sorted.
     async fn present(&mut self, keys: &[EntityKey]) -> Result<Vec<EntityKey>>;
@@ -218,8 +224,15 @@ async fn walk(
             },
         }
     };
+    let reading = levels.reading(needs_index(request)).await?;
+    // Documents say nothing about code.
+    let documents =
+        request.kinds.is_empty() || request.kinds.contains(&RelationshipKind::Documents);
+    let matters = |gap: &Gap| documents || gap.is_in_code();
     let mut out = Traversal {
         coverage,
+        gaps_matter: reading.gaps.iter().any(matters),
+        reading,
         ..Default::default()
     };
 

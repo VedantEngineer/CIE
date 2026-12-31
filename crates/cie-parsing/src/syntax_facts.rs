@@ -88,15 +88,19 @@ fn macro_calls(tree: Node, text: &str, out: &mut Vec<CallSite>) {
 }
 
 /// The node of the last name in a type or path, without generic arguments.
-fn last_name(node: Node) -> Option<Node> {
-    match node.kind() {
-        "identifier" | "type_identifier" | "self" | "super" | "crate" => Some(node),
-        "scoped_identifier" | "scoped_type_identifier" => node.child_by_field_name("name"),
-        "generic_type" | "reference_type" | "higher_ranked_trait_bound" => {
-            last_name(node.child_by_field_name("type")?)
+fn last_name(mut node: Node) -> Option<Node> {
+    loop {
+        node = match node.kind() {
+            "identifier" | "type_identifier" | "self" | "super" | "crate" => return Some(node),
+            "scoped_identifier" | "scoped_type_identifier" => {
+                return node.child_by_field_name("name");
+            }
+            "generic_type" | "reference_type" | "higher_ranked_trait_bound" => {
+                node.child_by_field_name("type")?
+            }
+            "bracketed_type" => node.named_child(0)?,
+            _ => return None,
         }
-        "bracketed_type" => last_name(node.named_child(0)?),
-        _ => None,
     }
 }
 

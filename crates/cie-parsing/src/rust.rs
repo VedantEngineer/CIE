@@ -37,6 +37,9 @@ impl Default for RustAdapter {
     }
 }
 
+/// Enough for `DEFAULT_MAX_DEPTH` levels without optimisation, which take about 2 MiB.
+const STACK_BYTES: usize = 16 * 1024 * 1024;
+
 impl RustAdapter {
     pub fn new(limits: ParseLimits) -> Self {
         Self { limits }
@@ -61,7 +64,15 @@ impl LanguageAdapter for RustAdapter {
         source: &SourceArtifact,
         ctx: &ExtractionContext,
     ) -> Result<AdapterOutput, AdapterError> {
-        extract_rust(source, ctx, &self.limits)
+        // The caller's stack may be too small for the deepest nesting that is allowed.
+        std::thread::scope(|scope| {
+            std::thread::Builder::new()
+                .stack_size(STACK_BYTES)
+                .spawn_scoped(scope, || extract_rust(source, ctx, &self.limits))
+                .map_err(|error| AdapterError::Parser(format!("no thread: {error}")))?
+                .join()
+                .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+        })
     }
 }
 
@@ -135,8 +146,13 @@ impl<'a> Extractor<'a> {
 
     fn tick(&mut self, depth: usize) -> Result<(), AdapterError> {
         self.nodes += 1;
-        if self.nodes > self.limits.max_nodes || depth > self.limits.max_depth {
-            return Err(AdapterError::MemoryBudget);
+        if self.nodes > self.limits.max_nodes {
+            let limit = self.limits.max_nodes;
+            return Err(AdapterError::NodeLimit { limit });
+        }
+        if depth > self.limits.max_depth {
+            let limit = self.limits.max_depth;
+            return Err(AdapterError::NestingLimit { limit });
         }
         if self.started.elapsed().as_millis() > self.limits.max_time_ms as u128 {
             return Err(AdapterError::TimeLimit {
@@ -473,7 +489,7 @@ impl<'a> Extractor<'a> {
                 continue;
             };
             let evidence_id = self.emit_evidence(self.span(child));
-            for path in use_paths(arg, self.text) {
+            for path in use_paths(arg, self.text, self.limits.max_depth)? {
                 self.out.imports.push(Import {
                     file: self.source.project_relative_path.clone(),
                     module: module_path.to_vec(),
@@ -743,8 +759,8 @@ fn extract_rust(
             extractor.finish()
         }
         Err(err) => {
-            let mut out = extractor.finish().with_error(err.to_string());
-            out.cut_short = matches!(err, AdapterError::TimeLimit { .. });
+            let mut out = extractor.finish();
+            out.add_error(err.in_file(&source.project_relative_path));
             out
         }
     };
@@ -757,9 +773,8 @@ fn extract_rust(
         &module_path.join("::"),
     ));
     if root.has_error() || root.is_missing() {
-        out.degraded = true;
-        out.errors
-            .push("source contained syntax errors; partial batch emitted".into());
+        let error = AdapterError::Parser("the file has syntax errors".into());
+        out.add_error(error.in_file(&source.project_relative_path));
     }
     out.stats.elapsed_ms = started.elapsed().as_millis() as u64;
     Ok(out)
@@ -963,8 +978,18 @@ fn base_type_name(type_text: &str) -> String {
 }
 
 /// Flattens a `use` argument tree into absolute/relative path strings.
-fn use_paths(node: Node, text: &str) -> Vec<String> {
-    fn walk(node: Node, prefix: &str, text: &str, out: &mut Vec<String>) {
+fn use_paths(node: Node, text: &str, limit: usize) -> Result<Vec<String>, AdapterError> {
+    fn walk(
+        node: Node,
+        prefix: &str,
+        text: &str,
+        (depth, limit): (usize, usize),
+        out: &mut Vec<String>,
+    ) -> Result<(), AdapterError> {
+        if depth > limit {
+            return Err(AdapterError::NestingLimit { limit });
+        }
+        let deeper = (depth + 1, limit);
         match node.kind() {
             "identifier" => {
                 let name = child_text(node, text);
@@ -998,7 +1023,7 @@ fn use_paths(node: Node, text: &str) -> Vec<String> {
             }
             "use_as_clause" => {
                 if let Some(path) = node.child_by_field_name("path") {
-                    walk(path, prefix, text, out);
+                    walk(path, prefix, text, deeper, out)?;
                 }
             }
             // Everything in the module, or the module itself.
@@ -1027,22 +1052,24 @@ fn use_paths(node: Node, text: &str) -> Vec<String> {
                 let mut cursor = node.walk();
                 for child in node.named_children(&mut cursor) {
                     if child.kind() != "scoped_use_list" || child.kind() != "use_list" {
-                        walk(child, &new_prefix, text, out);
+                        walk(child, &new_prefix, text, deeper, out)?;
                     }
                 }
             }
             _ => {}
         }
+        Ok(())
     }
     let mut out = Vec::new();
-    walk(node, "", text, &mut out);
-    out
+    walk(node, "", text, (0, limit), &mut out)?;
+    Ok(out)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::imports::connect;
+    use cie_core::GapReason;
     use cie_core::ids::{derive_project_id, derive_tenant_id};
     use cie_core::syntax::CallForm;
     use cie_core::{RevisionId, TenantScope};
@@ -1460,6 +1487,42 @@ pub fn device_num() -> u64 { 3 }
                 .iter()
                 .any(|e| e.qualified_name == "walkdir::ok")
         );
+    }
+
+    /// Any file may be read, so none may make the program end with a full stack.
+    #[test]
+    fn deep_nesting_is_a_gap_and_no_crash() {
+        let nested = |open: &str, close: &str, count| open.repeat(count) + &close.repeat(count);
+        let small_stack = std::thread::Builder::new().stack_size(256 * 1024);
+        let test = move || {
+            for (text, limited) in [
+                (nested("mod m { ", "}", 250), false),
+                (nested("mod m { ", "}", 5_000), true),
+                (nested("fn f() { ", "}", 300), true),
+                // Modules inside functions are not read, so nothing is left out here.
+                (nested("mod m { trait T { fn f() { ", "} } }", 300), false),
+                (format!("use {};", nested("a::{", "}", 5_000)), true),
+                (format!("impl T for {}u8 {{}}", "&".repeat(50_000)), false),
+                (format!("fn f() {{ {} }}", nested("(", ")", 50_000)), false),
+                (
+                    format!("fn f() {{ g!{}; }}", nested("(", ")", 50_000)),
+                    false,
+                ),
+            ] {
+                let source = artifact("src/lib.rs", &text);
+                let out = RustAdapter::default().extract(&source, &ctx()).unwrap();
+                let start = &text[..20];
+                let found = out.errors.iter().map(|gap| gap.reason);
+                let found = found.filter(|reason| *reason != GapReason::ParserFailed);
+                let expected = limited.then_some(GapReason::NestingLimit);
+                assert_eq!(
+                    found.collect::<Vec<_>>(),
+                    Vec::from_iter(expected),
+                    "{start}"
+                );
+            }
+        };
+        small_stack.spawn(test).unwrap().join().unwrap();
     }
 
     #[test]

@@ -346,7 +346,7 @@ async fn a_missing_or_failing_model_leaves_the_other_searches_working() -> TestR
 
     // Names and the graph never needed it.
     setup.index(&s, &files).await?;
-    let gate = r.symbol_lookup(&s, &at, "open_gate", 1).await?;
+    let gate = r.symbol_lookup(&s, &at, "open_gate", 1).await?.found;
     let request = SubjectRequest::new(gate[0].1.key.clone());
     let found = r.impact_of(&s, &at, &request).await?;
     assert_eq!(found.embedding, EmbeddingUse::NotRequested);
@@ -519,7 +519,7 @@ async fn names_paths_and_connections_are_looked_up() -> TestResult {
             vec![(NameMatch::Similar, "k::farm::shear_wool")],
         ),
     ] {
-        let found = r.symbol_lookup(&s, &at, query, 1).await?;
+        let found = r.symbol_lookup(&s, &at, query, 1).await?.found;
         let found: Vec<_> = found
             .iter()
             .map(|(rank, info)| (*rank, info.qualified_name.as_str()))
@@ -539,13 +539,13 @@ async fn names_paths_and_connections_are_looked_up() -> TestResult {
         ("nowhere", vec![]),
         ("' OR 1=1 --", vec![]),
     ] {
-        let found = r.path_lookup(&s, &at, query, 9).await?;
+        let found = r.path_lookup(&s, &at, query, 9).await?.found;
         let found: Vec<_> = found.iter().map(|f| f.path.as_str()).collect();
         assert_eq!(found, expected, "{query}");
     }
 
     // The package `serde` is needed by the declaration, and that by `k`.
-    let serde = r.symbol_lookup(&s, &at, "pkg:cargo/serde", 1).await?;
+    let serde = r.symbol_lookup(&s, &at, "pkg:cargo/serde", 1).await?.found;
     let serde = &serde[0].1;
     assert_eq!(serde.kind, EntityKind::Package);
     let request = SubjectRequest::new(serde.key.clone());
@@ -565,7 +565,7 @@ async fn names_paths_and_connections_are_looked_up() -> TestResult {
     let found = r.impact_of(&s, &at, &request).await?;
     assert_eq!(found.items.len(), 3);
 
-    let dog = &r.symbol_lookup(&s, &at, "Dog", 1).await?[0].1;
+    let dog = &r.symbol_lookup(&s, &at, "Dog", 1).await?.found[0].1;
     let mut request = NeighborhoodRequest {
         subject: SubjectRequest::new(dog.key.clone()),
         direction: Direction::Outgoing,
@@ -586,7 +586,10 @@ async fn a_missing_content_is_an_error() -> TestResult {
     let s = scope("damaged");
     setup.index(&s, &[("src/lib.rs", LIB)]).await?;
     let r = &setup.retriever;
-    let gate = r.symbol_lookup(&s, &workspace(), "open_gate", 1).await?;
+    let gate = r
+        .symbol_lookup(&s, &workspace(), "open_gate", 1)
+        .await?
+        .found;
     let file = setup.file(&s);
     let mut other = SqliteConnection::connect(&format!("sqlite:{}", file.display())).await?;
     sqlx::query("DELETE FROM content")
