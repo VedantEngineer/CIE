@@ -137,7 +137,9 @@ Today only the PostgreSQL store checks facts. Now `cie-sync` does it in each run
 ### 3. Revisions and references
 
 - **Content.** A revision lists all its files with content, kind and labels ("generated",
-  "vendored"), and all skipped files with the reason. The chains of differences, whose length the
+  "vendored"), and all skipped files with the reason. Files that the rules ignore, such as
+  `target/` and `.git/`, do not belong to the project and are not listed. Otherwise every build
+  would give another revision. The chains of differences, whose length the
   Phase 1 report left open, are gone.
 - **Identifier.** It is derived from the repository and this whole list, and from nothing else.
   The same state is therefore one revision, whichever workspace or commit it was found in, and

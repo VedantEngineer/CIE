@@ -76,6 +76,7 @@ pub struct SkippedFile {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ChangeSet {
     pub repository_id: RepositoryId,
+    pub repository_name: String,
     pub source_kind: SourceKind,
     pub reference: RevisionRef,
     pub files: Vec<SourceFile>,
@@ -85,6 +86,7 @@ pub struct ChangeSet {
 impl ChangeSet {
     pub fn new(
         repository_id: RepositoryId,
+        repository_name: impl Into<String>,
         source_kind: SourceKind,
         reference: RevisionRef,
         mut files: Vec<SourceFile>,
@@ -94,6 +96,7 @@ impl ChangeSet {
         skipped.sort_by(|a, b| a.path.cmp(&b.path));
         Self {
             repository_id,
+            repository_name: repository_name.into(),
             source_kind,
             reference,
             files,

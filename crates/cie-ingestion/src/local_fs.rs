@@ -82,6 +82,7 @@ impl SourceConnector for LocalFilesystemConnector {
 
         Ok(ChangeSet::new(
             repository_id,
+            name,
             crate::connector::SourceKind::LocalFilesystem,
             RevisionRef::Workspace {
                 id: workspace_id.clone(),

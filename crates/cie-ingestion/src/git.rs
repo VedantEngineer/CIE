@@ -86,6 +86,7 @@ impl SourceConnector for GitConnector {
 
         Ok(ChangeSet::new(
             repository_id,
+            name,
             crate::connector::SourceKind::Git,
             RevisionRef::Git { sha },
             files,

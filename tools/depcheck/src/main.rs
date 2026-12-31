@@ -54,8 +54,9 @@ fn layer_for(crate_name: &str) -> Option<Layer> {
         "cie-graph" | "cie-indexing" => Layer::Persistence,
         "cie-retrieval" | "cie-sync" => Layer::SyncQuery,
         "cie-sdk" => Layer::Entry,
-        "cie-api" | "cie-worker" => Layer::CompositionRoot,
-        "cie-local-blob-store" | "cie-local-embeddings" | "cie-graph-integration" => Layer::Adapter,
+        // `cie-graph-integration` holds only tests and an example of the whole chain (RFC 0003).
+        "cie-api" | "cie-worker" | "cie-graph-integration" => Layer::CompositionRoot,
+        "cie-local-blob-store" | "cie-local-embeddings" | "cie-sqlite-store" => Layer::Adapter,
         "depcheck" => Layer::Tooling,
         _ => return None,
     })
@@ -296,6 +297,8 @@ mod tests {
     fn only_composition_roots_use_adapters() {
         assert_eq!(layer("cie-local-blob-store"), Layer::Adapter);
         assert_eq!(layer("cie-local-embeddings"), Layer::Adapter);
+        assert_eq!(layer("cie-sqlite-store"), Layer::Adapter);
+        assert_eq!(layer("cie-graph-integration"), Layer::CompositionRoot);
         assert!(allowed_downward_deps(Layer::CompositionRoot).contains(&Layer::Adapter));
         for from in [
             Layer::Foundation,

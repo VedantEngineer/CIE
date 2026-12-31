@@ -1,0 +1,125 @@
+#![forbid(unsafe_code)]
+
+//! Stores each project in one SQLite file (ADR 0022). All SQL for SQLite lives here.
+
+mod check;
+mod folder;
+mod project;
+mod revisions;
+
+use cie_core::TenantScope;
+use cie_ingestion::IngestionError;
+use project::Project;
+use std::path::PathBuf;
+use std::sync::Arc;
+use thiserror::Error;
+use tokio::sync::Mutex;
+
+/// Each open project may use 64 MB of cache, all together 256 MB (ADR 0022).
+const OPEN_PROJECTS: usize = 4;
+
+pub type Result<T> = std::result::Result<T, StoreError>;
+
+#[derive(Debug, Error)]
+pub enum StoreError {
+    #[error("unknown project")]
+    UnknownProject,
+    #[error("the tenant or project identifier is not 64 hexadecimal digits in lower case")]
+    InvalidScope,
+    #[error("{0} is a link to another place")]
+    Link(PathBuf),
+    #[error("{0} is not on a local disk that CIE knows, so the data would not be safe there")]
+    NotLocal(PathBuf),
+    #[error("{0} belongs to another project")]
+    OtherProject(PathBuf),
+    #[error(
+        "the project belongs to another version of CIE (tables {found}, this one needs {known})"
+    )]
+    OtherVersion { found: i64, known: i64 },
+    #[error("another program has the project open, so it cannot be created or updated now")]
+    InUse,
+    #[error("SQLite did not accept the setting {0}")]
+    Setting(&'static str),
+    #[error("the project file is damaged: {0}")]
+    Damaged(String),
+    #[error("{0}")]
+    Refused(String),
+    #[error(transparent)]
+    Io(#[from] std::io::Error),
+    #[error(transparent)]
+    Database(#[from] sqlx::Error),
+    #[error(transparent)]
+    Migration(#[from] sqlx::migrate::MigrateError),
+}
+
+impl From<StoreError> for IngestionError {
+    fn from(error: StoreError) -> Self {
+        IngestionError::storage(error)
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct StoreOptions {
+    pub folder: PathBuf,
+    /// Accepts a kind of drive that CIE does not know. The data is not safe on a network
+    /// drive, and those that CIE recognises are refused in any case.
+    pub allow_unknown_drive: bool,
+}
+
+/// All projects below one data folder. Cheap to clone.
+#[derive(Clone)]
+pub struct SqliteStore {
+    options: Arc<StoreOptions>,
+    /// The project used last stands at the end.
+    open: Arc<Mutex<Vec<Arc<Project>>>>,
+}
+
+impl SqliteStore {
+    pub fn new(folder: impl Into<PathBuf>) -> Self {
+        Self::with_options(StoreOptions {
+            folder: folder.into(),
+            allow_unknown_drive: false,
+        })
+    }
+
+    pub fn with_options(options: StoreOptions) -> Self {
+        Self {
+            options: Arc::new(options),
+            open: Arc::default(),
+        }
+    }
+
+    /// Only a change may `create` the file; a question about an unknown project fails.
+    async fn project(&self, scope: &TenantScope, create: bool) -> Result<Arc<Project>> {
+        let mut open = self.open.lock().await;
+        if let Some(at) = open.iter().position(|project| project.scope() == scope) {
+            let project = open.remove(at);
+            open.push(project.clone());
+            return Ok(project);
+        }
+        let unused = open.iter().position(|p| Arc::strong_count(p) == 1);
+        if let (true, Some(at)) = (open.len() >= OPEN_PROJECTS, unused) {
+            open.remove(at).close().await;
+        }
+        let project = Arc::new(Project::open(&self.options, scope, create).await?);
+        open.push(project.clone());
+        Ok(project)
+    }
+
+    /// Closes every project that is not in use, for example before the program ends.
+    pub async fn close(&self) {
+        let mut open = self.open.lock().await;
+        for project in std::mem::take(&mut *open) {
+            if Arc::strong_count(&project) == 1 {
+                project.close().await;
+            } else {
+                open.push(project);
+            }
+        }
+    }
+
+    /// Everything that is wrong with the file of a project; empty if nothing is.
+    pub async fn check(&self, scope: &TenantScope) -> Result<Vec<String>> {
+        check::check(&*self.project(scope, false).await?).await
+    }
+}

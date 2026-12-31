@@ -11,6 +11,7 @@ pub mod error;
 pub mod git;
 pub mod ids;
 pub mod local_fs;
+pub mod revision;
 pub mod rules;
 pub mod store;
 
@@ -20,6 +21,9 @@ pub use error::{IngestionError, Result};
 pub use git::GitConnector;
 pub use ids::{RepositoryId, content_hash, manifest_hash, normalize_relative_path};
 pub use local_fs::LocalFilesystemConnector;
+pub use revision::{
+    Acceptance, Accepted, FileEntry, ReferenceMove, RevisionFiles, RevisionStore, accept_state,
+};
 pub use rules::{IngestRules, PathDecision, SkipReason};
 pub use store::{
     ChangeKind, CommitIngestion, IngestOutcome, IngestionContext, IngestionStore, Ingestor,

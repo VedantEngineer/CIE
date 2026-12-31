@@ -71,7 +71,7 @@ transaction**, all reading sees the same state of the file.
   seconds.
 - **Having a project open.** Every program holds a shared lock on `<project>.open` before its
   first and until after its last connection. Restoring, migrating and deleting need this lock for
-  themselves alone. If any program still has the project open, they are refused at once and
+  themselves alone. If any program still has the project open, they are refused after 5 s and
   change nothing.
 - **Kind of lock.** `File::try_lock` and `try_lock_shared` of Rust's standard library, which use
   `LockFileEx` on Windows and `flock` on Linux. The lock belongs to the open file, so closing

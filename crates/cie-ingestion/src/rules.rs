@@ -12,6 +12,29 @@ pub struct IngestRules {
     pub generated_dirs: BTreeSet<String>,
 }
 
+impl IngestRules {
+    /// Changes whenever a rule does. The rules for `*.gen.rs` and for kinds are part of the
+    /// code; whoever changes them raises the number.
+    pub fn fingerprint(&self) -> String {
+        const NUMBER: &str = "1";
+        let size = self.max_file_bytes.to_string();
+        let mut fields = vec![NUMBER.to_owned(), size];
+        for list in [
+            &self.ignored_dirs,
+            &self.ignored_files,
+            &self.secret_files,
+            &self.vendored_dirs,
+            &self.generated_dirs,
+        ] {
+            fields.push(list.len().to_string());
+            fields.extend(list.iter().cloned());
+        }
+        let fields: Vec<&str> = fields.iter().map(String::as_str).collect();
+        let hash = crate::ids::derive_hash("cie:ingest-rules", &fields);
+        hash.to_hex().to_string()
+    }
+}
+
 impl Default for IngestRules {
     fn default() -> Self {
         Self {

@@ -1,0 +1,242 @@
+//! One open project: its locks, its connections, and the version of its tables.
+
+use crate::folder::{self, Paths, open_file};
+use crate::{Result, StoreError, StoreOptions};
+use cie_core::TenantScope;
+use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions, SqliteSynchronous};
+use sqlx::{Connection, Row, Sqlite, SqliteConnection, SqlitePool, Transaction};
+use std::fs::{File, TryLockError};
+use std::time::Duration;
+
+static MIGRATIONS: sqlx::migrate::Migrator = sqlx::migrate!("./migrations");
+
+const READERS: u32 = 4;
+const WRITER_CACHE_KB: i64 = 32 * 1024;
+const READER_CACHE_KB: i64 = 8 * 1024;
+/// How long a writer waits for its turn.
+const PATIENCE: Duration = Duration::from_secs(5);
+
+pub struct Project {
+    scope: TenantScope,
+    writer: SqlitePool,
+    readers: SqlitePool,
+    /// Says to other programs that the project is open. Dropped after the connections.
+    _open: File,
+}
+
+pub fn bytes(hex: &str) -> Result<Vec<u8>> {
+    let digit = |b: u8| (b as char).to_digit(16).map(|digit| digit as u8);
+    let pair = |pair: &[u8]| Some(digit(pair[0])? << 4 | digit(*pair.get(1)?)?);
+    let bytes: Option<Vec<u8>> = hex.as_bytes().chunks(2).map(pair).collect();
+    match bytes {
+        Some(bytes) if bytes.len() == 32 => Ok(bytes),
+        _ => Err(StoreError::Refused(format!("{hex} is not an identifier"))),
+    }
+}
+
+pub fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+fn known_version() -> i64 {
+    MIGRATIONS.iter().map(|m| m.version).max().unwrap_or(0)
+}
+
+fn options(paths: &Paths) -> SqliteConnectOptions {
+    SqliteConnectOptions::new()
+        .filename(&paths.database)
+        .journal_mode(SqliteJournalMode::Wal)
+        .synchronous(SqliteSynchronous::Full)
+        .foreign_keys(true)
+        .busy_timeout(PATIENCE)
+}
+
+/// A connection counts only with all its settings, whatever opened it.
+async fn verify(connection: &mut SqliteConnection, reads_only: bool) -> Result<()> {
+    let mode: String = sqlx::query_scalar("PRAGMA journal_mode")
+        .fetch_one(&mut *connection)
+        .await?;
+    if mode != "wal" {
+        return Err(StoreError::Setting("journal_mode"));
+    }
+    let query_only = i64::from(reads_only);
+    for (name, sql, wanted) in [
+        ("synchronous", "PRAGMA synchronous", 2),
+        ("foreign_keys", "PRAGMA foreign_keys", 1),
+        ("query_only", "PRAGMA query_only", query_only),
+    ] {
+        let value: i64 = sqlx::query_scalar(sql).fetch_one(&mut *connection).await?;
+        if value != wanted {
+            return Err(StoreError::Setting(name));
+        }
+    }
+    Ok(())
+}
+
+fn pool(paths: &Paths, reads_only: bool) -> SqlitePool {
+    let cache = if reads_only {
+        READER_CACHE_KB
+    } else {
+        WRITER_CACHE_KB
+    };
+    let mut options = options(paths).pragma("cache_size", format!("-{cache}"));
+    if reads_only {
+        options = options.pragma("query_only", "ON");
+    }
+    SqlitePoolOptions::new()
+        .max_connections(if reads_only { READERS } else { 1 })
+        .min_connections(0)
+        .idle_timeout(Duration::from_secs(60))
+        .acquire_timeout(Duration::from_secs(30))
+        .after_connect(move |connection, _| {
+            Box::pin(async move {
+                let checked = verify(connection, reads_only).await;
+                checked.map_err(|error| sqlx::Error::Configuration(error.into()))
+            })
+        })
+        .connect_lazy_with(options)
+}
+
+/// The version of the tables, 0 for an empty file.
+async fn version(connection: &mut SqliteConnection) -> Result<i64> {
+    let sql = "SELECT count(*) FROM sqlite_schema WHERE name = 'project'";
+    let tables: i64 = sqlx::query_scalar(sql).fetch_one(&mut *connection).await?;
+    if tables == 0 {
+        return Ok(0);
+    }
+    let version = sqlx::query_scalar("SELECT version FROM project")
+        .fetch_optional(connection)
+        .await?;
+    Ok(version.unwrap_or(0))
+}
+
+/// Tries until `PATIENCE` is over, because another program may be creating the project.
+async fn lock(
+    file: &File,
+    attempt: fn(&File) -> std::result::Result<(), TryLockError>,
+) -> Result<()> {
+    let start = std::time::Instant::now();
+    loop {
+        match attempt(file) {
+            Ok(()) => return Ok(()),
+            Err(TryLockError::Error(error)) => return Err(error.into()),
+            Err(TryLockError::WouldBlock) if start.elapsed() >= PATIENCE => {
+                return Err(StoreError::InUse);
+            }
+            Err(TryLockError::WouldBlock) => tokio::time::sleep(Duration::from_millis(50)).await,
+        }
+    }
+}
+
+impl Project {
+    pub async fn open(options: &StoreOptions, scope: &TenantScope, create: bool) -> Result<Self> {
+        let paths = folder::locate(options, scope, create)?;
+        let open = open_file(&paths.open)?;
+        loop {
+            lock(&open, File::try_lock_shared).await?;
+            let known = known_version();
+            let found = Self::found_version(&paths).await?;
+            if found > known {
+                return Err(StoreError::OtherVersion { found, known });
+            }
+            if found == known {
+                break;
+            }
+            // Only with the project for itself alone may a program change the tables.
+            open.unlock()?;
+            lock(&open, File::try_lock).await?;
+            Self::update(&paths, scope).await?;
+            open.unlock()?;
+        }
+        let project = Self {
+            scope: scope.clone(),
+            writer: pool(&paths, false),
+            readers: pool(&paths, true),
+            _open: open,
+        };
+        project.read().await?;
+        Ok(project)
+    }
+
+    async fn found_version(paths: &Paths) -> Result<i64> {
+        if !paths.database.exists() {
+            return Ok(0);
+        }
+        let mut connection = SqliteConnection::connect_with(&options(paths)).await?;
+        let found = version(&mut connection).await;
+        connection.close().await?;
+        found
+    }
+
+    async fn update(paths: &Paths, scope: &TenantScope) -> Result<()> {
+        let runner = open_file(&paths.lock)?;
+        lock(&runner, File::try_lock).await?;
+        drop(open_file(&paths.database)?);
+        let writer = pool(paths, false);
+        let done = Self::migrate(&writer, scope).await;
+        writer.close().await;
+        done
+    }
+
+    async fn migrate(writer: &SqlitePool, scope: &TenantScope) -> Result<()> {
+        // Another program may have done it while this one waited.
+        let found = version(&mut *writer.acquire().await?).await?;
+        if found >= known_version() {
+            return Ok(());
+        }
+        MIGRATIONS.run(writer).await?;
+        let sql = "INSERT INTO project (one, tenant, project, version) VALUES (1, ?, ?, ?) \
+                   ON CONFLICT (one) DO UPDATE SET version = excluded.version";
+        sqlx::query(sql)
+            .bind(bytes(scope.tenant_id.as_str())?)
+            .bind(bytes(scope.project_id.as_str())?)
+            .bind(known_version())
+            .execute(writer)
+            .await?;
+        Ok(())
+    }
+
+    pub fn scope(&self) -> &TenantScope {
+        &self.scope
+    }
+
+    pub async fn close(&self) {
+        self.readers.close().await;
+        self.writer.close().await;
+    }
+
+    /// Every transaction first makes sure that it is in the right file.
+    async fn guard(&self, connection: &mut SqliteConnection) -> Result<()> {
+        let row = sqlx::query("SELECT tenant, project, version FROM project")
+            .fetch_one(connection)
+            .await?;
+        let own = [
+            &self.scope.tenant_id.as_str(),
+            &self.scope.project_id.as_str(),
+        ];
+        for (at, own) in own.into_iter().enumerate() {
+            if hex(row.try_get::<&[u8], _>(at)?) != *own {
+                let file = format!("{}.db", self.scope.project_id.as_str());
+                return Err(StoreError::OtherProject(file.into()));
+            }
+        }
+        let (found, known) = (row.try_get(2)?, known_version());
+        if found != known {
+            return Err(StoreError::OtherVersion { found, known });
+        }
+        Ok(())
+    }
+
+    /// All reading in it sees one state of the file.
+    pub async fn read(&self) -> Result<Transaction<'static, Sqlite>> {
+        let mut transaction = self.readers.begin().await?;
+        self.guard(&mut transaction).await?;
+        Ok(transaction)
+    }
+
+    pub async fn write(&self) -> Result<Transaction<'static, Sqlite>> {
+        let mut transaction = self.writer.begin_with("BEGIN IMMEDIATE").await?;
+        self.guard(&mut transaction).await?;
+        Ok(transaction)
+    }
+}

@@ -215,7 +215,7 @@ impl<S: IngestionStore> Ingestor<S> {
         let commit = CommitIngestion {
             scope: scope.clone(),
             repository_id: change_set.repository_id.clone(),
-            repository_name: change_set.repository_id.as_str().to_owned(),
+            repository_name: change_set.repository_name.clone(),
             source_kind: change_set.source_kind,
             reference: change_set.reference.clone(),
             revision_id: rev_id,
