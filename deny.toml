@@ -23,7 +23,15 @@ wildcards = "allow" # workspace path deps are intentional in this monorepo
 highlight = "all"
 # The embedding model must run without a network (ADR 0020), so nothing that could fetch
 # files or send text over HTTP may enter the build unnoticed.
-deny = [{ name = "hf-hub" }, { name = "reqwest" }, { name = "ureq" }, { name = "hyper" }]
+# CIE stores everything in SQLite (ADR 0022), so no driver for another database may be built.
+deny = [
+  { name = "hf-hub" },
+  { name = "reqwest" },
+  { name = "ureq" },
+  { name = "hyper" },
+  { name = "sqlx-postgres" },
+  { name = "sqlx-mysql" },
+]
 
 [sources]
 unknown-registry = "deny"
