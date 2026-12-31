@@ -50,7 +50,7 @@ async fn stored_facts_are_those_that_were_found() -> TestResult {
 
     let producer = ProducerRef::new("stand-in", "1");
     let resolved = project.with_input(|input| cie_semantic::resolve(input, &[], &producer));
-    let mut found = project.combined(&resolved.batch);
+    let mut found = project.combined(&resolved);
     found.entities.sort_by(|a, b| a.key.cmp(&b.key));
     assert_eq!(stored.entities, found.entities);
     let ids = |batch: &ExtractionBatch| -> std::collections::BTreeSet<_> {

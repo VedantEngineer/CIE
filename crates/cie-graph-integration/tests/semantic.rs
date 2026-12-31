@@ -154,7 +154,7 @@ fn walkdir_relationships_match_the_labels() {
     let resolved = started.elapsed();
     assert_eq!(out, run(), "resolution must be deterministic");
 
-    let batch = project.combined(&out.batch);
+    let batch = project.combined(&out);
     let known = BTreeMap::new();
     let registrations = registrations(input.producer());
     let options = ValidationOptions::new(&project.revision, &known, &registrations);

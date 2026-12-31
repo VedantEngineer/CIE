@@ -45,10 +45,10 @@ pub struct StageCoverage {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StageResult {
     pub input: StageInput,
-    /// Hash of the code entities: of the syntax stage those it found, of the semantic stage
-    /// those it was built on. Only results with the same value may be used together.
+    /// Fingerprint of the `BuiltOnSyntax`: of the syntax stage the one it found, of the semantic
+    /// stage the one it was built on. Only results with the same value may be used together.
     pub code: Option<String>,
-    /// The same for the texts of all chunks: of the syntax stage those it found, of the
+    /// The same for `BuiltOnTexts`: of the syntax stage those it found, of the
     /// vector stage those that have vectors.
     pub texts: Option<String>,
     /// Whether the same input would give the same again (ADR 0024, section 4). If not, the

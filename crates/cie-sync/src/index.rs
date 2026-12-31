@@ -4,10 +4,9 @@ use crate::facts::{CheckInput, NORMALISER_NUMBER, SET_FORMAT, check};
 use crate::input::{BuiltOnTexts, SyntaxInput, VectorInput};
 use crate::project::Project;
 use crate::store::{StageCoverage, StageInput, StageResult, StoreError, SyncStore};
-use cie_core::ids::{derive_artifact_id, derive_id};
+use cie_core::ids::derive_artifact_id;
 use cie_core::{
-    ArtifactId, CieError, Entity, EntityKey, EntityKind, ExtractionBatch, Fingerprint, RevisionId,
-    Stage, TenantScope,
+    ArtifactId, CieError, Entity, EntityKey, Fingerprint, RevisionId, Stage, TenantScope,
 };
 use cie_evidence::ProducerRegistration;
 use cie_indexing::{Chunk, EmbeddingProvider, SpaceStatus, embed_missing};
@@ -75,14 +74,6 @@ pub struct Indexer<'a, S> {
     pub trusted: &'a [ProducerRegistration],
 }
 
-fn hash(domain: &str, fields: &[(String, String)]) -> String {
-    let fields: Vec<&str> = fields
-        .iter()
-        .flat_map(|(name, value)| [name.as_str(), value.as_str()])
-        .collect();
-    derive_id(domain, &fields).to_hex().to_string()
-}
-
 fn project_files(files: &[(String, Vec<u8>)]) -> Vec<ProjectFile<'_>> {
     files
         .iter()
@@ -121,21 +112,6 @@ pub fn numbers(stage: Stage) -> String {
     }
     let parts: Vec<String> = parts.iter().map(|(n, v)| format!("{n}={v}")).collect();
     parts.join(" ")
-}
-
-/// Entities from Rust and Cargo files, the only part of the syntax result that the semantic
-/// stage reads.
-fn code_part(entities: &BTreeMap<EntityKey, Entity>) -> String {
-    let other = [EntityKind::DocSection, EntityKind::Repository];
-    let code = entities.values();
-    let code = code.filter(|entity| !other.contains(&entity.kind));
-    let fields: Vec<(String, String)> = code
-        .map(|entity| {
-            let text = serde_json::to_string(entity).expect("entities have text keys only");
-            (entity.key.as_str().to_owned(), text)
-        })
-        .collect();
-    hash("cie:code", &fields)
 }
 
 impl<S: SyncStore + RevisionStore> Indexer<'_, S> {
@@ -214,7 +190,10 @@ impl<S: SyncStore + RevisionStore> Indexer<'_, S> {
         let built_on_texts = BuiltOnTexts {
             texts: texts.keys().cloned().collect(),
         };
-        let (code, all) = (code_part(&known), built_on_texts.fingerprint());
+        let (code, all) = (
+            project.built_on().fingerprint(),
+            built_on_texts.fingerprint(),
+        );
         let found = (Some(code.clone()), Some(all.clone()));
         let same = |result: &StageResult| (&result.code, &result.texts) == (&found.0, &found.1);
         let syntax = match present.filter(same) {
@@ -418,21 +397,13 @@ impl<S: SyncStore + RevisionStore> Indexer<'_, S> {
         let indexes = self.provider.analyze(input)?;
         let after = self.provider.observe_again(before)?;
         let out = project.with_input(|parsed| resolve(parsed, &indexes, &input.producer()));
-        let symbols = out.batch.entities.iter().filter_map(|entity| {
-            let symbol = entity.symbol.clone()?;
-            Some((entity.key.clone(), symbol))
-        });
         let facts = check(&CheckInput {
             scope: &project.scope,
             revision: &project.revision,
             stage: Stage::Semantic,
-            symbols: symbols.collect(),
+            symbols: out.symbols.into_iter().collect(),
             chunks: &[],
-            batch: &ExtractionBatch {
-                entities: Vec::new(),
-                relationships: out.batch.relationships.clone(),
-                evidence: out.batch.evidence.clone(),
-            },
+            batch: &out.batch,
             known,
             files,
             trusted: self.trusted,

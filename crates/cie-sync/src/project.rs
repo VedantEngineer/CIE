@@ -16,7 +16,10 @@ use cie_ingestion::content_hash;
 use cie_parsing::cargo_manifest::{ManifestFile, cargo_packages, extract_manifests};
 use cie_parsing::imports::connect;
 use cie_parsing::{ExtractionContext, LanguageAdapter, ParseLimits, RustAdapter, SourceArtifact};
-use cie_semantic::{ParsedProject, ProjectFile, SemanticFile, SemanticStats, index_coverage};
+use cie_semantic::{
+    BuiltOnSyntax, ParsedProject, ProjectFile, SemanticFile, SemanticOutput, SemanticStats,
+    index_coverage,
+};
 use std::collections::{BTreeMap, BTreeSet};
 
 pub struct Project {
@@ -238,15 +241,23 @@ impl Project {
         f(&ParsedProject {
             revision: &self.revision,
             files: &files,
-            entities: &self.batch.entities,
-            relationships: &self.batch.relationships,
+            built_on: &self.built_on(),
         })
     }
 
+    /// What the semantic stage reads of the syntax facts.
+    pub fn built_on(&self) -> BuiltOnSyntax {
+        let found = BuiltOnSyntax::new(&self.batch.entities, &self.batch.relationships);
+        found.expect("`merge_entities` keeps one entity for each key")
+    }
+
     /// The syntax facts together with the semantic ones.
-    pub fn combined(&self, semantic: &ExtractionBatch) -> ExtractionBatch {
+    pub fn combined(&self, semantic: &SemanticOutput) -> ExtractionBatch {
         let mut batch = self.batch.clone();
-        batch.entities = semantic.entities.clone();
+        for entity in &mut batch.entities {
+            entity.symbol = semantic.symbols.get(&entity.key).cloned();
+        }
+        let semantic = &semantic.batch;
         batch
             .entities
             .extend(self.documents.entities.iter().cloned());

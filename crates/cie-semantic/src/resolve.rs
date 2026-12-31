@@ -5,11 +5,12 @@
 //! resolve become `Inferred` candidates marked `ambiguous`, and links from tests
 //! are always `Inferred` (ADR 0016).
 
+use crate::built_on::{BuiltOnSyntax, CodeEntity, LinkKind};
 use crate::scip::{Index, Occurrence, SymbolClass, outside_target, symbol_class};
 use cie_core::ids::{canonical_evidence_ref, derive_evidence_id, derive_relationship_id};
 use cie_core::syntax::{CallForm, CallSite, SyntaxFacts};
 use cie_core::{
-    ArtifactId, Attributes, Entity, EntityKey, EntityKind, Evidence, EvidenceGrade, EvidenceId,
+    ArtifactId, Attributes, EntityKey, EntityKind, Evidence, EvidenceGrade, EvidenceId,
     EvidenceMethod, EvidenceRef, ExtractionBatch, IndexCoverage, PackageCoverage, ProducerRef,
     Relationship, RelationshipId, RelationshipKind, RevisionId, SourceSpan, SymbolId,
 };
@@ -37,9 +38,8 @@ pub struct SemanticFile<'a> {
 pub struct ParsedProject<'a> {
     pub revision: &'a RevisionId,
     pub files: &'a [SemanticFile<'a>],
-    pub entities: &'a [Entity],
-    /// `CONTAINS` and `DEPENDS_ON` between packages are read.
-    pub relationships: &'a [Relationship],
+    /// Everything that is read of the entities and relationships.
+    pub built_on: &'a BuiltOnSyntax,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -63,7 +63,9 @@ pub struct SemanticStats {
 
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct SemanticOutput {
-    /// The input entities, with symbols added, and the new relationships.
+    /// The symbols that the index gives to entities of the syntax pass.
+    pub symbols: BTreeMap<EntityKey, SymbolId>,
+    /// New relationships with their evidence, and no entities.
     pub batch: ExtractionBatch,
     pub stats: SemanticStats,
 }
@@ -120,19 +122,19 @@ struct Reference<'a> {
 }
 
 /// Whether an entity is test support code, by the usual module names.
-fn in_tests(entity: &Entity) -> bool {
+fn in_tests(entity: &CodeEntity) -> bool {
     let mut segments = entity.qualified_name.split("::");
     segments.any(|s| s == "tests" || s == "test")
 }
 
 /// The shared name of `cfg` alternatives: `a::f` for `a::f::unix`. `None` for an
 /// entity that has no alternatives.
-fn alternatives_of(entity: &Entity) -> Option<&str> {
+fn alternatives_of(entity: &CodeEntity) -> Option<&str> {
     let (base, _) = entity.qualified_name.rsplit_once("::")?;
     (base.rsplit("::").next() == Some(entity.name.as_str())).then_some(base)
 }
 
-fn crate_of(entity: &Entity) -> &str {
+fn crate_of(entity: &CodeEntity) -> &str {
     let name = entity.qualified_name.as_str();
     name.split_once("::").map_or(name, |(first, _)| first)
 }
@@ -163,12 +165,12 @@ struct Resolver<'a> {
     input: &'a ParsedProject<'a>,
     indexer: &'a ProducerRef,
     heuristics: ProducerRef,
-    by_key: BTreeMap<&'a EntityKey, &'a Entity>,
+    by_key: BTreeMap<&'a EntityKey, &'a CodeEntity>,
     parent: BTreeMap<&'a EntityKey, &'a EntityKey>,
     /// Crates and the project crates they depend on.
     crate_dependencies: BTreeSet<(String, String)>,
     /// Entities located in each artifact.
-    by_artifact: BTreeMap<&'a ArtifactId, Vec<&'a Entity>>,
+    by_artifact: BTreeMap<&'a ArtifactId, Vec<&'a CodeEntity>>,
     relationships: BTreeMap<RelationshipId, Relationship>,
     evidence: BTreeMap<EvidenceId, Evidence>,
     stats: SemanticStats,
@@ -177,7 +179,7 @@ struct Resolver<'a> {
 impl<'a> Resolver<'a> {
     fn new(input: &'a ParsedProject<'a>, indexer: &'a ProducerRef) -> Self {
         let mut by_artifact: BTreeMap<_, Vec<_>> = BTreeMap::new();
-        for entity in input.entities {
+        for entity in input.built_on.entities() {
             if let Some(span) = &entity.location {
                 by_artifact
                     .entry(&span.artifact_id)
@@ -185,29 +187,25 @@ impl<'a> Resolver<'a> {
                     .push(entity);
             }
         }
-        let by_key: BTreeMap<_, _> = input.entities.iter().map(|e| (&e.key, e)).collect();
+        let entities = input.built_on.entities();
+        let by_key: BTreeMap<_, _> = entities.map(|e| (&e.key, e)).collect();
         let package = |key: &EntityKey| {
             let entity = by_key.get(key).filter(|e| e.kind == EntityKind::Package)?;
             Some(entity.name.replace('-', "_"))
         };
         let crate_dependencies = input
-            .relationships
-            .iter()
-            .filter(|r| r.kind == RelationshipKind::DependsOn)
-            .filter_map(|r| Some((package(&r.source)?, package(&r.target)?)))
+            .built_on
+            .links(LinkKind::DependsOn)
+            .filter_map(|(source, target)| Some((package(source)?, package(target)?)))
             .collect();
+        let contained = input.built_on.links(LinkKind::Contains);
         Self {
             input,
             indexer,
             heuristics: heuristic_producer(),
             by_key,
             crate_dependencies,
-            parent: input
-                .relationships
-                .iter()
-                .filter(|r| r.kind == RelationshipKind::Contains)
-                .map(|r| (&r.target, &r.source))
-                .collect(),
+            parent: contained.map(|(source, target)| (target, source)).collect(),
             by_artifact,
             relationships: BTreeMap::new(),
             evidence: BTreeMap::new(),
@@ -215,7 +213,7 @@ impl<'a> Resolver<'a> {
         }
     }
 
-    fn parent(&self, entity: &Entity) -> Option<&'a Entity> {
+    fn parent(&self, entity: &CodeEntity) -> Option<&'a CodeEntity> {
         self.by_key.get(*self.parent.get(&entity.key)?).copied()
     }
 
@@ -224,8 +222,8 @@ impl<'a> Resolver<'a> {
         &self,
         file: &SemanticFile,
         byte: u32,
-        accept: impl Fn(&Entity) -> bool,
-    ) -> Option<&'a Entity> {
+        accept: impl Fn(&CodeEntity) -> bool,
+    ) -> Option<&'a CodeEntity> {
         self.by_artifact
             .get(file.artifact_id)?
             .iter()
@@ -238,7 +236,7 @@ impl<'a> Resolver<'a> {
     }
 
     /// The function, type or module whose code contains `byte`.
-    fn enclosing(&self, file: &SemanticFile, byte: u32) -> Option<&'a Entity> {
+    fn enclosing(&self, file: &SemanticFile, byte: u32) -> Option<&'a CodeEntity> {
         self.innermost(file, byte, |_| true).or_else(|| {
             let module = file.syntax.module.as_ref()?;
             self.by_key.get(module).copied()
@@ -251,7 +249,7 @@ impl<'a> Resolver<'a> {
         file: &SemanticFile,
         occurrence: &Occurrence,
         range: (usize, usize),
-    ) -> Option<&'a Entity> {
+    ) -> Option<&'a CodeEntity> {
         let class = symbol_class(&occurrence.symbol);
         if class == SymbolClass::Namespace && range.0 == 0 {
             // A file module is defined by the whole file.
@@ -274,8 +272,8 @@ impl<'a> Resolver<'a> {
     fn emit(
         &mut self,
         kind: RelationshipKind,
-        source: &Entity,
-        target: &Entity,
+        source: &CodeEntity,
+        target: &CodeEntity,
         attrs: Attributes,
         verified: bool,
         reference: EvidenceRef,
@@ -325,8 +323,8 @@ impl<'a> Resolver<'a> {
     fn verified(
         &mut self,
         kind: RelationshipKind,
-        source: &Entity,
-        target: &Entity,
+        source: &CodeEntity,
+        target: &CodeEntity,
         locator: &str,
     ) {
         let locator = locator.to_owned();
@@ -335,11 +333,11 @@ impl<'a> Resolver<'a> {
     }
 
     /// Functions a call of this form could mean, judged by name only.
-    fn candidates(&self, call: &CallSite, caller: &Entity) -> Vec<&'a Entity> {
+    fn candidates(&self, call: &CallSite, caller: &CodeEntity) -> Vec<&'a CodeEntity> {
         let owner_of_caller = self.parent(caller).map(|p| p.name.as_str());
         self.input
-            .entities
-            .iter()
+            .built_on
+            .entities()
             .filter(|e| e.kind == EntityKind::Function && e.name == call.name)
             // Only code the caller's crate can use.
             .filter(|e| {
@@ -366,7 +364,7 @@ impl<'a> Resolver<'a> {
             .collect()
     }
 
-    fn infer_calls(&mut self, call: &CallSite, caller: &Entity, targets: &[&Entity]) {
+    fn infer_calls(&mut self, call: &CallSite, caller: &CodeEntity, targets: &[&CodeEntity]) {
         self.stats.unresolved_calls += 1;
         if targets.is_empty() || targets.len() > MAX_CANDIDATES {
             self.stats.calls_without_candidates += 1;
@@ -394,14 +392,14 @@ impl<'a> Resolver<'a> {
 
     /// A call resolved on this platform reaches the `cfg` alternatives of its target
     /// on others, which the index cannot see.
-    fn infer_alternatives(&mut self, call: &CallSite, caller: &Entity, target: &Entity) {
+    fn infer_alternatives(&mut self, call: &CallSite, caller: &CodeEntity, target: &CodeEntity) {
         // A caller that is itself an alternative exists on some platforms only.
         let Some(base) = alternatives_of(target).filter(|_| alternatives_of(caller).is_none())
         else {
             return;
         };
         let input = self.input;
-        let others = input.entities.iter().filter(|e| {
+        let others = input.built_on.entities().filter(|e| {
             e.kind == EntityKind::Function
                 && e.key != target.key
                 && alternatives_of(e) == Some(base)
@@ -417,7 +415,7 @@ impl<'a> Resolver<'a> {
         }
     }
 
-    fn call_span(&self, call: &CallSite, caller: &Entity) -> Option<SourceSpan> {
+    fn call_span(&self, call: &CallSite, caller: &CodeEntity) -> Option<SourceSpan> {
         let artifact_id = &caller.location.as_ref()?.artifact_id;
         let file = self
             .input
@@ -455,7 +453,10 @@ impl<'a> Resolver<'a> {
     /// Links tests to what they appear to cover: code they call, the type that owns
     /// it, and functions whose name is part of the test's name.
     fn infer_tests(&mut self) {
-        let subjects: Vec<&'a Entity> = (self.input.entities.iter())
+        let subjects: Vec<&'a CodeEntity> = self
+            .input
+            .built_on
+            .entities()
             .filter(|e| e.kind == EntityKind::Function && !in_tests(e))
             .collect();
         let mut links: BTreeMap<(&EntityKey, &EntityKey), &str> = BTreeMap::new();
@@ -480,7 +481,7 @@ impl<'a> Resolver<'a> {
                 links.insert((&source.key, &owner.key), "call");
             }
         }
-        for test in self.input.entities {
+        for test in self.input.built_on.entities() {
             if test.kind != EntityKind::Test {
                 continue;
             }
@@ -553,20 +554,12 @@ pub fn resolve(input: &ParsedProject, indexes: &[Index], indexer: &ProducerRef) 
     r.drop_guess_marks();
     r.infer_tests();
 
-    let entities = input
-        .entities
-        .iter()
-        .cloned()
-        .map(|mut entity| {
-            if let Some(symbol) = names.get(&entity.key) {
-                entity.symbol = Some(SymbolId::new(*symbol));
-            }
-            entity
-        })
-        .collect();
+    let symbols = names.iter();
+    let symbols = symbols.map(|(key, symbol)| ((*key).clone(), SymbolId::new(*symbol)));
     SemanticOutput {
+        symbols: symbols.collect(),
         batch: ExtractionBatch {
-            entities,
+            entities: Vec::new(),
             relationships: r.relationships.into_values().collect(),
             evidence: r.evidence.into_values().collect(),
         },
@@ -631,12 +624,13 @@ fn resolve_index<'i>(
         }
     }
     r.stats.ambiguous_symbols += symbols.values().filter(|s| s.len() > 1).count();
-    let targets = |symbol: &str| -> Vec<&Entity> {
+    let targets = |symbol: &str| -> Vec<&CodeEntity> {
         let keys = symbols.get(symbol).into_iter().flatten();
-        keys.filter_map(|key| input.entities.iter().find(|e| &e.key == *key))
+        keys.filter_map(|key| input.built_on.entities().find(|e| &e.key == *key))
             .collect()
     };
-    let targets: BTreeMap<&str, Vec<&Entity>> = symbols.keys().map(|s| (*s, targets(s))).collect();
+    let targets: BTreeMap<&str, Vec<&CodeEntity>> =
+        symbols.keys().map(|s| (*s, targets(s))).collect();
 
     let tails: BTreeSet<_> = targets.keys().filter_map(|s| outside_target(s)).collect();
 
@@ -721,7 +715,7 @@ fn resolve_index<'i>(
             if let Some(self_type) = self_type.filter(|t| t.key != of_trait.key) {
                 r.verified(RelationshipKind::Implements, self_type, of_trait, locator);
             }
-            let methods: Vec<&Entity> = r
+            let methods: Vec<&CodeEntity> = r
                 .by_artifact
                 .get(file.artifact_id)
                 .into_iter()
@@ -738,9 +732,9 @@ fn resolve_index<'i>(
                 .filter(|e| r.parent(e).is_none_or(|p| p.kind != EntityKind::Function))
                 .collect();
             for method in methods {
-                let declared: Vec<&Entity> = input
-                    .entities
-                    .iter()
+                let declared: Vec<&CodeEntity> = input
+                    .built_on
+                    .entities()
                     .filter(|e| e.kind == EntityKind::Function && e.name == method.name)
                     .filter(|e| r.parent(e).is_some_and(|p| p.key == of_trait.key))
                     .collect();

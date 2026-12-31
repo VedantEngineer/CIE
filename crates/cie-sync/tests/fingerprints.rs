@@ -1,9 +1,12 @@
 //! Two inputs may be taken for the same only if they are (ADR 0024, section 1).
 
-use cie_core::{Content, Fingerprint, Known, RevisionId, Sorted};
+use cie_core::{
+    Attributes, Content, Fingerprint, Known, ProjectId, Relationship, RelationshipKind, RevisionId,
+    Sorted, TenantId, TenantScope,
+};
 use cie_semantic::process::ProcessLimits;
-use cie_semantic::{Computer, LockedPackage, SemanticInput, Tool};
-use cie_sync::{BuiltOnTexts, SyntaxInput, VectorInput};
+use cie_semantic::{BuiltOnSyntax, Computer, LockedPackage, SemanticInput, Tool};
+use cie_sync::{BuiltOnTexts, Project, SyntaxInput, VectorInput};
 use std::collections::BTreeSet;
 use std::time::Duration;
 
@@ -159,4 +162,73 @@ fn texts_and_model_count_for_the_vectors() {
     ];
     assert_eq!(BTreeSet::from(all).len(), 4);
     assert_eq!(input(&["b", "a"], "m"), input(&["a", "b"], "m"));
+}
+
+fn project(app: &str, readme: &str, code: &str) -> Project {
+    let member = |name: &str| format!("[package]\nname = \"{name}\"\nversion = \"0.1.0\"\n");
+    let files = [
+        ("app/Cargo.toml", member("app") + "[dependencies]\n" + app),
+        ("one/Cargo.toml", member("one")),
+        ("two/Cargo.toml", member("two")),
+        ("app/src/lib.rs", code.to_owned()),
+        ("README.md", readme.to_owned()),
+    ];
+    let files = files.map(|(path, text)| (path.to_owned(), text.into_bytes()));
+    let scope = TenantScope::new(TenantId::from_raw("t"), ProjectId::from_raw("p"));
+    Project::at(scope, RevisionId::from_raw("r"), files.into())
+}
+
+/// Calls fit another syntax result only if the resolver would have read the same (test 7).
+#[test]
+fn calls_are_built_on_what_the_resolver_reads() {
+    const ONE: &str = "one = { path = \"../one\" }";
+    const CODE: &str = "pub fn a() {}\npub fn b() {}\n";
+    let print = |project: &Project| project.built_on().fingerprint();
+    let base = project(ONE, "# Demo\n", CODE);
+    // The attributes of a dependency, and documents, are never read.
+    let attribute = project(
+        "one = { path = \"../one\", version = \"0.1\", optional = true }",
+        "# Demo\n",
+        CODE,
+    );
+    assert_ne!(base.batch.relationships, attribute.batch.relationships);
+    assert_eq!(print(&base), print(&attribute));
+    assert_eq!(
+        print(&base),
+        print(&project(ONE, "# Other\n\n`app::a`\n", CODE))
+    );
+    // The name of the repository is not either.
+    let named = project(ONE, "# Demo\n", CODE).in_repository("other");
+    assert_eq!(print(&base), print(&named));
+
+    // Another dependency between the same packages.
+    let other = project("two = { path = \"../two\" }", "# Demo\n", CODE);
+    assert_eq!(base.batch.entities, other.batch.entities);
+    assert_ne!(print(&base), print(&other));
+
+    // Another module around the same entity.
+    let entities = &base.batch.entities;
+    let key = |name: &str| {
+        let mut entities = entities.iter();
+        let found = entities.find(|e| e.qualified_name == name && e.location.is_some());
+        found.expect("found").key.clone()
+    };
+    let moved = |to: &str| {
+        let mut relationships = base.batch.relationships.clone();
+        let inside = |r: &&mut Relationship| {
+            r.kind == RelationshipKind::Contains && r.target == key("app::b")
+        };
+        let link = relationships.iter_mut().find(inside).expect("contained");
+        link.source = key(to);
+        link.attrs = Attributes::from([("note".to_owned(), "new".into())]);
+        BuiltOnSyntax::new(entities, &relationships)
+            .unwrap()
+            .fingerprint()
+    };
+    assert_eq!(moved("app"), print(&base));
+    assert_ne!(moved("app::a"), print(&base));
+
+    // A place, which the index of rust-analyzer names.
+    let later = project(ONE, "# Demo\n", &format!("// note\n{CODE}"));
+    assert_ne!(print(&base), print(&later));
 }

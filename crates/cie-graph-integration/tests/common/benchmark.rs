@@ -6,7 +6,8 @@ use super::file::{Facts, accept, publish, publish_vectors, scope, workspace};
 use super::memory::memory;
 use super::{Project, registrations};
 use cie_core::{
-    ContextBundle, EmbeddingUse, EntityKind, EvidenceGrade, RelationshipKind, RevisionRef,
+    ContextBundle, EmbeddingUse, EntityKind, EvidenceGrade, ExtractionBatch, RelationshipKind,
+    RevisionRef,
 };
 use cie_core::{RuntimeMode, TenantScope};
 use cie_graph::Direction;
@@ -201,7 +202,10 @@ impl Bench {
                 syntax,
                 chunks: &chunks,
                 coverage: project.coverage(&resolved.stats),
-                semantic: resolved.batch,
+                semantic: ExtractionBatch {
+                    entities: project.combined(&resolved).entities,
+                    ..resolved.batch
+                },
                 trusted: registrations(indexer.clone()),
             };
             publish(store, &s, &revision, facts).await?;

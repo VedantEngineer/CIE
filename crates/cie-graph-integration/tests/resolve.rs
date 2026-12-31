@@ -53,12 +53,14 @@ fn run(source: &str, index: &Index) -> SemanticOutput {
 
 fn run_targets(source: &str, indexes: &[Index]) -> SemanticOutput {
     let project = new_project(vec![(PATH.into(), source.as_bytes().to_vec())]);
-    let out = project.with_input(|input| resolve(input, indexes, &indexer()));
-    let combined = project.combined(&out.batch);
+    let mut out = project.with_input(|input| resolve(input, indexes, &indexer()));
+    let combined = project.combined(&out);
     let known = BTreeMap::new();
     let registrations = registrations(indexer());
     let options = ValidationOptions::new(&project.revision, &known, &registrations);
     validate_batch(&combined, &options).expect("output must be valid");
+    // The tests ask for names.
+    out.batch.entities = combined.entities;
     out
 }
 
@@ -230,7 +232,8 @@ fn guesses_stay_within_the_crate_and_its_dependencies() {
             body("pub struct O; impl O { pub fn go(&self) {} }"),
         ),
     ]);
-    let out = project.with_input(|input| resolve(input, &[index(vec![])], &indexer()));
+    let mut out = project.with_input(|input| resolve(input, &[index(vec![])], &indexer()));
+    out.batch.entities = project.combined(&out).entities;
     assert_eq!(
         found(&out),
         [edge("CALLS", "app::f", "my_lib::L::go", Inferred)]

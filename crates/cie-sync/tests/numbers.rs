@@ -148,8 +148,7 @@ fn other_facts_need_another_number() {
     let known: BTreeMap<_, _> = entities.map(|e| (e.key.clone(), e.clone())).collect();
     // Without rust-analyzer, so that its version does not matter: guesses only.
     let nobody = cie_core::ProducerRef::new("nobody", "1");
-    let mut semantic = project.with_input(|input| resolve(input, &[], &nobody).batch);
-    semantic.entities.clear();
+    let semantic = project.with_input(|input| resolve(input, &[], &nobody).batch);
     assert!(!semantic.relationships.is_empty());
 
     let none = BTreeMap::new();
