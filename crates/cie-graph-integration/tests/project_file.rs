@@ -4,10 +4,10 @@
 mod common;
 
 use cie_core::{
-    EntityKey, Evidence, EvidenceGrade, ExtractionBatch, Gap, GapReason, Known, Reading,
-    RelationshipKind, RevisionId, RevisionRef, SemanticCoverage, Stage, TenantScope,
+    EntityKey, Evidence, EvidenceGrade, EvidenceMethod, ExtractionBatch, Gap, GapReason, Known,
+    Reading, RelationshipKind, RevisionId, RevisionRef, SemanticCoverage, Stage, TenantScope,
 };
-use cie_evidence::ProducerRegistration;
+use cie_evidence::{Permission, Permissions};
 use cie_graph::{
     Direction, Traversal, TraversalRequest, find_entities, find_paths, traverse_levels,
 };
@@ -23,9 +23,10 @@ use cie_retrieval::{ContextRequest, Needed, Retriever, Snapshot as _, SubjectReq
 use cie_semantic::process::ProcessLimits;
 use cie_semantic::{RustAnalyzerProvider, SemanticProvider};
 use cie_sqlite_store::SqliteStore;
-use cie_sync::{CheckInput, FactRecord, Indexer, Outcome, ProjectSettings, SyncStore, check};
+use cie_sync::{
+    CheckInput, FactRecord, Indexer, Outcome, ProjectSettings, Settings, SyncStore, check,
+};
 use common::file::{During, Guesses, scope};
-use common::registrations;
 use sqlx::{ConnectOptions, Connection};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -182,7 +183,6 @@ impl Bench {
             store: &self.store,
             provider: &self.provider,
             embedder: Some(&self.model),
-            trusted: &[],
         };
         let report = indexer.index(&self.scope, &revision).await.unwrap();
         assert_eq!(
@@ -502,6 +502,137 @@ async fn a_change_during_a_run_makes_its_result_not_final() -> Test {
     Ok(())
 }
 
+/// The present permissions without those that `unwanted` names.
+fn without(settings: &Settings, unwanted: impl Fn(&Permission) -> bool) -> Permissions {
+    let all = settings.permissions.all().iter();
+    Permissions::new(all.filter(|one| !unwanted(one)).cloned().collect()).unwrap()
+}
+
+/// A withdrawn permission works at once, and only on the results of its own stage.
+#[tokio::test]
+async fn a_withdrawn_permission_silences_one_stage() -> Test {
+    let bench = Bench::new();
+    bench.write("src/lib.rs", "pub fn a() {}\npub fn user() { a(); }\n");
+    let (revision, ..) = bench.save().await;
+    let (store, s) = (&bench.store, &bench.scope);
+    let answers = |needs: Needed| async move {
+        let snapshot = store.answering(s, &editor(), &needs).await.unwrap();
+        snapshot.is_some()
+    };
+    let work = || {
+        let runs = bench.provider.runs.load(Ordering::Relaxed);
+        (runs, bench.model.texts.load(Ordering::Relaxed))
+    };
+    let before = work();
+    let record = bench.record_of_the_call().await;
+    assert!(record.permissions.is_some());
+
+    // The guesses of documents, of which this project has none.
+    let old = SyncStore::settings(store, s).await?;
+    let fewer = without(&old, |p| {
+        p.stage() == Stage::Syntax && *p.method() == EvidenceMethod::Heuristic
+    });
+    let new = store.set_permissions(s, old.number, fewer.clone()).await?;
+    assert!(!answers(Needed::default()).await);
+    // The second of two changes at the same time has not seen the first.
+    assert!(store.set_permissions(s, old.number, fewer).await.is_err());
+    let (_, syntax, semantic) = bench.save().await;
+    assert_eq!((syntax, semantic), (Outcome::Computed, Outcome::Present));
+    assert_eq!(
+        work(),
+        before,
+        "neither rust-analyzer nor the model was asked"
+    );
+    assert_eq!(bench.record_of_the_call().await.run, record.run);
+
+    // One kind less for rust-analyzer. Names still answer, calls do not.
+    let mut fewer = without(&new, |p| p.producer() == "rust-analyzer");
+    let calls = Permission::verified(
+        "rust-analyzer",
+        Stage::Semantic,
+        vec![RelationshipKind::Calls],
+        EvidenceMethod::SemanticIndex,
+        cie_semantic::RESOLVER,
+    )?;
+    fewer = Permissions::new([fewer.all(), &[calls]].concat())?;
+    let new = store.set_permissions(s, new.number, fewer).await?;
+    assert!(answers(Needed::default()).await && !answers(with_calls()).await);
+    let (_, syntax, semantic) = bench.save().await;
+    assert_eq!((syntax, semantic), (Outcome::Present, Outcome::Computed));
+    assert_eq!(work(), (before.0 + 1, before.1));
+    let again = bench.record_of_the_call().await;
+    assert_ne!(again.permissions, record.permissions);
+
+    // Without any permission it is not started, and the stage says why. This holds for every
+    // program that opens the file, because none can bring permissions of its own.
+    let none = without(&new, |p| p.producer() == "rust-analyzer");
+    store.set_permissions(s, new.number, none).await?;
+    let second = SqliteStore::new(bench.data.path());
+    let indexer = Indexer {
+        store: &second,
+        provider: &bench.provider,
+        embedder: None,
+    };
+    let error = indexer.index(s, &revision).await.unwrap_err().to_string();
+    assert!(error.contains("rust-analyzer has no permission"), "{error}");
+    assert_eq!(work().0, before.0 + 1);
+    assert_eq!(store.check(s).await?, Vec::<String>::new());
+    Ok(())
+}
+
+/// Facts found with permissions that no longer hold are not stored.
+#[tokio::test(flavor = "multi_thread")]
+async fn permissions_that_change_during_a_run_stop_it() -> Test {
+    let bench = Bench::new();
+    bench.write("src/lib.rs", "pub fn a() {}\npub fn user() { a(); }\n");
+    let (store, s) = (bench.store.clone(), bench.scope.clone());
+    let during: During = Box::new(move |_| {
+        let change = async {
+            let now = SyncStore::settings(&store, &s).await.unwrap();
+            let fewer = without(&now, |p| p.stage() == Stage::Syntax);
+            store.set_permissions(&s, now.number, fewer).await.unwrap();
+        };
+        let runtime = tokio::runtime::Handle::current();
+        tokio::task::block_in_place(|| runtime.block_on(change));
+    });
+    *bench.provider.during.lock().unwrap() = Some(during);
+    let state = read(&bench.scope, bench.tree.path()).await;
+    let rules = IngestRules::default();
+    let accepted = accept_state(&bench.store, &bench.scope, &state, &rules, true).await?;
+    let indexer = Indexer {
+        store: &bench.store,
+        provider: &bench.provider,
+        embedder: None,
+    };
+    let revision = accepted.revision_id;
+    let error = indexer.index(&bench.scope, &revision).await.unwrap_err();
+    assert!(
+        error.to_string().contains("permissions have changed"),
+        "{error}"
+    );
+    let stored = SyncStore::result(&bench.store, &bench.scope, &revision, Stage::Semantic);
+    assert_eq!(stored.await?, None);
+    Ok(())
+}
+
+/// Written past every check, as a program with a fault might.
+#[tokio::test]
+async fn the_check_of_the_file_finds_a_kind_of_another_stage() -> Test {
+    let bench = Bench::new();
+    bench.write("src/lib.rs", "pub fn a() {}\npub fn user() { a(); }\n");
+    bench.save().await;
+    let sql = "UPDATE set_relationship SET kind_no = (SELECT kind_no FROM kind \
+               WHERE name = 'CONTAINS') WHERE set_no IN (SELECT set_no FROM fact_set \
+               WHERE stage = 1)";
+    direct(&bench, &[sql]).await;
+    let found = bench.store.check(&bench.scope).await?.join("\n");
+    assert!(
+        found.contains("CONTAINS stands in a set of another stage"),
+        "{found}"
+    );
+    Ok(())
+}
+
 /// A fact leads back to the run that found it, also where its result was only taken over.
 #[tokio::test]
 async fn a_fact_names_its_run() -> Test {
@@ -562,6 +693,7 @@ async fn a_result_that_is_not_final_never_replaces_a_final_one() -> Test {
     bench.write("src/lib.rs", "pub fn a() {}\npub fn user() { a(); }\n");
     let (revision, ..) = bench.save().await;
     let stored = |stage| SyncStore::result(&bench.store, &bench.scope, &revision, stage);
+    let settings = SyncStore::settings(&bench.store, &bench.scope).await?;
     let nothing = check(&CheckInput {
         scope: &bench.scope,
         revision: &revision,
@@ -571,16 +703,33 @@ async fn a_result_that_is_not_final_never_replaces_a_final_one() -> Test {
         chunks: &[],
         known: &BTreeMap::new(),
         files: &BTreeMap::new(),
-        trusted: &[],
+        permissions: &settings.permissions,
+        signers: &[],
     })?;
     let mut worse = stored(Stage::Semantic).await?.expect("indexed");
     worse.is_final = false;
-    SyncStore::publish(&bench.store, &bench.scope, &revision, &worse, &nothing, 1).await?;
+    SyncStore::publish(
+        &bench.store,
+        &bench.scope,
+        &revision,
+        &worse,
+        &nothing,
+        &settings,
+    )
+    .await?;
     assert!(stored(Stage::Semantic).await?.expect("kept").is_final);
     assert_eq!(bench.callers("demo::a").await.unwrap(), ["demo::user"]);
     // With another input, the final one is out of date and goes.
     worse.input.hash = "0".repeat(64);
-    SyncStore::publish(&bench.store, &bench.scope, &revision, &worse, &nothing, 1).await?;
+    SyncStore::publish(
+        &bench.store,
+        &bench.scope,
+        &revision,
+        &worse,
+        &nothing,
+        &settings,
+    )
+    .await?;
     assert!(!stored(Stage::Semantic).await?.expect("replaced").is_final);
     Ok(())
 }
@@ -821,7 +970,6 @@ async fn child_that_indexes_until_it_is_killed() {
             store: &bench.store,
             provider: &bench.provider,
             embedder: Some(&HashingEmbedding),
-            trusted: &[],
         };
         indexer.index(&bench.scope, &revision).await.unwrap();
     }
@@ -882,8 +1030,6 @@ async fn walkdir_answers_from_the_file_what_was_found() -> Test {
     let Some(provider) = rust_analyzer() else {
         return Ok(());
     };
-    let trusted: Vec<ProducerRegistration> =
-        registrations(provider.observe(&[], 0)?.input.producer());
     let s = scope("whole");
     let data = tempfile::tempdir()?;
     let store = SqliteStore::new(data.path());
@@ -895,7 +1041,6 @@ async fn walkdir_answers_from_the_file_what_was_found() -> Test {
         store: &store,
         provider: &provider,
         embedder: None,
-        trusted: &trusted,
     };
     indexer.index(&s, &revision).await?;
     // Nothing that the run itself does may look like a change from outside.

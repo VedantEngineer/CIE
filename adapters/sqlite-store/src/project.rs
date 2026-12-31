@@ -1,8 +1,9 @@
 //! One open project: its locks, its connections, and the version of its tables.
 
 use crate::folder::{self, Paths, open_file};
-use crate::{Result, StoreError, StoreOptions};
+use crate::{Result, StoreError, StoreOptions, settings};
 use cie_core::TenantScope;
+use cie_evidence::Permissions;
 use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions, SqliteSynchronous};
 use sqlx::{Connection, Row, Sqlite, SqliteConnection, SqlitePool, Transaction};
 use std::fs::{File, TryLockError};
@@ -38,7 +39,7 @@ pub fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
-fn known_version() -> i64 {
+pub fn known_version() -> i64 {
     MIGRATIONS.iter().map(|m| m.version).max().unwrap_or(0)
 }
 
@@ -192,15 +193,18 @@ impl Project {
             return Ok(());
         }
         MIGRATIONS.run(writer).await?;
+        // With the version, so that a program that stops in between does both again.
+        let mut transaction = writer.begin().await?;
+        settings::update(&mut transaction, Permissions::standard()).await?;
         let sql = "INSERT INTO project (one, tenant, project, version) VALUES (1, ?, ?, ?) \
                    ON CONFLICT (one) DO UPDATE SET version = excluded.version";
         sqlx::query(sql)
             .bind(bytes(scope.tenant_id.as_str())?)
             .bind(bytes(scope.project_id.as_str())?)
             .bind(known_version())
-            .execute(writer)
+            .execute(&mut *transaction)
             .await?;
-        Ok(())
+        Ok(transaction.commit().await?)
     }
 
     pub fn scope(&self) -> &TenantScope {

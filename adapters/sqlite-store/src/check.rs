@@ -1,11 +1,13 @@
 //! The check of a whole file (ADR 0022, section 12), as far as its tables exist.
 
+use crate::facts::stage_no;
 use crate::pack::Place;
 use crate::project::{Project, hex};
 use crate::revisions::load_files;
 use crate::snapshot::load_set;
 use crate::{Result, StoreError};
 use cie_core::{ArtifactId, Stage};
+use cie_graph::parse_relationship_kind;
 use cie_ingestion::RepositoryId;
 use cie_ingestion::ids::{artifact_id, content_hash};
 use cie_sync::SET_FORMAT;
@@ -77,6 +79,15 @@ pub async fn check(project: &Project) -> Result<Vec<String>> {
             .await?;
         if broken > 0 {
             found.push(format!("{broken} {text}"));
+        }
+    }
+    // Which stage finds which kind stands in CIE's code only.
+    let sql = "SELECT DISTINCT k.name, f.stage FROM set_relationship r \
+               JOIN kind k USING (kind_no) JOIN fact_set f USING (set_no)";
+    for row in sqlx::query(sql).fetch_all(&mut *transaction).await? {
+        let kind = parse_relationship_kind(row.try_get(0)?);
+        if kind.stage().map(stage_no) != Some(row.try_get(1)?) {
+            found.push(format!("{kind} stands in a set of another stage"));
         }
     }
     let sets: Vec<i64> = sqlx::query_scalar("SELECT set_no FROM fact_set WHERE format = ?")

@@ -295,12 +295,14 @@ pub async fn insert_result(
         && let Some((_, old)) = load_result(connection, revision, stage, space).await?
         && old.is_final
         && old.input == result.input
+        && old.permissions == result.permissions
         && (stage == Stage::Syntax || (&old.code, &old.texts) == (&result.code, &result.texts))
     {
         return Ok(None);
     }
     let code = result.code.as_deref().map(bytes).transpose()?;
     let texts = result.texts.as_deref().map(bytes).transpose()?;
+    let permissions = result.permissions.as_deref().map(bytes).transpose()?;
     if stage == Stage::Syntax {
         // Results that were built on another one. A comparison with nothing is never true.
         let sql = "DELETE FROM result WHERE revision_no = ? AND (code <> ? OR texts <> ?)";
@@ -331,7 +333,7 @@ pub async fn insert_result(
     };
     let sql = "INSERT INTO result \
                (revision_no, stage, space_no, numbers, input, code, texts, final, coverage, \
-                run_no) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING result_no";
+                run_no, permissions) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING result_no";
     let query = sqlx::query_scalar(sql)
         .bind(revision)
         .bind(stage_no(stage))
@@ -342,7 +344,8 @@ pub async fn insert_result(
         .bind(texts)
         .bind(result.is_final)
         .bind(json(&result.coverage)?)
-        .bind(run);
+        .bind(run)
+        .bind(permissions);
     Ok(Some(query.fetch_one(connection).await?))
 }
 
@@ -366,7 +369,7 @@ async fn publish(
     revision: &RevisionId,
     result: &StageResult,
     facts: &CheckedFacts,
-    settings: i64,
+    settings: &Settings,
 ) -> Result<()> {
     // Each set in a transaction of its own. Nobody sees it, because no list names it.
     let mut new = Vec::new();
@@ -396,7 +399,16 @@ async fn publish(
     let mut transaction = project.write().await?;
     let mut result = result.clone();
     // Compared here, so that no change can come between the comparison and the result.
-    result.is_final &= settings::load(&mut transaction).await?.number == settings;
+    let now = settings::load(&mut transaction).await?;
+    if now.permissions != settings.permissions {
+        let message = "the permissions have changed during the run, so nothing was stored";
+        return Err(StoreError::Refused(message.into()));
+    }
+    if result.permissions != now.permissions.fingerprint(facts.stage()) {
+        let message = "the result does not name the permissions of its stage";
+        return Err(StoreError::Refused(message.into()));
+    }
+    result.is_final &= now.number == settings.number;
     let revision = known_revision(&mut transaction, revision).await?;
     let result = insert_result(&mut transaction, revision, facts.stage(), 0, &result, None).await?;
     let Some(result) = result else { return Ok(()) };
@@ -419,7 +431,7 @@ pub(crate) async fn load_result(
     space: i64,
 ) -> Result<Option<(i64, StageResult)>> {
     let row = sqlx::query(
-        "SELECT result_no, numbers, input, code, texts, final, coverage FROM result \
+        "SELECT result_no, numbers, input, code, texts, final, coverage, permissions FROM result \
          WHERE revision_no = ? AND stage = ? AND space_no = ?",
     )
     .bind(revision)
@@ -438,6 +450,7 @@ pub(crate) async fn load_result(
         code: row.try_get::<Option<&[u8]>, _>(3)?.map(hex),
         texts: row.try_get::<Option<&[u8]>, _>(4)?.map(hex),
         is_final: row.try_get(5)?,
+        permissions: row.try_get::<Option<&[u8]>, _>(7)?.map(hex),
         coverage,
     };
     Ok(Some((row.try_get(0)?, result)))
@@ -452,14 +465,19 @@ async fn take_over(
 ) -> Result<bool> {
     let mut transaction = project.write().await?;
     let revision = known_revision(&mut transaction, revision).await?;
+    let permissions = settings::load(&mut transaction).await?.permissions;
+    let permissions = permissions.fingerprint(stage);
+    let permissions = permissions.as_deref().map(bytes).transpose()?;
     let sql = "SELECT revision_no, run_no FROM result \
                WHERE input = ? AND stage = ? AND numbers = ? AND code = ? AND final = 1 \
+               AND permissions = ? \
                ORDER BY run_no DESC LIMIT 1";
     let from: Option<(i64, i64)> = sqlx::query_as(sql)
         .bind(bytes(&input.hash)?)
         .bind(stage_no(stage))
         .bind(&input.numbers)
         .bind(bytes(code)?)
+        .bind(permissions)
         .fetch_optional(&mut *transaction)
         .await?;
     let Some((from, run)) = from else {
@@ -510,7 +528,7 @@ impl SyncStore for SqliteStore {
         revision: &RevisionId,
         result: &StageResult,
         facts: &CheckedFacts,
-        settings: i64,
+        settings: &Settings,
     ) -> StoreResult<()> {
         let project = self.project(scope, false).await?;
         Ok(publish(&project, revision, result, facts, settings).await?)

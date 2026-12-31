@@ -19,11 +19,11 @@ use cie_ingestion::{
     IngestRules, LocalFilesystemConnector, RevisionStore, SourceConnector, SourceRef, accept_state,
     content_hash,
 };
+use cie_semantic::RustAnalyzerProvider;
 use cie_semantic::process::ProcessLimits;
-use cie_semantic::{RustAnalyzerProvider, SemanticProvider};
 use cie_sqlite_store::SqliteStore;
 use cie_sync::Indexer;
-use common::{edges, file::scope, registrations};
+use common::{edges, file::scope};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
@@ -62,13 +62,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let accepted = accept_state(&store, &s, &state, &IngestRules::default(), true).await?;
     let revision = accepted.revision_id;
     step("accept", format!("revision {revision}"));
-    let trusted = registrations(provider.observe(&[], 0)?.input.producer());
     let indexer = Indexer {
         store: &store,
         provider: &provider,
         // Words and names are enough to try the graph.
         embedder: None,
-        trusted: &trusted,
     };
     let report = indexer.index(&s, &revision).await?;
     let note = format!("syntax {:?}, semantic {:?}", report.syntax, report.semantic);

@@ -6,12 +6,9 @@
 use cie_core::ids::derive_relationship_id;
 use cie_core::{
     CieError, EntityKey, EntityKind, Evidence, EvidenceGrade, EvidenceId, ExtractionBatch,
-    Relationship, RelationshipId, RelationshipKind, RevisionId, RuntimeMode,
+    ProducerRef, Relationship, RelationshipId, RelationshipKind, RevisionId, RuntimeMode,
 };
-use cie_evidence::{
-    ProducerRegistration, default_static_ceiling_for_method, effective_static_grade,
-    enforce_static_grade_ceiling,
-};
+use cie_evidence::{Permissions, effective_static_grade};
 use std::collections::BTreeMap;
 
 use EntityKind as K;
@@ -175,20 +172,23 @@ pub struct ValidationOptions<'a> {
     pub revision: &'a RevisionId,
     /// Entity kinds already existing at the target revision (cross-batch validation).
     pub known_entities: &'a BTreeMap<EntityKey, EntityKind>,
-    /// Registered producers; producers with `is_verifier = true` may emit Verified.
-    pub registrations: &'a [ProducerRegistration],
+    pub permissions: &'a Permissions,
+    /// The components that made the batch, with their exact versions.
+    pub signers: &'a [ProducerRef],
 }
 
 impl<'a> ValidationOptions<'a> {
     pub fn new(
         revision: &'a RevisionId,
         known_entities: &'a BTreeMap<EntityKey, EntityKind>,
-        registrations: &'a [ProducerRegistration],
+        permissions: &'a Permissions,
+        signers: &'a [ProducerRef],
     ) -> Self {
         Self {
             revision,
             known_entities,
-            registrations,
+            permissions,
+            signers,
         }
     }
 }
@@ -202,26 +202,9 @@ pub struct ValidationStats {
     pub merged_relationships: usize,
 }
 
-fn effective_ceiling(
-    evidence: &Evidence,
-    registrations: &[ProducerRegistration],
-) -> Option<EvidenceGrade> {
-    registrations
-        .iter()
-        .find(|r| r.producer == evidence.producer)
-        .map(|r| {
-            if !r.is_verifier && r.ceiling >= EvidenceGrade::Verified {
-                EvidenceGrade::Declared
-            } else {
-                r.ceiling
-            }
-        })
-        .or_else(|| default_static_ceiling_for_method(&evidence.method))
-}
-
 /// Validate and deterministically merge a batch. Rejects:
 /// - relationships without evidence or with dangling evidence references;
-/// - evidence whose ID, revision or producer ceiling is invalid;
+/// - evidence whose ID, revision or verifier is invalid, or that no permission covers;
 /// - endpoints missing at the target revision or outside the RFC allowlist;
 /// - invalid revision ranges.
 pub fn validate_batch(
@@ -256,21 +239,6 @@ pub fn validate_batch(
                 e.id
             )));
         }
-        if let Some(ceiling) = effective_ceiling(e, opts.registrations) {
-            enforce_static_grade_ceiling(e, ceiling)?;
-        }
-        if e.static_grade == Some(EvidenceGrade::Verified)
-            && !opts
-                .registrations
-                .iter()
-                .any(|r| r.producer == e.producer && r.is_verifier)
-        {
-            return Err(CieError::GradeCeilingExceeded {
-                producer: e.producer.name.clone(),
-                ceiling: EvidenceGrade::Declared,
-                actual: EvidenceGrade::Verified,
-            });
-        }
         evidence_map.insert(e.id.clone(), e.clone());
     }
 
@@ -292,12 +260,13 @@ pub fn validate_batch(
             return Err(CieError::MissingEvidence(r.id.to_string()));
         }
         for evidence_id in &r.evidence {
-            if !evidence_map.contains_key(evidence_id) {
+            let Some(evidence) = evidence_map.get(evidence_id) else {
                 return Err(CieError::MissingEvidence(format!(
                     "relationship {} references unknown evidence {evidence_id}",
                     r.id
                 )));
-            }
+            };
+            opts.permissions.check(evidence, &r.kind, opts.signers)?;
         }
         let source_kind = entity_kinds.get(&r.source).ok_or_else(|| {
             CieError::InvalidRelationship(format!(
@@ -395,9 +364,7 @@ mod tests {
     use super::*;
     use cie_core::ids::{canonical_evidence_ref, derive_entity_key, derive_evidence_id};
     use cie_core::ids::{derive_project_id, derive_tenant_id};
-    use cie_core::{
-        ArtifactId, Attributes, EvidenceMethod, EvidenceRef, ProducerRef, SourceSpan, TenantScope,
-    };
+    use cie_core::{ArtifactId, Attributes, EvidenceMethod, EvidenceRef, SourceSpan, TenantScope};
 
     fn scope() -> TenantScope {
         let tenant = derive_tenant_id("tenant-rels");
@@ -539,7 +506,9 @@ mod tests {
         let m = entity(&s, EntityKind::Module, "crate");
         let f = entity(&s, EntityKind::Function, "crate::f");
         let known = BTreeMap::new();
-        let opts = ValidationOptions::new(&rev, &known, &[]);
+        let standard = Permissions::standard();
+        let signers = [ProducerRef::new("cie-rust-tree-sitter", "1.0.0")];
+        let opts = ValidationOptions::new(&rev, &known, &standard, &signers);
 
         let no_evidence = contains_rel(&m, &f, vec![]);
         let err = validate_batch(
@@ -587,9 +556,12 @@ mod tests {
             &rev,
             "1",
         );
+        let (module, function) = (m.clone(), f.clone());
         let r = contains_rel(&m, &f, vec![e.id.clone()]);
         let known = BTreeMap::new();
-        let opts = ValidationOptions::new(&rev, &known, &[]);
+        let standard = Permissions::standard();
+        let signers = [ProducerRef::new("cie-rust-tree-sitter", "1.0.0")];
+        let opts = ValidationOptions::new(&rev, &known, &standard, &signers);
         let (out, stats) = validate_batch(
             &ExtractionBatch {
                 entities: vec![m, f],
@@ -618,19 +590,25 @@ mod tests {
         )
         .unwrap_err();
         assert!(matches!(err, CieError::InvalidRelationship(_)));
+
+        let (producer, method) = ("cie-rust-tree-sitter", EvidenceMethod::SyntaxTree);
+        let declared = Some(EvidenceGrade::Declared);
+        let bad = evidence(method, declared, producer, &rev, "2");
+        let batch = ExtractionBatch {
+            entities: out.entities,
+            relationships: vec![contains_rel(&module, &function, vec![bad.id.clone()])],
+            evidence: vec![bad],
+        };
+        let err = validate_batch(&batch, &opts).unwrap_err();
+        assert!(matches!(err, CieError::GradeCeilingExceeded { .. }));
     }
 
     #[test]
     fn verified_needs_a_verifier_and_nothing_else_has_one() {
         let rev = RevisionId::from_raw("rev-1");
         let known = BTreeMap::new();
-        let index = ProducerRef::new("index", "1.0.0");
-        let trusted = [ProducerRegistration::new(
-            index,
-            EvidenceGrade::Verified,
-            true,
-        )];
-        let opts = ValidationOptions::new(&rev, &known, &trusted);
+        let standard = Permissions::standard();
+        let opts = ValidationOptions::new(&rev, &known, &standard, &[]);
         let accepted = |grade, verifier: Option<&str>| {
             let method = EvidenceMethod::SemanticIndex;
             let mut e = evidence(method, Some(grade), "index", &rev, "1");

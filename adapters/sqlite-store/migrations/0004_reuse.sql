@@ -37,8 +37,11 @@ CREATE TABLE result (
     -- Whether the same input would give the same again. If not, the result answers, but its
     -- stage is still to be run, and no other revision takes it over.
     final INTEGER NOT NULL CHECK (final IN (0, 1)),
+    -- Fingerprint of the permissions of the stage. Vectors hold no evidence and need none.
+    permissions BLOB CHECK (length(permissions) = 32),
     coverage TEXT NOT NULL,
     UNIQUE (revision_no, stage, space_no),
+    CHECK ((permissions IS NULL) = (stage = 2)),
     CHECK ((code IS NULL) = (stage = 2) AND (texts IS NULL) = (stage = 1))
 ) STRICT;
 CREATE INDEX result_input ON result (input);
@@ -73,6 +76,9 @@ CREATE TABLE settings (
     -- Milliseconds since 1970.
     time INTEGER NOT NULL,
     -- Raised to run the semantic stage again although nothing seems to have changed.
-    forced_runs INTEGER NOT NULL CHECK (forced_runs >= 0)
+    forced_runs INTEGER NOT NULL CHECK (forced_runs >= 0),
+    -- Who may state what, as JSON. The program adds the first row with the table in its code.
+    permissions TEXT NOT NULL,
+    -- Whether that is the table of CIE. If so, a later version may bring another one.
+    standard INTEGER NOT NULL CHECK (standard IN (0, 1))
 ) STRICT;
-INSERT INTO settings (number, time, forced_runs) VALUES (1, unixepoch() * 1000, 0);

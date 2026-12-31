@@ -6,8 +6,7 @@ pub mod file;
 pub mod memory;
 
 use cie_core::ids::{derive_project_id, derive_tenant_id};
-use cie_core::{EvidenceGrade, ExtractionBatch, ProducerRef, RevisionId, TenantScope};
-use cie_evidence::ProducerRegistration;
+use cie_core::{EvidenceGrade, ExtractionBatch, ProducerRef, RevisionId, Stage, TenantScope};
 pub use cie_sync::Project;
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -45,13 +44,13 @@ pub fn project_from_dir(root: &Path) -> Project {
     new_project(files)
 }
 
-/// The indexer may verify; everything else keeps the ceiling of its method.
-pub fn registrations(indexer: ProducerRef) -> Vec<ProducerRegistration> {
-    vec![ProducerRegistration {
-        producer: indexer,
-        ceiling: EvidenceGrade::Verified,
-        is_verifier: true,
-    }]
+/// Who may sign the facts of both stages.
+pub fn all_signers(indexer: &ProducerRef) -> Vec<ProducerRef> {
+    let stages = [
+        cie_sync::signers(Stage::Syntax, None),
+        cie_sync::signers(Stage::Semantic, Some(indexer)),
+    ];
+    stages.concat()
 }
 
 /// `(kind, source, target, grade)`, sorted.

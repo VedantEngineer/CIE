@@ -3,29 +3,12 @@
 //! Evidence grading, producer identity, and trust/promotion rules.
 //! This crate owns provenance policy; it does not perform I/O.
 
-use cie_core::{CieError, Evidence, EvidenceGrade, ProducerRef, Result};
-use serde::{Deserialize, Serialize};
+mod permission;
+
+use cie_core::{CieError, Evidence, EvidenceGrade, Result};
 
 pub use cie_core::ids::canonical_evidence_ref;
-
-/// A registered producer with an explicit static grade ceiling.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ProducerRegistration {
-    pub producer: ProducerRef,
-    pub ceiling: EvidenceGrade,
-    /// If true, this producer is a registered verifier and may emit Verified.
-    pub is_verifier: bool,
-}
-
-impl ProducerRegistration {
-    pub fn new(producer: ProducerRef, ceiling: EvidenceGrade, is_verifier: bool) -> Self {
-        Self {
-            producer,
-            ceiling,
-            is_verifier,
-        }
-    }
-}
+pub use permission::{Permission, Permissions};
 
 /// Returns the effective static grade among the provided evidence records.
 /// Runtime/operational evidence (static_grade=None) is ignored for static grading.
@@ -95,7 +78,7 @@ pub fn default_static_ceiling_for_method(
 mod tests {
     use super::*;
     use cie_core::{
-        EvidenceMethod, EvidenceRef,
+        EvidenceMethod, EvidenceRef, ProducerRef,
         ids::{RevisionId, derive_evidence_id},
     };
 

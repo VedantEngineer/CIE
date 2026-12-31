@@ -2,9 +2,9 @@
 //! another Rust project instead, with its documentation as the questions.
 //! Needs rust-analyzer; skipped without it unless `CIE_REQUIRE_RUST_ANALYZER` is set.
 
+use super::Project;
 use super::file::{Facts, accept, publish, publish_vectors, scope, workspace};
 use super::memory::memory;
-use super::{Project, registrations};
 use cie_core::{
     ContextBundle, EmbeddingUse, EntityKind, EvidenceGrade, ExtractionBatch, RelationshipKind,
     RevisionRef,
@@ -206,7 +206,7 @@ impl Bench {
                     entities: project.combined(&resolved).entities,
                     ..resolved.batch
                 },
-                trusted: registrations(indexer.clone()),
+                indexer: Some(indexer.clone()),
             };
             publish(store, &s, &revision, facts).await?;
             let model = embedder.as_ref();

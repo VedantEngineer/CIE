@@ -54,7 +54,7 @@ const FILES: [(&str, &str); 9] = [
 /// `RESOLVER_NUMBER`, `CHUNKER_VERSION`, `SPLITTER_NUMBER`, `NORMALISER_NUMBER`, `SET_FORMAT`,
 /// `VECTOR_NUMBER`, or `GRAPH_MODEL_VERSION` for all facts. Then **add** both at the end. Never
 /// change or remove an old line: results with these numbers are stored on computers of others.
-const RECORDED: [(&str, &str); 11] = [
+const RECORDED: [(&str, &str); 13] = [
     (
         "graph=4 parser=3 manifests=1 documents=2 chunker=1 splitter=1 \
          bytes=8388608 milliseconds=2000 nodes=200000 depth=256",
@@ -106,6 +106,16 @@ const RECORDED: [(&str, &str); 11] = [
     ),
     (
         "graph=4 parser=4 manifests=2 normaliser=1 sets=4 resolver=1 \
+         bytes=8388608 milliseconds=2000 nodes=200000 depth=256",
+        "6cc83c787d00e50b0970d2e01a9b237356ed8146bfe309a2c58965adc3d95791",
+    ),
+    (
+        "graph=4 parser=4 manifests=2 normaliser=2 sets=4 documents=2 chunker=1 splitter=1 \
+         bytes=8388608 milliseconds=2000 nodes=200000 depth=256",
+        "b5397d2fc34ed48c81bbbb75abf3f471ece6f1d066fb35572c0fe43be4dac351",
+    ),
+    (
+        "graph=4 parser=4 manifests=2 normaliser=2 sets=4 resolver=1 \
          bytes=8388608 milliseconds=2000 nodes=200000 depth=256",
         "6cc83c787d00e50b0970d2e01a9b237356ed8146bfe309a2c58965adc3d95791",
     ),
@@ -202,7 +212,8 @@ fn other_facts_need_another_number() {
             chunks: if stage == Stage::Syntax { &chunks } else { &[] },
             known,
             files: &ids,
-            trusted: &[],
+            permissions: &cie_evidence::Permissions::standard(),
+            signers: &cie_sync::signers(stage, None),
         });
         let facts = facts.unwrap();
         let mut hashes: Vec<String> = facts.sets().keys().cloned().collect();

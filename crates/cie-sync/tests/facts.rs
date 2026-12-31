@@ -1,10 +1,11 @@
 //! What may be stored, and how it is divided (ADR 0021, section 2).
 
 use cie_core::{
-    ArtifactId, EvidenceMethod, ExtractionBatch, ProjectId, RelationshipKind, RevisionId, Stage,
-    TenantId, TenantScope,
+    ArtifactId, EvidenceMethod, ExtractionBatch, ProducerRef, ProjectId, RelationshipKind,
+    RevisionId, Stage, TenantId, TenantScope,
 };
-use cie_sync::{CheckInput, CheckedFacts, Project, check};
+use cie_evidence::Permissions;
+use cie_sync::{CheckInput, CheckedFacts, Project, check, signers};
 use std::collections::BTreeMap;
 
 const LIB: &str = "pub mod m;\npub fn a() {}\n";
@@ -40,7 +41,9 @@ fn checked(
         chunks: &project.chunks(true),
         known: &BTreeMap::new(),
         files,
-        trusted: &[],
+        permissions: &Permissions::standard(),
+        // Of both stages, so that the check of the stage is reached too.
+        signers: &[signers(Stage::Syntax, None), signers(Stage::Semantic, None)].concat(),
     };
     check(&input).map_err(|error| error.to_string())
 }
@@ -104,4 +107,17 @@ fn facts_that_must_not_be_stored_are_refused() {
     files.remove("src/m.rs");
     let message = refused(Stage::Syntax, &project.batch, &files);
     assert!(message.contains("no file of the revision"), "{message}");
+}
+
+/// The table in `cie-evidence` and the components themselves must use the same names.
+#[test]
+fn every_component_has_a_permission() {
+    let standard = Permissions::standard();
+    let indexer = ProducerRef::new(cie_semantic::provider::RUST_ANALYZER_PRODUCER, "1");
+    for (stage, indexer) in [(Stage::Syntax, None), (Stage::Semantic, Some(&indexer))] {
+        for ProducerRef { name, .. } in signers(stage, indexer) {
+            let states = standard.allows(&name, stage);
+            assert_ne!(states, name == cie_semantic::RESOLVER, "{name}");
+        }
+    }
 }

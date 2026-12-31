@@ -4,11 +4,12 @@
 mod common;
 
 use cie_core::EvidenceGrade::{self, Declared, Inferred, Structural, Verified};
+use cie_evidence::Permissions;
 use cie_relationships::{ValidationOptions, validate_batch};
 use cie_semantic::process::ProcessLimits;
 use cie_semantic::provider::DEFAULT_TARGETS;
 use cie_semantic::{ProjectFile, RustAnalyzerProvider, SemanticProvider};
-use common::{Edge, edges, project_from_dir, registrations};
+use common::{Edge, all_signers, edges, project_from_dir};
 use serde::Deserialize;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
@@ -156,8 +157,8 @@ fn walkdir_relationships_match_the_labels() {
 
     let batch = project.combined(&out);
     let known = BTreeMap::new();
-    let registrations = registrations(input.producer());
-    let options = ValidationOptions::new(&project.revision, &known, &registrations);
+    let (standard, signers) = (Permissions::standard(), all_signers(&input.producer()));
+    let options = ValidationOptions::new(&project.revision, &known, &standard, &signers);
     let (batch, _) = validate_batch(&batch, &options).expect("valid batch");
     let edges = edges(&batch);
 

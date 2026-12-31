@@ -613,6 +613,7 @@ dependencies = [
  "async-trait",
  "blake3",
  "cie-core",
+ "cie-evidence",
  "cie-graph",
  "cie-indexing",
  "cie-ingestion",

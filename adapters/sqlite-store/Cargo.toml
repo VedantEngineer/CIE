@@ -8,6 +8,7 @@ rust-version.workspace = true
 
 [dependencies]
 cie-core.workspace = true
+cie-evidence.workspace = true
 cie-graph.workspace = true
 cie-indexing.workspace = true
 cie-ingestion.workspace = true

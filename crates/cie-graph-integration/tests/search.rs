@@ -66,7 +66,6 @@ impl Setup {
             store: &self.store,
             provider: &Guesses::default(),
             embedder: self.retriever.embedder.as_deref(),
-            trusted: &[],
         };
         let report = indexer.index(s, &revision).await?;
         assert_eq!(self.store.check(s).await?, Vec::<String>::new());

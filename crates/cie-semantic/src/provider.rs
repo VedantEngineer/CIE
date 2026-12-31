@@ -44,6 +44,9 @@ pub struct ProjectFile<'a> {
 /// Finds definitions and references for one language. It only reports what it found; the
 /// resolver decides what is accepted.
 pub trait SemanticProvider: Send + Sync {
+    /// Under which name it may state facts. The input of a run names the same.
+    fn name(&self) -> &str;
+
     /// Everything that a run now would use. Does not run the analysis. The tool is asked for its
     /// version each time, because it can be updated while CIE runs.
     fn observe(
@@ -156,6 +159,10 @@ impl RustAnalyzerProvider {
 }
 
 impl SemanticProvider for RustAnalyzerProvider {
+    fn name(&self) -> &str {
+        RUST_ANALYZER_PRODUCER
+    }
+
     fn observe(
         &self,
         project: &[ProjectFile],

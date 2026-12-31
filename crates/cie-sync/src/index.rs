@@ -1,18 +1,18 @@
 //! Runs the stages of one revision, one after another.
 
-use crate::facts::{CheckInput, NORMALISER_NUMBER, SET_FORMAT, check};
+use crate::facts::{CheckInput, NORMALISER_NUMBER, SET_FORMAT, check, signers};
 use crate::input::{BuiltOnTexts, SyntaxInput, VectorInput};
 use crate::project::Project;
-use crate::store::{StageCoverage, StageInput, StageResult, StoreError, SyncStore};
+use crate::store::{Settings, StageCoverage, StageInput, StageResult, StoreError, SyncStore};
 use cie_core::ids::derive_artifact_id;
 use cie_core::{
     ArtifactId, CieError, Entity, EntityKey, Fingerprint, RevisionId, Stage, TenantScope,
 };
-use cie_evidence::ProducerRegistration;
+use cie_evidence::Permissions;
 use cie_indexing::{Chunk, EmbeddingProvider, SpaceStatus, embed_missing};
 use cie_ingestion::{IngestionError, RevisionStore, content_hash};
 use cie_parsing::ParseLimits;
-use cie_semantic::{Observation, ProjectFile, SemanticError, SemanticProvider, resolve};
+use cie_semantic::{Observation, ProjectFile, RESOLVER, SemanticError, SemanticProvider, resolve};
 use std::collections::BTreeMap;
 use thiserror::Error;
 
@@ -26,6 +26,10 @@ pub enum SyncError {
     Files(#[from] IngestionError),
     #[error("a fact was refused: {0}")]
     Facts(#[from] CieError),
+    #[error("{producer} has no permission for the {} stage of this project", stage.as_str())]
+    NotPermitted { producer: String, stage: Stage },
+    #[error("{0} takes a name that is reserved for CIE's own components")]
+    ReservedName(String),
     #[error(transparent)]
     Semantic(#[from] SemanticError),
 }
@@ -71,7 +75,29 @@ pub struct Indexer<'a, S> {
     pub provider: &'a dyn SemanticProvider,
     /// Without one, search works on words and names alone.
     pub embedder: Option<&'a dyn EmbeddingProvider>,
-    pub trusted: &'a [ProducerRegistration],
+}
+
+/// Every component of a stage needs a permission. If one has none, the stage does not run.
+fn require(
+    permissions: &Permissions,
+    stage: Stage,
+    indexer: Option<&str>,
+) -> Result<(), SyncError> {
+    if let Some(name) = indexer.filter(|name| name.starts_with("cie-")) {
+        return Err(SyncError::ReservedName(name.to_owned()));
+    }
+    let own = signers(stage, None);
+    // The resolver accepts facts, but states none.
+    let own = own.iter().map(|own| own.name.as_str());
+    let own = own.filter(|name| *name != RESOLVER);
+    let mut all = own.chain(indexer);
+    match all.find(|name| !permissions.allows(name, stage)) {
+        None => Ok(()),
+        Some(name) => Err(SyncError::NotPermitted {
+            producer: name.to_owned(),
+            stage,
+        }),
+    }
 }
 
 fn project_files(files: &[(String, Vec<u8>)]) -> Vec<ProjectFile<'_>> {
@@ -130,10 +156,16 @@ impl<S: SyncStore + RevisionStore> Indexer<'_, S> {
                 revision: revision.clone(),
             },
         );
+        let permissions = &settings.permissions;
+        require(permissions, Stage::Syntax, None)?;
+        let permitted = |result: &StageResult, stage| {
+            result.is_final && result.permissions == permissions.fingerprint(stage)
+        };
         let present = self.store.result(scope, revision, Stage::Syntax).await?;
-        let present = present.filter(|result| result.is_final && result.input == syntax_input);
+        let present = present
+            .filter(|result| result.input == syntax_input && permitted(result, Stage::Syntax));
         let semantic = self.store.result(scope, revision, Stage::Semantic).await?;
-        let semantic = semantic.filter(|result| result.is_final);
+        let semantic = semantic.filter(|result| permitted(result, Stage::Semantic));
 
         let mut files = Vec::with_capacity(listed.files().len());
         let mut ids = BTreeMap::new();
@@ -205,7 +237,7 @@ impl<S: SyncStore + RevisionStore> Indexer<'_, S> {
                     &ids,
                     syntax_input,
                     found.clone(),
-                    settings.number,
+                    &settings,
                 )
                 .await?;
                 Outcome::Computed
@@ -215,6 +247,8 @@ impl<S: SyncStore + RevisionStore> Indexer<'_, S> {
             Some(vectors) => vectors,
             None => self.publish_vectors(&project, &texts, all).await?,
         };
+        // Without a permission it is not even started.
+        require(permissions, Stage::Semantic, Some(self.provider.name()))?;
         let before = match observed {
             Some(before) => before,
             None => self
@@ -244,7 +278,7 @@ impl<S: SyncStore + RevisionStore> Indexer<'_, S> {
                 semantic: Outcome::TakenOver,
             });
         }
-        self.publish_semantic(&project, &ids, &known, &before, code, settings.number)
+        self.publish_semantic(&project, &ids, &known, &before, code, &settings)
             .await?;
         Ok(IndexReport {
             syntax,
@@ -309,6 +343,7 @@ impl<S: SyncStore + RevisionStore> Indexer<'_, S> {
             code: None,
             texts: Some(all),
             is_final: project.is_final(),
+            permissions: None,
             coverage: StageCoverage::default(),
         };
         self.store
@@ -350,7 +385,7 @@ impl<S: SyncStore + RevisionStore> Indexer<'_, S> {
         files: &BTreeMap<String, ArtifactId>,
         input: StageInput,
         (code, texts): (Option<String>, Option<String>),
-        settings: i64,
+        settings: &Settings,
     ) -> Result<(), SyncError> {
         let mut batch = project.batch.clone();
         batch.entities.extend(project.documents.entities.clone());
@@ -366,13 +401,15 @@ impl<S: SyncStore + RevisionStore> Indexer<'_, S> {
             chunks,
             known: &BTreeMap::new(),
             files,
-            trusted: self.trusted,
+            permissions: &settings.permissions,
+            signers: &signers(Stage::Syntax, None),
         })?;
         let result = StageResult {
             input,
             code,
             texts,
             is_final: project.is_final(),
+            permissions: settings.permissions.fingerprint(Stage::Syntax),
             coverage: StageCoverage {
                 gaps: project.gaps.clone(),
                 index: None,
@@ -391,7 +428,7 @@ impl<S: SyncStore + RevisionStore> Indexer<'_, S> {
         known: &BTreeMap<EntityKey, Entity>,
         before: &Observation,
         code: String,
-        settings: i64,
+        settings: &Settings,
     ) -> Result<(), SyncError> {
         let input = &before.input;
         let indexes = self.provider.analyze(input)?;
@@ -406,12 +443,14 @@ impl<S: SyncStore + RevisionStore> Indexer<'_, S> {
             batch: &out.batch,
             known,
             files,
-            trusted: self.trusted,
+            permissions: &settings.permissions,
+            signers: &signers(Stage::Semantic, Some(&input.producer())),
         })?;
         let gaps = project.gaps.iter().filter(|gap| gap.is_in_code());
         let result = StageResult {
             input: StageInput::of(Stage::Semantic, input),
             is_final: project.is_final() && before.held_until(&after),
+            permissions: settings.permissions.fingerprint(Stage::Semantic),
             code: Some(code),
             texts: None,
             coverage: StageCoverage {

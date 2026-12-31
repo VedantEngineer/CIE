@@ -7,10 +7,12 @@ use cie_core::{
     Result, RevisionId, Stage, SymbolId, TenantScope,
 };
 use cie_entities::normalize_batch;
-use cie_evidence::ProducerRegistration;
+use cie_evidence::Permissions;
 use cie_indexing::{Chunk, SPLITTER_NUMBER};
 use cie_ingestion::content_hash;
+use cie_parsing::{LanguageAdapter, RustAdapter, cargo_manifest};
 use cie_relationships::{ValidationOptions, validate_batch};
+use cie_semantic::{heuristic_producer, resolver};
 use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -18,7 +20,7 @@ use std::collections::{BTreeMap, BTreeSet};
 pub const SET_FORMAT: &str = "4";
 /// Raise it when `check` would merge, normalise or refuse the same facts differently. It covers
 /// `normalize_batch` and `validate_batch` too.
-pub const NORMALISER_NUMBER: &str = "1";
+pub const NORMALISER_NUMBER: &str = "2";
 
 /// Evidence without its revision, which a set does not know.
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -113,6 +115,21 @@ impl CheckedFacts {
     }
 }
 
+/// Who may sign facts in a run of this stage: CIE's own components, each as what it is now, and
+/// the `indexer` as it was found before this run.
+pub fn signers(stage: Stage, indexer: Option<&ProducerRef>) -> Vec<ProducerRef> {
+    let own = match stage {
+        Stage::Syntax => vec![
+            RustAdapter::default().id(),
+            cargo_manifest::producer(),
+            cie_documents::producer(),
+        ],
+        Stage::Semantic => vec![heuristic_producer(), resolver()],
+        Stage::Vectors => Vec::new(),
+    };
+    own.into_iter().chain(indexer.cloned()).collect()
+}
+
 pub struct CheckInput<'a> {
     pub scope: &'a TenantScope,
     pub revision: &'a RevisionId,
@@ -125,7 +142,9 @@ pub struct CheckInput<'a> {
     pub known: &'a BTreeMap<EntityKey, Entity>,
     /// The files of the revision by path.
     pub files: &'a BTreeMap<String, ArtifactId>,
-    pub trusted: &'a [ProducerRegistration],
+    pub permissions: &'a Permissions,
+    /// The components of this run, see `signers`.
+    pub signers: &'a [ProducerRef],
 }
 
 fn invalid(message: String) -> CieError {
@@ -169,7 +188,7 @@ pub fn check(input: &CheckInput) -> Result<CheckedFacts> {
         .iter()
         .map(|(key, entity)| (key.clone(), entity.kind.clone()))
         .collect();
-    let options = ValidationOptions::new(input.revision, &kinds, input.trusted);
+    let options = ValidationOptions::new(input.revision, &kinds, input.permissions, input.signers);
     let (batch, _) = validate_batch(&batch, &options)?;
 
     let files: BTreeSet<&ArtifactId> = input.files.values().collect();

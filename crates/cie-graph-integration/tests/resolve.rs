@@ -4,17 +4,18 @@
 mod common;
 
 use cie_core::{EvidenceGrade, ProducerRef};
+use cie_evidence::Permissions;
 use cie_relationships::{ValidationOptions, validate_batch};
 use cie_semantic::scip::{Document, Index, Occurrence};
 use cie_semantic::{SemanticOutput, index_coverage, resolve};
-use common::{edges, new_project, registrations};
+use common::{all_signers, edges, new_project};
 use std::collections::BTreeMap;
 
 const PATH: &str = "src/lib.rs";
 use EvidenceGrade::{Inferred, Verified};
 
 fn indexer() -> ProducerRef {
-    ProducerRef::new("test-indexer", "1")
+    ProducerRef::new("rust-analyzer", "1")
 }
 
 /// The `nth` whole-word `name` in `text`.
@@ -56,8 +57,8 @@ fn run_targets(source: &str, indexes: &[Index]) -> SemanticOutput {
     let mut out = project.with_input(|input| resolve(input, indexes, &indexer()));
     let combined = project.combined(&out);
     let known = BTreeMap::new();
-    let registrations = registrations(indexer());
-    let options = ValidationOptions::new(&project.revision, &known, &registrations);
+    let (standard, signers) = (Permissions::standard(), all_signers(&indexer()));
+    let options = ValidationOptions::new(&project.revision, &known, &standard, &signers);
     validate_batch(&combined, &options).expect("output must be valid");
     // The tests ask for names.
     out.batch.entities = combined.entities;

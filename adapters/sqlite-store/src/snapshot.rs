@@ -5,7 +5,7 @@ use crate::pack::{Place, unpack, unpack_span};
 use crate::project::{Project, bytes, hex, json};
 use crate::revisions::{content, revision_no};
 use crate::vectors::{active, space_no};
-use crate::{Result, SqliteStore, StoreError};
+use crate::{Result, SqliteStore, StoreError, settings};
 use async_trait::async_trait;
 use cie_core::ids::derive_relationship_id;
 use cie_core::{
@@ -212,8 +212,13 @@ async fn results(
     revision: i64,
     needed: &Needed,
 ) -> Result<std::result::Result<Results, Stage>> {
+    // Compared for each question, so that a withdrawn permission works at once.
+    let permissions = settings::load(transaction).await?.permissions;
     let current = |stage: Stage, found: Option<(i64, StageResult)>| {
-        found.filter(|(_, result)| result.input.numbers == numbers(stage))
+        found.filter(|(_, result)| {
+            result.input.numbers == numbers(stage)
+                && result.permissions == permissions.fingerprint(stage)
+        })
     };
     let syntax = load_result(transaction, revision, Stage::Syntax, 0).await?;
     let Some((syntax_no, syntax)) = current(Stage::Syntax, syntax) else {
@@ -462,6 +467,7 @@ impl Snapshot {
                 time: row.try_get(2)?,
             },
             input: result.input.clone(),
+            permissions: result.permissions.clone(),
             is_final: result.is_final,
         }))
     }

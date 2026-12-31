@@ -2,10 +2,9 @@
 
 use cie_core::ids::{derive_project_id, derive_tenant_id};
 use cie_core::{
-    Content, EntityKey, ExtractionBatch, IndexCoverage, Known, RevisionId, RevisionRef, Sorted,
-    Stage, TenantScope,
+    Content, EntityKey, ExtractionBatch, IndexCoverage, Known, ProducerRef, RevisionId,
+    RevisionRef, Sorted, Stage, TenantScope,
 };
-use cie_evidence::ProducerRegistration;
 use cie_indexing::{Chunk, EmbeddingProvider, embed_missing};
 use cie_ingestion::ids::artifact_id;
 use cie_ingestion::{
@@ -18,7 +17,9 @@ use cie_semantic::{
     Computer, Observation, ProjectFile, SemanticError, SemanticInput, SemanticProvider, Tool,
 };
 use cie_sqlite_store::SqliteStore;
-use cie_sync::{CheckInput, StageCoverage, StageInput, StageResult, SyncStore, check, numbers};
+use cie_sync::{
+    CheckInput, StageCoverage, StageInput, StageResult, SyncStore, check, numbers, signers,
+};
 use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::Mutex;
@@ -65,7 +66,7 @@ impl Guesses {
         let input = SemanticInput {
             files,
             indexer: Tool {
-                name: "stand-in".into(),
+                name: self.name().into(),
                 version: self.version.lock().unwrap().clone(),
             },
             platforms: Vec::new(),
@@ -83,6 +84,11 @@ impl Guesses {
 }
 
 impl SemanticProvider for Guesses {
+    /// It has the permissions of the tool that it stands for.
+    fn name(&self) -> &str {
+        "rust-analyzer"
+    }
+
     fn observe(&self, project: &[ProjectFile], forced: u64) -> Result<Observation, SemanticError> {
         Ok(self.look(needed_files(project)?, forced))
     }
@@ -152,7 +158,7 @@ pub struct Facts<'a> {
     /// Relationships that the semantic stage finds. Symbols are taken from its entities.
     pub semantic: ExtractionBatch,
     pub coverage: IndexCoverage,
-    pub trusted: Vec<ProducerRegistration>,
+    pub indexer: Option<ProducerRef>,
 }
 
 /// Checks and publishes facts as the stages do.
@@ -180,7 +186,7 @@ pub async fn publish(
         ..facts.semantic.clone()
     };
     let nothing = BTreeMap::new();
-    let settings = SyncStore::settings(store, s).await?.number;
+    let settings = SyncStore::settings(store, s).await?;
     for (stage, batch, known, chunks, symbols) in [
         (Stage::Syntax, &facts.syntax, &nothing, facts.chunks, vec![]),
         (Stage::Semantic, &semantic, &known, &[], symbols.collect()),
@@ -194,7 +200,8 @@ pub async fn publish(
             chunks,
             known,
             files: &files,
-            trusted: &facts.trusted,
+            permissions: &settings.permissions,
+            signers: &signers(stage, facts.indexer.as_ref()),
         })?;
         let is_syntax = stage == Stage::Syntax;
         let result = StageResult {
@@ -205,12 +212,13 @@ pub async fn publish(
             code: Some(hash("code")),
             texts: is_syntax.then(|| hash("texts")),
             is_final: false,
+            permissions: settings.permissions.fingerprint(stage),
             coverage: StageCoverage {
                 gaps: Vec::new(),
                 index: (!is_syntax).then(|| facts.coverage.clone()),
             },
         };
-        SyncStore::publish(store, s, revision, &result, &checked, settings).await?;
+        SyncStore::publish(store, s, revision, &result, &checked, &settings).await?;
     }
     Ok(())
 }
@@ -237,6 +245,7 @@ pub async fn publish_vectors(
         code: None,
         texts: Some(hash("texts")),
         is_final: false,
+        permissions: None,
         coverage: StageCoverage::default(),
     };
     SyncStore::publish_vectors(store, s, revision, &space, &result).await?;

@@ -15,7 +15,6 @@ use cie_graph::{
 use cie_sqlite_store::{SqliteStore, StoreError};
 use cie_sync::{Indexer, Outcome};
 use common::file::{Facts, Guesses, accept, publish, scope, write};
-use common::registrations;
 use sqlx::{Connection, SqliteConnection};
 use std::collections::BTreeSet;
 use std::time::{Duration, Instant};
@@ -28,7 +27,7 @@ fn key(s: &TenantScope, name: &str) -> EntityKey {
 }
 
 fn indexer() -> ProducerRef {
-    ProducerRef::new("test-indexer", "1")
+    ProducerRef::new("rust-analyzer", "1")
 }
 
 /// Functions named by the edges, connected by calls.
@@ -56,7 +55,10 @@ fn calls(
         let (producer, method) = if *grade == Verified {
             (indexer(), EvidenceMethod::SemanticIndex)
         } else {
-            (ProducerRef::new("guess", "1"), EvidenceMethod::Heuristic)
+            (
+                cie_semantic::heuristic_producer(),
+                EvidenceMethod::Heuristic,
+            )
         };
         let reference = EvidenceRef::IndexRecord {
             locator: format!("lib.rs:{}:1", at + 1),
@@ -138,7 +140,7 @@ impl Setup {
             syntax,
             semantic: batch.clone(),
             coverage,
-            trusted: registrations(indexer()),
+            indexer: Some(indexer()),
             ..Default::default()
         };
         publish(&self.store, &self.scope, revision, facts).await?;
@@ -336,7 +338,6 @@ async fn a_stale_index_answers_nothing_until_it_is_indexed_again() -> TestResult
         store,
         provider: &provider,
         embedder: None,
-        trusted: &[],
     };
     let revision = setup.revision("fn a() { b() }\nfn b() {}\n").await?;
     indexer.index(s, &revision).await?;

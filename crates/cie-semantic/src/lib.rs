@@ -19,5 +19,5 @@ pub use input::{Computer, LockedPackage, Marks, Observation, SemanticInput, Tool
 pub use provider::{ProjectFile, RustAnalyzerProvider, SemanticError, SemanticProvider};
 pub use resolve::{
     ParsedProject, RESOLVER, RESOLVER_NUMBER, SemanticFile, SemanticOutput, SemanticStats,
-    index_coverage, resolve, resolver,
+    heuristic_producer, index_coverage, resolve, resolver,
 };

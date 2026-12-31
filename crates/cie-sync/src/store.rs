@@ -7,6 +7,7 @@ use cie_core::{
     ChunkId, Evidence, Fingerprint, Gap, IndexCoverage, Relationship, RevisionId, Stage,
     TenantScope,
 };
+use cie_evidence::Permissions;
 use cie_indexing::{EmbeddingProvider, SpaceId, SpaceStatus, VectorStore};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
@@ -58,6 +59,9 @@ pub struct StageResult {
     /// Whether the same input would give the same again (ADR 0024, section 4). If not, the
     /// result answers, but its stage is still to be run, and no other revision may use it.
     pub is_final: bool,
+    /// Fingerprint of the permissions of its stage. `None` for vectors, which hold no evidence.
+    /// A result with others than the project has now answers nothing.
+    pub permissions: Option<String>,
     pub coverage: StageCoverage,
 }
 
@@ -87,6 +91,7 @@ pub struct FactRecord {
     /// The run that found it, and what it was given.
     pub run: Run,
     pub input: StageInput,
+    pub permissions: Option<String>,
     pub is_final: bool,
 }
 
@@ -97,6 +102,8 @@ pub struct Settings {
     pub number: i64,
     /// An input of the semantic stage.
     pub forced_runs: u64,
+    /// Who may state what. Only the project file says this, not the program that runs stages.
+    pub permissions: Permissions,
 }
 
 /// Changes the settings of a project. Kept apart from `SyncStore`, because a program that only
@@ -107,6 +114,15 @@ pub trait ProjectSettings: Send + Sync {
     /// Lets the semantic stage run again for every revision that is indexed from now on, for
     /// changes on the computer that CIE cannot see (ADR 0024, section 2).
     async fn force_run(&self, scope: &TenantScope, expected: i64) -> StoreResult<Settings>;
+
+    /// Works at once: results made with other permissions answer nothing from now on. Unless
+    /// they are the standard ones, a later version of CIE leaves them as they are.
+    async fn set_permissions(
+        &self,
+        scope: &TenantScope,
+        expected: i64,
+        permissions: Permissions,
+    ) -> StoreResult<Settings>;
 }
 
 #[async_trait]
@@ -123,15 +139,16 @@ pub trait SyncStore: VectorStore {
 
     /// Stores the sets that are new, then the result in one step. It replaces an earlier one
     /// of the same revision and stage, but a result that is not final never replaces a final one
-    /// with the same input, built on the same. `settings` is the number from before the run. If
-    /// it is no longer the present one, the result is stored as not final.
+    /// with the same input, built on the same. `settings` are those from before the run.
+    /// If something else was set since, the result is stored as not final. If the permissions
+    /// have changed, nothing is stored.
     async fn publish(
         &self,
         scope: &TenantScope,
         revision: &RevisionId,
         result: &StageResult,
         facts: &CheckedFacts,
-        settings: i64,
+        settings: &Settings,
     ) -> StoreResult<()>;
 
     /// Gives the revision the sets of a final result with the same input, if there is one.

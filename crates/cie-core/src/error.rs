@@ -19,6 +19,9 @@ pub enum CieError {
         actual: crate::model::EvidenceGrade,
     },
 
+    #[error("not permitted: {0}")]
+    NotPermitted(String),
+
     #[error("invalid relationship: {0}")]
     InvalidRelationship(String),
 

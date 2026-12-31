@@ -321,6 +321,25 @@ already. They extend tests 3, 4, 6, 12 and 14 of the plan.
 - Files that always exceed the time limit cost one more run after each start.
 - Answers mention gaps more often. They were there before, but nobody was told.
 
+## Changes while building
+
+The corrections were built on 2026-12-31. They differ from the text above in these points:
+
+- The name of the Rust toolchain is part of the fingerprint, not only passed on.
+- The build platforms and the limits of rust-analyzer are not settings in the project file. They are
+  fixed while a program runs, and they are part of the input of the semantic stage. Forced runs and
+  permissions are in the file.
+- `size_limit` is also named for a manifest above its limit of 4 MB. `manifest_incomplete` is also
+  named for a package without a name, for a manifest with neither a package nor a workspace, for a
+  section that is no table, and for a dependency that is neither a text nor a table.
+- A producer has one permission for each method, so CIE's document reader has three.
+- A producer from outside cannot use a name that begins with `cie-`.
+- **Found by a new test:** code nested very deeply ended the program, because the parser and the
+  search for functions inside functions called themselves once for each level. Such a file is now
+  read, or its gap is named.
+- A run whose result was replaced stays in the table of runs. Cleaning it up belongs to step 7.
+- Updating Rust during a run was still not tried with a real update.
+
 ## Not decided here
 
 - Signing the project file, checking the program file of rust-analyzer, and who counts as the owner

@@ -7,7 +7,6 @@ use cie_core::{
     Entity, EvidenceGrade, EvidenceRef, ExtractionBatch, IndexCoverage, ProducerRef,
     RelationshipKind, RevisionId, RuntimeMode, TenantScope,
 };
-use cie_evidence::ProducerRegistration;
 use cie_graph::filter_relationships;
 use cie_sqlite_store::{SqliteStore, StoreError};
 use cie_sync::Outcome;
@@ -39,7 +38,6 @@ async fn stored_facts_are_those_that_were_found() -> TestResult {
         store: &store,
         provider: &provider,
         embedder: None,
-        trusted: &[],
     };
     indexer.index(&s, &revision).await?;
     let stored = load(&store, &s, &revision).await?;
@@ -48,7 +46,7 @@ async fn stored_facts_are_those_that_were_found() -> TestResult {
     assert_eq!((again.syntax, again.semantic), present);
     assert_eq!(load(&store, &s, &revision).await?, stored);
 
-    let producer = ProducerRef::new("stand-in", "1");
+    let producer = ProducerRef::new("rust-analyzer", "1");
     let resolved = project.with_input(|input| cie_semantic::resolve(input, &[], &producer));
     let mut found = project.combined(&resolved);
     found.entities.sort_by(|a, b| a.key.cmp(&b.key));
@@ -76,16 +74,11 @@ async fn stored_facts_are_those_that_were_found() -> TestResult {
 }
 
 #[tokio::test]
-async fn facts_belong_to_a_revision_and_only_registered_verifiers_prove() -> TestResult {
+async fn facts_belong_to_a_revision_and_only_the_tool_that_ran_proves() -> TestResult {
     let folder = tempfile::tempdir()?;
     let store = SqliteStore::new(folder.path());
     let s = scope("versioned-facts");
-    let scip = ProducerRef::new("test-scip", "1");
-    let trusted = vec![ProducerRegistration::new(
-        scip.clone(),
-        EvidenceGrade::Verified,
-        true,
-    )];
+    let scip = ProducerRef::new("rust-analyzer", "1");
     let find = |batch: &ExtractionBatch, name: &str| -> Entity {
         let mut entities = batch.entities.iter();
         entities
@@ -115,7 +108,7 @@ async fn facts_belong_to_a_revision_and_only_registered_verifiers_prove() -> Tes
             locator: "src/lib.rs:2:10".into(),
         };
         let place = canonical_evidence_ref(&reference);
-        let verifier = ProducerRef::new("test-verifier", "1");
+        let verifier = cie_semantic::resolver();
         let evidence = cie_core::Evidence {
             id: cie_core::ids::derive_verified_id(&scip, &verifier, &revision, &place),
             method: cie_core::EvidenceMethod::SemanticIndex,
@@ -138,15 +131,21 @@ async fn facts_belong_to_a_revision_and_only_registered_verifiers_prove() -> Tes
             evidence: vec![evidence],
             entities: vec![f, g],
         };
-        let facts = |trusted: &[ProducerRegistration]| Facts {
+        let facts = |indexer: ProducerRef| Facts {
             syntax: project.batch.clone(),
             chunks: &[],
             semantic: semantic.clone(),
             coverage: IndexCoverage::default(),
-            trusted: trusted.to_vec(),
+            indexer: Some(indexer),
         };
-        let refused = publish(&store, &s, &revision, facts(&[])).await;
-        assert!(refused.is_err(), "an unregistered producer proves nothing");
+        let refused = publish(
+            &store,
+            &s,
+            &revision,
+            facts(ProducerRef::new("rust-analyzer", "2")),
+        )
+        .await;
+        assert!(refused.is_err(), "only the version that ran may sign");
         let stored = load(&store, &s, &revision).await?;
         assert!(
             stored
@@ -154,7 +153,7 @@ async fn facts_belong_to_a_revision_and_only_registered_verifiers_prove() -> Tes
                 .iter()
                 .all(|r| r.kind != RelationshipKind::Calls)
         );
-        publish(&store, &s, &revision, facts(&trusted)).await?;
+        publish(&store, &s, &revision, facts(scip.clone())).await?;
         assert_eq!(store.check(&s).await?, Vec::<String>::new());
         revisions.push(revision);
     }
