@@ -224,7 +224,7 @@ impl Bench {
             let chunks = project.chunks(docs);
             if !docs {
                 // No question may stand in the index, wherever it would be found.
-                for question in project.documentation_questions() {
+                for question in documentation_questions(&project) {
                     let text = &question.text;
                     let found = chunks.iter().filter(|c| c.indexed_text.contains(text));
                     let found: Vec<_> = found.map(|c| c.entity.as_str()).collect();
@@ -388,32 +388,30 @@ impl Bench {
     }
 }
 
-impl Project {
-    /// The first sentence about each function, with that function as the answer.
-    fn documentation_questions(&self) -> Vec<Question> {
-        let mut out = Vec::new();
-        for (_, _, text, syntax) in &self.sources {
-            for doc in &syntax.docs {
-                let entity = self.batch.entities.iter().find(|e| e.key == doc.entity);
-                let Some(entity) = entity.filter(|e| e.kind == EntityKind::Function) else {
-                    continue;
-                };
-                let lines = text[doc.start_byte as usize..doc.end_byte as usize].lines();
-                let lines = lines.map(|line| line.trim().trim_start_matches("///").trim());
-                let first: Vec<&str> = lines.take_while(|line| !line.is_empty()).collect();
-                let first = first.join(" ");
-                let sentence = first.split(". ").next().unwrap_or_default();
-                if sentence.split_whitespace().count() >= 5 {
-                    out.push(Question {
-                        text: sentence.to_owned(),
-                        min_grade: EvidenceGrade::QUERY_DEFAULT,
-                        relevant: [entity.qualified_name.clone()].into(),
-                    });
-                }
+/// The first sentence about each function, with that function as the answer.
+fn documentation_questions(project: &Project) -> Vec<Question> {
+    let mut out = Vec::new();
+    for (_, _, text, syntax) in &project.sources {
+        for doc in &syntax.docs {
+            let entity = project.batch.entities.iter().find(|e| e.key == doc.entity);
+            let Some(entity) = entity.filter(|e| e.kind == EntityKind::Function) else {
+                continue;
+            };
+            let lines = text[doc.start_byte as usize..doc.end_byte as usize].lines();
+            let lines = lines.map(|line| line.trim().trim_start_matches("///").trim());
+            let first: Vec<&str> = lines.take_while(|line| !line.is_empty()).collect();
+            let first = first.join(" ");
+            let sentence = first.split(". ").next().unwrap_or_default();
+            if sentence.split_whitespace().count() >= 5 {
+                out.push(Question {
+                    text: sentence.to_owned(),
+                    min_grade: EvidenceGrade::QUERY_DEFAULT,
+                    relevant: [entity.qualified_name.clone()].into(),
+                });
             }
         }
-        out
     }
+    out
 }
 
 fn grade(name: Option<&str>) -> EvidenceGrade {
@@ -487,7 +485,7 @@ pub async fn search_quality(embedder: Arc<dyn EmbeddingProvider>, about: Value) 
         let folder = PathBuf::from(folder);
         let bench = Bench::new(&db, &provider, &folder, &blobs, &[false], &embedder).await?;
         let bench = &bench[0];
-        let questions = bench.project.documentation_questions();
+        let questions = documentation_questions(&bench.project);
         let (_, set) = bench.measure("documentation", &questions).await?;
         let name = folder.file_name().unwrap_or_default().to_string_lossy();
         let dataset = json!({
@@ -576,7 +574,7 @@ pub async fn search_quality(embedder: Arc<dyn EmbeddingProvider>, about: Value) 
         }
     }
     let (labelled, tasks) = full.measure("labelled tasks", &questions).await?;
-    let documentation = plain.project.documentation_questions();
+    let documentation = documentation_questions(&plain.project);
     let (_, documentation) = plain.measure("documentation", &documentation).await?;
 
     if std::env::var_os("CIE_DUMP").is_some() {

@@ -1,4 +1,4 @@
-﻿[package]
+[package]
 name = "cie-sync"
 version.workspace = true
 edition.workspace = true
@@ -7,4 +7,9 @@ publish.workspace = true
 rust-version.workspace = true
 
 [dependencies]
-
+cie-core.workspace = true
+cie-documents.workspace = true
+cie-indexing.workspace = true
+cie-ingestion.workspace = true
+cie-parsing.workspace = true
+cie-semantic.workspace = true

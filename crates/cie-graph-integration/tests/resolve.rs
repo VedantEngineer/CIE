@@ -7,7 +7,7 @@ use cie_core::{EvidenceGrade, ProducerRef};
 use cie_relationships::{ValidationOptions, validate_batch};
 use cie_semantic::scip::{Document, Index, Occurrence};
 use cie_semantic::{SemanticOutput, index_coverage, resolve};
-use common::{Project, edges, registrations};
+use common::{edges, new_project, registrations};
 use std::collections::BTreeMap;
 
 const PATH: &str = "src/lib.rs";
@@ -52,7 +52,7 @@ fn run(source: &str, index: &Index) -> SemanticOutput {
 }
 
 fn run_targets(source: &str, indexes: &[Index]) -> SemanticOutput {
-    let project = Project::new(vec![(PATH.into(), source.as_bytes().to_vec())]);
+    let project = new_project(vec![(PATH.into(), source.as_bytes().to_vec())]);
     let out = project.with_input(|input| resolve(input, indexes, &indexer()));
     let combined = project.combined(&out.batch);
     let known = BTreeMap::new();
@@ -171,7 +171,7 @@ fn a_proven_call_is_not_marked_as_a_guess() {
 #[test]
 fn coverage_shows_a_package_that_was_not_indexed() {
     let text = |text: &str| text.as_bytes().to_vec();
-    let project = Project::new(vec![
+    let project = new_project(vec![
         ("src/lib.rs".into(), text("mod a;")),
         ("src/a.rs".into(), text("")),
         ("sub/src/lib.rs".into(), text("")),
@@ -213,7 +213,7 @@ fn guesses_stay_within_the_crate_and_its_dependencies() {
         format!("[package]\nname='{name}'\n[dependencies]\n{deps}").into_bytes()
     };
     let body = |text: &str| text.as_bytes().to_vec();
-    let project = Project::new(vec![
+    let project = new_project(vec![
         (
             "app/Cargo.toml".into(),
             manifest("app", "my-lib={path='../lib'}"),

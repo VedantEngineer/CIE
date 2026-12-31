@@ -1,4 +1,7 @@
-﻿#![forbid(unsafe_code)]
-#![allow(unused_crate_dependencies)]
+#![forbid(unsafe_code)]
 
-//! Phase 0 stub. Implementation lands in later phases.
+//! Turns the files of a revision into facts and keeps them up to date (ADR 0021).
+
+mod project;
+
+pub use project::Project;

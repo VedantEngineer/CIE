@@ -8,7 +8,7 @@ use cie_relationships::{ValidationOptions, validate_batch};
 use cie_semantic::process::ProcessLimits;
 use cie_semantic::provider::DEFAULT_TARGETS;
 use cie_semantic::{ProjectFile, RustAnalyzerProvider, SemanticProvider};
-use common::{Edge, Project, edges, registrations};
+use common::{Edge, edges, project_from_dir, registrations};
 use serde::Deserialize;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
@@ -136,7 +136,7 @@ fn walkdir_relationships_match_the_labels() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/benchmark/walkdir");
     let labels = std::fs::read_to_string(root.join("ground_truth/relationships.json"));
     let labels: Labels = serde_json::from_str(&labels.expect("labels")).expect("parse");
-    let project = Project::from_dir(&root);
+    let project = project_from_dir(&root);
     assert!(project.problems.is_empty(), "{:?}", project.problems);
 
     let started = std::time::Instant::now();
