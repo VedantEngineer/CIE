@@ -286,7 +286,8 @@ impl PostgresGraphStore {
         if found.is_empty() {
             let sql = format!(
                 "{ENTITY} AND e.qualified_name % $4 \
-                 ORDER BY similarity(e.qualified_name, $4) DESC, e.qualified_name LIMIT $5"
+                 ORDER BY similarity(e.qualified_name, $4) DESC, e.qualified_name, \
+                 e.entity_key COLLATE \"C\" LIMIT $5"
             );
             let rows = sqlx::query(sqlx::AssertSqlSafe(sql))
                 .bind(scope.tenant_id.as_str())

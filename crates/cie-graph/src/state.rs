@@ -7,8 +7,9 @@ use sqlx::{PgConnection, Row};
 /// Version of what the stored graph means. Raise it when the same source would give
 /// other entities or relationships that must not be mixed with older ones. Version 2
 /// separates packages, their versions and declarations (ADR 0018); version 3 adds
-/// documents and chunks (ADR 0020).
-pub const GRAPH_MODEL_VERSION: i32 = 3;
+/// documents and chunks (ADR 0020); version 4 adds imports across files, whole signatures and
+/// the repository (ADR 0021).
+pub const GRAPH_MODEL_VERSION: i32 = 4;
 
 /// Whether the revision holds facts of another model. An unknown revision and one
 /// without facts are not stale.

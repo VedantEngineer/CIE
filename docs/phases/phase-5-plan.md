@@ -34,23 +34,23 @@ What is built in each step:
    moves of references. The new identifier of a revision. The name of the repository in
    `ChangeSet`. `depcheck` knows the new adapter and lets `cie-graph-integration` use adapters.
 2. The way from files to facts moves from test code into `cie-sync`, at first unchanged. Then
-   checking and dividing facts, sets, packed evidence, results, skipping, publishing, and
-   events without their list of entities. The stages run one after another. Questions about
-   names, paths and the graph read the new file; similar names are computed in Rust. Then the
-   corrections, one commit each: imports across files, whole signatures, the hash of a document
-   section, the `Repository` entity, a number for each producer. `GRAPH_MODEL_VERSION` becomes
-   4.
-3. Word search, vectors, the change of models and the vector stage on SQLite. `cie-retrieval`
-   knows interfaces only and answers each question from one snapshot, that is, one state of the
-   file. A missing content is an error and no longer an empty text. `index_ready` means all
-   three stages. Then one commit removes PostgreSQL (section 5), and the next removes `valid`
-   and `RevisionRange`, which the old store needed.
+   checking and dividing facts, sets, packed evidence, results, skipping and publishing. The
+   stages run one after another. Questions about names, paths and the graph read the new file;
+   similar names are computed in Rust. Then the corrections, one commit each: imports across
+   files, whole signatures, the hash of a document section, the `Repository` entity, a number
+   for each producer. `GRAPH_MODEL_VERSION` becomes 4.
+3. Chunks, texts and words become part of the syntax stage. Word search, vectors, the change of
+   models and the vector stage on SQLite. `cie-retrieval` knows interfaces only and answers
+   each question from one snapshot, that is, one state of the file. A missing content is an
+   error and no longer an empty text. `index_ready` means all three stages. Then one commit
+   removes PostgreSQL (section 5), and the next removes `valid` and `RevisionRange`, which the
+   old store needed.
 4. Opening a workspace at its base and closing it, change sets, noticing those of other
    programs, reading a folder again, the wait for a pause, one run for each stage, the order in
    which rust-analyzer serves waiting revisions, attempts, outdated results, going on after a
    restart, results of parsing kept in memory. Only the program with the lock runs stages.
    Every answer names its revision, its age and what is missing.
-5. `ChangesBetween`, renames, the list of changed entities in events, `events_after`. After an
+5. `ChangesBetween`, renames, events with their list of changed entities, `events_after`. After an
    update that makes old results useless, all events go.
 6. Deployment records, `deployment:<environment>/<service>`, `DEPLOYED_IN`, the kind
    `deployment.Environment`, copies of the file while CIE runs, and restoring
@@ -61,9 +61,10 @@ What is built in each step:
    smaller.
 
 **No step needs anything that a later one builds.** Only a program with the lock may change
-tables, so the lock comes first. Words belong to the syntax stage, so they are stored in step
-2, although search uses them from step 3. Publishing writes an event, so events exist from step
-2, and their list of entities waits for the comparison of step 5. Cleaning comes last, because
+tables, so the lock comes first. Chunks, texts and words come with the search that reads them
+(step 3), and events with the comparison that fills them (step 5). Both bring their own
+migration, and results without them are computed again. An earlier version of this plan had
+both in step 2, where nothing would have read or tested them. Cleaning comes last, because
 it must know bases (step 4), events (step 5) and deployment records (step 6). Until then
 nothing is cleaned up.
 

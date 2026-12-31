@@ -44,7 +44,7 @@ pub struct CargoPackage {
 }
 
 pub fn producer() -> ProducerRef {
-    ProducerRef::new(CARGO_MANIFEST_PRODUCER, env!("CARGO_PKG_VERSION"))
+    ProducerRef::new(CARGO_MANIFEST_PRODUCER, crate::MANIFEST_NUMBER)
 }
 
 fn parse(path: &str, text: &str) -> Result<Table, String> {

@@ -144,7 +144,7 @@ impl RustAnalyzerProvider {
 
 impl SemanticProvider for RustAnalyzerProvider {
     fn id(&self) -> ProducerRef {
-        let version = format!("{}+{}", env!("CARGO_PKG_VERSION"), self.version);
+        let version = format!("{}+{}", crate::RESOLVER_NUMBER, self.version);
         ProducerRef::new(RUST_ANALYZER_PRODUCER, version)
     }
 

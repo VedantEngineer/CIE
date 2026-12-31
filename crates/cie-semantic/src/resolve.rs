@@ -72,7 +72,7 @@ pub struct SemanticOutput {
 /// Producer of the `Inferred` facts. Separate from the indexer, so that trusting
 /// the indexer never extends to guesses.
 pub fn heuristic_producer() -> ProducerRef {
-    ProducerRef::new(HEURISTIC_PRODUCER, env!("CARGO_PKG_VERSION"))
+    ProducerRef::new(HEURISTIC_PRODUCER, RESOLVER_NUMBER)
 }
 
 /// Counts source files by the package that contains them, so that a project that was

@@ -45,7 +45,7 @@ impl RustAdapter {
 
 impl LanguageAdapter for RustAdapter {
     fn id(&self) -> ProducerRef {
-        ProducerRef::new(RUST_ADAPTER_NAME, env!("CARGO_PKG_VERSION"))
+        ProducerRef::new(RUST_ADAPTER_NAME, crate::PARSER_NUMBER)
     }
 
     fn supported_languages(&self) -> Vec<Language> {
@@ -116,7 +116,7 @@ impl<'a> Extractor<'a> {
         limits: &'a ParseLimits,
         text: &'a str,
     ) -> Self {
-        let producer = ProducerRef::new(RUST_ADAPTER_NAME, env!("CARGO_PKG_VERSION"));
+        let producer = ProducerRef::new(RUST_ADAPTER_NAME, crate::PARSER_NUMBER);
         Self {
             source,
             text,

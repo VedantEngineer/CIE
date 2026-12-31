@@ -126,7 +126,8 @@ you want to see:
 cargo run --release -p cie-graph-integration --example index_project -- path/to/project my_crate::my_function
 ```
 
-It uses a temporary database and prints a summary; nothing is kept.
+It needs no database. The index stays in `target/cie-data`, or in the folder that `CIE_DATA`
+names, so a second start answers at once.
 
 To measure search with the embedding model, download `config.json`, `tokenizer.json` and
 `model.safetensors` of

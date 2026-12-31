@@ -227,5 +227,5 @@ impl LineIndex {
 
 /// Identifies this crate in evidence.
 pub fn producer() -> ProducerRef {
-    ProducerRef::new("cie-documents", env!("CARGO_PKG_VERSION"))
+    ProducerRef::new("cie-documents", READER_NUMBER)
 }
