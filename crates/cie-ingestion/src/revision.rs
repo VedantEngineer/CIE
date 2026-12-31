@@ -140,6 +140,13 @@ pub trait RevisionStore: Send + Sync {
         revision: &RevisionId,
     ) -> Result<Option<RevisionFiles>>;
 
+    /// The name of the repository of a revision. `None` when the revision is unknown.
+    async fn repository_name(
+        &self,
+        scope: &TenantScope,
+        revision: &RevisionId,
+    ) -> Result<Option<String>>;
+
     /// A missing content, or one that does not have its hash, is an error.
     async fn content(&self, scope: &TenantScope, content_hash: &str) -> Result<Vec<u8>>;
 }

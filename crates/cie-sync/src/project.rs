@@ -1,11 +1,11 @@
 //! From the files of one revision to its facts. Computes everything, whatever was indexed
 //! before (ADR 0021).
 
-use cie_core::ids::derive_artifact_id;
+use cie_core::ids::{derive_artifact_id, derive_entity_key};
 use cie_core::syntax::SyntaxFacts;
 use cie_core::{
-    ArtifactId, Entity, EntityKey, ExtractionBatch, IndexCoverage, Language, RevisionId,
-    TenantScope,
+    ArtifactId, Entity, EntityKey, EntityKind, ExtractionBatch, IndexCoverage, Language,
+    RevisionId, RevisionRange, TenantScope,
 };
 use cie_documents::{
     CodeIndex, Document, DocumentAdapter, DocumentContext, MarkdownAdapter, PlainTextAdapter,
@@ -127,6 +127,25 @@ impl Project {
             partial,
             cut_short,
         }
+    }
+
+    /// Adds the repository itself, which stands in none of its files.
+    pub fn in_repository(mut self, name: &str) -> Self {
+        let kind = EntityKind::Repository;
+        let repository = Entity {
+            key: derive_entity_key(&self.scope.project_id, kind.as_str(), name),
+            kind,
+            name: name.to_owned(),
+            qualified_name: name.to_owned(),
+            symbol: None,
+            location: None,
+            signature: None,
+            content_hash: None,
+            valid: RevisionRange::open_from(0),
+        };
+        self.batch.entities.push(repository);
+        self.batch.entities.sort_by(|a, b| a.key.cmp(&b.key));
+        self
     }
 
     pub fn project_files(&self) -> Vec<ProjectFile<'_>> {

@@ -105,6 +105,16 @@ pub(crate) async fn revision_no(
     Ok(query.fetch_optional(connection).await?)
 }
 
+async fn repository_name(
+    connection: &mut SqliteConnection,
+    revision: &RevisionId,
+) -> Result<Option<String>> {
+    let sql = "SELECT r.name FROM revision v JOIN repository r USING (repository_no) \
+               WHERE v.id = ?";
+    let query = sqlx::query_scalar(sql).bind(bytes(revision.as_str())?);
+    Ok(query.fetch_optional(connection).await?)
+}
+
 async fn insert_revision(
     connection: &mut SqliteConnection,
     scope: &TenantScope,
@@ -326,6 +336,16 @@ impl RevisionStore for SqliteStore {
             Some(number) => Ok(Some(load_files(&mut transaction, number).await?)),
             None => Ok(None),
         }
+    }
+
+    async fn repository_name(
+        &self,
+        scope: &TenantScope,
+        revision: &RevisionId,
+    ) -> cie_ingestion::Result<Option<String>> {
+        let project = self.project(scope, false).await?;
+        let mut transaction = project.read().await?;
+        Ok(repository_name(&mut transaction, revision).await?)
     }
 
     async fn content(&self, scope: &TenantScope, hash: &str) -> cie_ingestion::Result<Vec<u8>> {

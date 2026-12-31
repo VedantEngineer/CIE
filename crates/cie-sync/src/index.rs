@@ -5,7 +5,8 @@ use crate::project::Project;
 use crate::store::{StageCoverage, StageInput, StageResult, StoreError, SyncStore};
 use cie_core::ids::{derive_artifact_id, derive_id};
 use cie_core::{
-    ArtifactId, CieError, Entity, EntityKey, ExtractionBatch, RevisionId, Stage, TenantScope,
+    ArtifactId, CieError, Entity, EntityKey, EntityKind, ExtractionBatch, RevisionId, Stage,
+    TenantScope,
 };
 use cie_evidence::ProducerRegistration;
 use cie_ingestion::{IngestionError, RevisionStore};
@@ -86,9 +87,9 @@ pub fn numbers(stage: Stage) -> String {
 /// Entities from Rust and Cargo files, the only part of the syntax result that the semantic
 /// stage reads.
 fn code_part(entities: &BTreeMap<EntityKey, Entity>) -> String {
-    let code = entities
-        .values()
-        .filter(|entity| entity.kind != cie_core::EntityKind::DocSection);
+    let other = [EntityKind::DocSection, EntityKind::Repository];
+    let code = entities.values();
+    let code = code.filter(|entity| !other.contains(&entity.kind));
     let fields: Vec<(String, String)> = code
         .map(|entity| {
             let text = serde_json::to_string(entity).expect("entities have text keys only");
@@ -145,7 +146,10 @@ impl<S: SyncStore + RevisionStore> Indexer<'_, S> {
             });
         }
 
-        let project = Project::at(scope.clone(), revision.clone(), files);
+        let repository = self.store.repository_name(scope, revision).await?;
+        let repository = repository.ok_or_else(|| SyncError::UnknownRevision(revision.clone()))?;
+        let project =
+            Project::at(scope.clone(), revision.clone(), files).in_repository(&repository);
         let known: BTreeMap<EntityKey, Entity> = project
             .batch
             .entities

@@ -206,6 +206,10 @@ async fn an_undo_gives_the_old_answers_without_any_work() -> Test {
     assert_eq!(bench.callers("demo::a").await.unwrap(), ["demo::user"]);
     assert_eq!(bench.callers("demo::b").await, None);
     assert_eq!(bench.provider.runs.load(Ordering::Relaxed), 2);
+    let all = facts(&bench, &undone).await.entities;
+    let is_repository = |e: &&cie_core::Entity| e.kind == cie_core::EntityKind::Repository;
+    let names: Vec<_> = all.iter().filter(is_repository).map(|e| &e.name).collect();
+    assert_eq!(names, ["project"]);
 
     // Another start of CIE finds everything.
     bench.store.close().await;
@@ -361,7 +365,7 @@ async fn a_killed_program_leaves_whole_stages_only() -> Test {
         assert_eq!(found, Vec::<String>::new(), "round {round}");
         let needs = [Stage::Syntax, Stage::Semantic];
         if let Some(mut snapshot) = store.answering(&s, &editor(), &needs).await? {
-            assert_eq!(snapshot.facts().await?.entities.len(), 13 + 12 * 40);
+            assert_eq!(snapshot.facts().await?.entities.len(), 14 + 12 * 40);
             answered += 1;
         }
         store.close().await;
@@ -420,6 +424,7 @@ async fn both_storages_agree(root: &Path, names: &[&str]) -> Test {
     let db = EphemeralPg::start().await?;
     let (old_revision, files) = ingest(&db, &s, root).await?;
     let project = cie_sync::Project::at(s.clone(), old_revision.clone(), files);
+    let project = project.in_repository("project");
     let out = project.with_input(|input| provider.analyze(&project.project_files(), input))?;
     let old = PostgresGraphStore::with_producers(db.pool.clone(), trusted.clone());
     old.commit_extraction(&s, &old_revision, &project.combined(&out.batch))
