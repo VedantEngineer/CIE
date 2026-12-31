@@ -49,7 +49,7 @@ its ID. A separate content hash shows that the body changed. See
 | 2 | Parsing Rust, storing the graph | Done |
 | 3 | Calls, references, dependencies, test links, graph traversal | Done |
 | 4 | Documents and search | Done |
-| 5 | Incremental indexing, one SQLite file for each project | In progress, step 3 of 8 done ([plan](docs/phases/phase-5-plan.md)) |
+| 5 | Incremental indexing, one SQLite file for each project | In progress, step 4 of 8 started ([plan](docs/phases/phase-5-plan.md)) |
 | 6 | HTTP API, worker and Rust SDK | Not started |
 | 7–8 | Monitoring and coding-agent integrations | Not started |
 
@@ -77,7 +77,10 @@ its ID. A separate content hash shows that the body changed. See
 - Stores contents, entities, relationships, evidence, words and vectors per version, in one
   file for each project. No database program is needed. Saving the same data twice adds
   nothing, and a second start answers at once.
-- Accepts `Verified` evidence only from producers that were explicitly registered.
+- Accepts a fact only from a component that the project permits to state it. `Verified` facts
+  name who found them and who accepted them. A withdrawn permission works at once.
+- Names each gap in an answer with its reason, for example a file that is too large or a
+  broken `Cargo.toml`.
 - Runs external indexers with time, memory, CPU and output limits.
 
 ### What does not work yet

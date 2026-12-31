@@ -58,7 +58,7 @@ What is built in each step:
    Phase 6.
 7. What is kept, cleaning in short transactions at start and once a day, the preview. On
    request: removing a Git revision or the vectors of an old model, and making the file
-   smaller.
+   smaller. Runs that no result names any more go too (ADR 0024).
 
 **No step needs anything that a later one builds.** Only a program with the lock may change
 tables, so the lock comes first. Chunks, texts and words come with the search that reads them
@@ -70,7 +70,8 @@ nothing is cleaned up.
 
 **Step 4 begins with corrections.** The owner approved
 [ADR 0024](../decisions/0024-reuse-completeness-and-authority.md) on 2026-12-31. Its corrections and
-their tests come first, each as a commit of its own, before any work on the editor.
+their tests come first, each as a commit of its own, before any work on the editor. They are built.
+The work on the editor waits until the owner has reviewed them.
 
 Rules for all steps:
 
@@ -262,7 +263,8 @@ These limits of step 3 must stand in the report beside its good numbers:
 - **Indexes from earlier builds of the branch.** Those from step 2 are computed again. Those from
   step 3 before the commit `9ef4968` are not, although its message says so. They still answer.
   In both cases the check of the file calls the old sets damaged, although they are not. Deleting
-  the data folder helps; ADR 0024 proposes the correction.
+  the data folder helps. Since the corrections of ADR 0024 these indexes are computed again, and
+  the check lists their sets as an older format.
 
 Some old checks cannot stay as they are, because the design changes the rule:
 
