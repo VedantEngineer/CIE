@@ -34,6 +34,10 @@ pub struct Project {
     pub packages: Vec<String>,
     /// Rust files that could not be parsed at all.
     pub unreadable: Vec<String>,
+    /// Rust files that were not understood to their end, for whatever reason.
+    pub partial: Vec<String>,
+    /// Those of them that only the time limit stopped. Another run may find more.
+    pub cut_short: Vec<String>,
 }
 
 impl Project {
@@ -71,6 +75,8 @@ impl Project {
         let mut batch = manifest.batch;
         let mut sources = Vec::new();
         let mut unreadable = Vec::new();
+        let mut partial = Vec::new();
+        let mut cut_short = Vec::new();
         for (path, bytes) in files.iter().filter(|(path, _)| path.ends_with(".rs")) {
             let artifact_id = id(path, bytes);
             let source = SourceArtifact {
@@ -88,6 +94,12 @@ impl Project {
                     continue;
                 }
             };
+            if out.degraded {
+                partial.push(path.clone());
+            }
+            if out.cut_short {
+                cut_short.push(path.clone());
+            }
             problems.extend(out.errors.iter().map(|error| format!("{path}: {error}")));
             batch.entities.extend(out.batch.entities);
             batch.relationships.extend(out.batch.relationships);
@@ -107,6 +119,8 @@ impl Project {
             problems,
             packages,
             unreadable,
+            partial,
+            cut_short,
         }
     }
 
@@ -115,6 +129,14 @@ impl Project {
             .iter()
             .map(|(path, bytes)| ProjectFile { path, bytes })
             .collect()
+    }
+
+    /// Files of which facts may be missing, sorted.
+    pub fn partial_files(&self) -> Vec<String> {
+        let mut out = [&self.unreadable[..], &self.partial[..]].concat();
+        out.sort();
+        out.dedup();
+        out
     }
 
     pub fn coverage(&self, stats: &SemanticStats) -> IndexCoverage {

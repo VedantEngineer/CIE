@@ -18,5 +18,5 @@ pub use model::{
     EvidenceMethod, EvidenceRef, ExtractionBatch, Language, ProducerRef, Relationship,
     RelationshipKind, RuntimeMode, SourceSpan, SymbolId,
 };
-pub use revision::{ReadinessLevel, RevisionKind, RevisionRange, RevisionRef, TenantScope};
+pub use revision::{ReadinessLevel, RevisionKind, RevisionRange, RevisionRef, Stage, TenantScope};
 pub use search::{CandidateSource, ContextBundle, ContextItem, EmbeddingUse, InclusionReason};

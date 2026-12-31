@@ -17,6 +17,12 @@ mod syntax_facts;
 
 pub use rust::RustAdapter;
 
+/// Raise it when the same file would give other facts. Results made with another number are
+/// computed again (ADR 0021).
+pub const PARSER_NUMBER: &str = "1";
+/// The same for `Cargo.toml` and `Cargo.lock`.
+pub const MANIFEST_NUMBER: &str = "1";
+
 pub const DEFAULT_MAX_BYTES: usize = 8 * 1024 * 1024;
 pub const DEFAULT_MAX_TIME_MS: u64 = 2_000;
 pub const DEFAULT_MAX_NODES: usize = 200_000;
@@ -117,6 +123,8 @@ pub struct AdapterStats {
 pub struct AdapterOutput {
     pub batch: ExtractionBatch,
     pub degraded: bool,
+    /// The time limit stopped it, so another run may find more.
+    pub cut_short: bool,
     pub errors: Vec<String>,
     /// Input for a semantic provider; not part of the persisted batch.
     pub syntax: SyntaxFacts,

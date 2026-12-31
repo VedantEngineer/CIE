@@ -16,6 +16,8 @@ use cie_core::{
 };
 use std::collections::{BTreeMap, BTreeSet};
 
+/// Raise it when the same index would give other facts (ADR 0021).
+pub const RESOLVER_NUMBER: &str = "1";
 pub const HEURISTIC_PRODUCER: &str = "cie-semantic-heuristics";
 /// A name shared by more functions than this says nothing useful.
 const MAX_CANDIDATES: usize = 16;

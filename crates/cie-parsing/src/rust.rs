@@ -784,7 +784,11 @@ fn extract_rust(
             docs = std::mem::take(&mut extractor.docs);
             extractor.finish()
         }
-        Err(err) => extractor.finish().with_error(err.to_string()),
+        Err(err) => {
+            let mut out = extractor.finish().with_error(err.to_string());
+            out.cut_short = matches!(err, AdapterError::TimeLimit { .. });
+            out
+        }
     };
     out.syntax = crate::syntax_facts::collect(root, text);
     docs.sort_by_key(|doc| doc.start_byte);

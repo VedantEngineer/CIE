@@ -4,7 +4,7 @@
 use serde::{Deserialize, Serialize};
 
 /// Source files of one package.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PackageCoverage {
     /// Package directory, empty for the project root.
     pub directory: String,
@@ -13,7 +13,7 @@ pub struct PackageCoverage {
     pub indexed_files: u32,
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct IndexCoverage {
     /// Sorted by directory.
     pub packages: Vec<PackageCoverage>,

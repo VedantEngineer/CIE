@@ -275,7 +275,7 @@ async fn load_known_entities(
     Ok(out)
 }
 
-pub(crate) fn parse_entity_kind(value: &str) -> EntityKind {
+pub fn parse_entity_kind(value: &str) -> EntityKind {
     match value {
         "repository" => EntityKind::Repository,
         "package" => EntityKind::Package,
@@ -292,7 +292,7 @@ pub(crate) fn parse_entity_kind(value: &str) -> EntityKind {
     }
 }
 
-pub(crate) fn parse_relationship_kind(value: &str) -> RelationshipKind {
+pub fn parse_relationship_kind(value: &str) -> RelationshipKind {
     match value {
         "CONTAINS" => RelationshipKind::Contains,
         "DEFINES" => RelationshipKind::Defines,

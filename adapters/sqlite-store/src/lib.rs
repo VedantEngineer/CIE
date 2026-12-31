@@ -3,13 +3,17 @@
 //! Stores each project in one SQLite file (ADR 0022). All SQL for SQLite lives here.
 
 mod check;
+mod facts;
 mod folder;
+mod pack;
 mod project;
 mod revisions;
+mod snapshot;
 
 use cie_core::TenantScope;
 use cie_ingestion::IngestionError;
 use project::Project;
+pub use snapshot::Snapshot;
 use std::path::PathBuf;
 use std::sync::Arc;
 use thiserror::Error;

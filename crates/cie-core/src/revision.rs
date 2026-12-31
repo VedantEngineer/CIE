@@ -39,6 +39,25 @@ pub enum ReadinessLevel {
     IndexReady,
 }
 
+/// A step of indexing with a result of its own (ADR 0021).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Stage {
+    /// Structure, imports, dependencies and documents.
+    Syntax,
+    /// What a semantic index knows, such as calls.
+    Semantic,
+}
+
+impl Stage {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Syntax => "syntax",
+            Self::Semantic => "semantic",
+        }
+    }
+}
+
 /// A revision reference as supplied by callers. It is resolved to a concrete
 /// `RevisionId` once at query start.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]

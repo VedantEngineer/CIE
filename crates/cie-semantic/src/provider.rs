@@ -44,6 +44,10 @@ pub trait SemanticProvider: Send + Sync {
     /// Must be registered as a verifier for its facts to be accepted.
     fn id(&self) -> ProducerRef;
 
+    /// Everything that the result depends on besides CIE's own code, as named values in a
+    /// fixed order. Does not run the analysis.
+    fn inputs(&self, project: &[ProjectFile]) -> Result<Vec<(String, String)>, SemanticError>;
+
     fn analyze(
         &self,
         project: &[ProjectFile],
@@ -142,6 +146,29 @@ impl SemanticProvider for RustAnalyzerProvider {
     fn id(&self) -> ProducerRef {
         let version = format!("{}+{}", env!("CARGO_PKG_VERSION"), self.version);
         ProducerRef::new(RUST_ANALYZER_PRODUCER, version)
+    }
+
+    fn inputs(&self, project: &[ProjectFile]) -> Result<Vec<(String, String)>, SemanticError> {
+        let mentioned = mentioned_names(project);
+        let name = |path: &str| path.rsplit('/').next().unwrap_or_default().to_owned();
+        let read = project
+            .iter()
+            .filter(|file| is_code(file.path) || mentioned.contains(name(file.path).as_str()));
+        let mut out: Vec<(String, String)> = read
+            .map(|file| {
+                let hash = blake3::hash(file.bytes).to_hex().to_string();
+                (format!("file:{}", file.path), hash)
+            })
+            .collect();
+        out.sort();
+        let mut add = |name: &str, value: String| out.push((name.to_owned(), value));
+        add("indexer", self.id().to_string());
+        add("targets", self.targets.join(" "));
+        add("limits", format!("{:?}", self.limits));
+        for (name, value) in crate::computer::inputs(project, &self.limits) {
+            add(name, value);
+        }
+        Ok(out)
     }
 
     fn analyze(

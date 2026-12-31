@@ -1,11 +1,12 @@
 //! Bounded breadth-first traversal of one revision's graph (ADR 0017).
 
 use crate::graph::{GraphError, Result, parse_relationship_kind};
+use async_trait::async_trait;
 use cie_core::{
-    EntityKey, EvidenceGrade, RelationshipId, RelationshipKind, RevisionId, RuntimeMode,
-    SemanticCoverage, TenantScope,
+    EntityKey, EvidenceGrade, IndexCoverage, RelationshipId, RelationshipKind, RevisionId,
+    RuntimeMode, SemanticCoverage, TenantScope,
 };
-use sqlx::{Connection, PgConnection, PgPool, Row};
+use sqlx::{Connection, PgConnection, PgPool, Postgres, Row, Transaction};
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::{Duration, Instant};
 
@@ -212,10 +213,33 @@ const GRADES: [EvidenceGrade; 4] = [
     EvidenceGrade::Verified,
 ];
 
-struct Edge {
-    from: String,
-    other: String,
-    edge: TraversedEdge,
+/// A relationship seen from one of its ends.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FoundEdge {
+    pub from: EntityKey,
+    pub other: EntityKey,
+    pub edge: TraversedEdge,
+}
+
+/// One revision's graph, read in one state of the database.
+#[async_trait]
+pub trait GraphLevels: Send {
+    /// `None` when none was recorded.
+    async fn coverage(&mut self) -> Result<Option<IndexCoverage>>;
+
+    /// Those of `keys` that the revision has, sorted.
+    async fn present(&mut self, keys: &[EntityKey]) -> Result<Vec<EntityKey>>;
+
+    /// Relationships at the entities of `frontier`, in the order of `frontier`, for each
+    /// entity the best graded first and then by identifier, and at most `per_node` of them.
+    /// `None` when the time ran out.
+    async fn expand(
+        &mut self,
+        request: &TraversalRequest,
+        frontier: &[EntityKey],
+        per_node: usize,
+        deadline: Instant,
+    ) -> Result<Option<Vec<FoundEdge>>>;
 }
 
 fn is_timeout(error: &sqlx::Error) -> bool {
@@ -244,13 +268,14 @@ async fn expand(
     scope: &TenantScope,
     revision: &RevisionId,
     request: &TraversalRequest,
-    frontier: &[String],
-    per_node: i64,
+    frontier: &[EntityKey],
+    per_node: usize,
     deadline: Instant,
-) -> Result<Option<Vec<Edge>>> {
+) -> Result<Option<Vec<FoundEdge>>> {
     if !set_deadline(tx, deadline).await? {
         return Ok(None);
     }
+    let frontier: Vec<&str> = frontier.iter().map(EntityKey::as_str).collect();
     let kinds: Vec<&str> = request.kinds.iter().map(|k| k.as_str()).collect();
     let min_rank = i32::from(request.min_grade.rank());
     let rows = sqlx::query(EXPAND)
@@ -262,7 +287,7 @@ async fn expand(
         .bind(request.direction != Direction::Outgoing)
         .bind(kinds)
         .bind(min_rank)
-        .bind(per_node)
+        .bind(per_node as i64)
         .bind(request.runtime != RuntimeMode::Exclude)
         .bind(request.runtime != RuntimeMode::Only)
         .fetch_all(tx)
@@ -277,9 +302,9 @@ async fn expand(
         let rank: Option<i32> = row.try_get(5)?;
         let kind = parse_relationship_kind(&row.try_get::<String, _>(2)?);
         let grade = rank.and_then(|rank| GRADES.get(rank as usize).copied());
-        out.push(Edge {
-            from: row.try_get(0)?,
-            other: row.try_get(6)?,
+        out.push(FoundEdge {
+            from: EntityKey::from_raw(row.try_get::<String, _>(0)?),
+            other: EntityKey::from_raw(row.try_get::<String, _>(6)?),
             edge: TraversedEdge {
                 id: RelationshipId::from_raw(row.try_get::<String, _>(1)?),
                 grade: grade.filter(|_| !kind.is_runtime()),
@@ -292,8 +317,55 @@ async fn expand(
     Ok(Some(out))
 }
 
-/// Running out of time is not an error: what was found so far is returned and
-/// `Timeout` is reported.
+struct PostgresLevels<'a> {
+    tx: Transaction<'a, Postgres>,
+    scope: &'a TenantScope,
+    revision: &'a RevisionId,
+}
+
+#[async_trait]
+impl GraphLevels for PostgresLevels<'_> {
+    async fn coverage(&mut self) -> Result<Option<IndexCoverage>> {
+        crate::state::load_coverage(&mut self.tx, self.scope, self.revision).await
+    }
+
+    async fn present(&mut self, keys: &[EntityKey]) -> Result<Vec<EntityKey>> {
+        let keys: Vec<&str> = keys.iter().map(EntityKey::as_str).collect();
+        let found: Vec<String> = sqlx::query_scalar(
+            "SELECT entity_key FROM entity_version \
+             WHERE tenant_id = $1 AND project_id = $2 AND revision_id = $3 \
+             AND entity_key = ANY($4) ORDER BY entity_key",
+        )
+        .bind(self.scope.tenant_id.as_str())
+        .bind(self.scope.project_id.as_str())
+        .bind(self.revision.as_str())
+        .bind(keys)
+        .fetch_all(&mut *self.tx)
+        .await?;
+        Ok(found.into_iter().map(EntityKey::from_raw).collect())
+    }
+
+    async fn expand(
+        &mut self,
+        request: &TraversalRequest,
+        frontier: &[EntityKey],
+        per_node: usize,
+        deadline: Instant,
+    ) -> Result<Option<Vec<FoundEdge>>> {
+        let (scope, revision) = (self.scope, self.revision);
+        expand(
+            &mut self.tx,
+            scope,
+            revision,
+            request,
+            frontier,
+            per_node,
+            deadline,
+        )
+        .await
+    }
+}
+
 pub(crate) async fn traverse(
     pool: &PgPool,
     scope: &TenantScope,
@@ -312,12 +384,40 @@ pub(crate) async fn traverse(
     let mut tx = connection
         .begin_with("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY")
         .await?;
-
     crate::state::ensure_current(&mut tx, scope, revision).await?;
-    out.coverage = if !needs_index(request) {
+    let mut levels = PostgresLevels {
+        tx,
+        scope,
+        revision,
+    };
+    let out = walk(&mut levels, request, deadline).await?;
+    // Read only; nothing to commit.
+    match levels.tx.rollback().await {
+        Err(error) if !is_timeout(&error) => Err(GraphError::from(error)),
+        _ => Ok(out),
+    }
+}
+
+/// Walks the graph breadth first until nothing is left or a limit is reached. Running out of
+/// time is not an error: what was found so far is returned and `Timeout` is reported.
+pub async fn traverse_levels(
+    levels: &mut dyn GraphLevels,
+    request: &TraversalRequest,
+) -> Result<Traversal> {
+    let deadline = Instant::now() + request.limits.clamped().timeout;
+    walk(levels, request, deadline).await
+}
+
+async fn walk(
+    levels: &mut dyn GraphLevels,
+    request: &TraversalRequest,
+    deadline: Instant,
+) -> Result<Traversal> {
+    let limits = request.limits.clamped();
+    let coverage = if !needs_index(request) {
         SemanticCoverage::NotNeeded
     } else {
-        match crate::state::load_coverage(&mut tx, scope, revision).await? {
+        match levels.coverage().await? {
             None => SemanticCoverage::Unknown,
             Some(found) if found.is_complete() => SemanticCoverage::Complete,
             Some(found) => SemanticCoverage::Partial {
@@ -326,33 +426,25 @@ pub(crate) async fn traverse(
             },
         }
     };
+    let mut out = Traversal {
+        coverage,
+        ..Default::default()
+    };
 
-    let start: Vec<&str> = request.start.iter().map(|k| k.as_str()).collect();
-    let present: Vec<String> = sqlx::query_scalar(
-        "SELECT entity_key FROM entity_version \
-         WHERE tenant_id = $1 AND project_id = $2 AND revision_id = $3 AND entity_key = ANY($4) \
-         ORDER BY entity_key",
-    )
-    .bind(scope.tenant_id.as_str())
-    .bind(scope.project_id.as_str())
-    .bind(revision.as_str())
-    .bind(start)
-    .fetch_all(&mut *tx)
-    .await?;
-
-    let found: BTreeSet<&str> = present.iter().map(String::as_str).collect();
-    let is_missing = |key: &&EntityKey| !found.contains(key.as_str());
+    let present = levels.present(&request.start).await?;
+    let found: BTreeSet<&EntityKey> = present.iter().collect();
+    let is_missing = |key: &&EntityKey| !found.contains(key);
     out.missing_start = request.start.iter().filter(is_missing).cloned().collect();
 
     let max_nodes = limits.max_nodes as usize;
     if present.len() > max_nodes {
         out.limits_hit.insert(TraversalLimit::Nodes);
     }
-    let mut frontier: Vec<String> = present.into_iter().take(max_nodes).collect();
-    let mut seen: BTreeSet<String> = frontier.iter().cloned().collect();
+    let mut frontier: Vec<EntityKey> = present.into_iter().take(max_nodes).collect();
+    let mut seen: BTreeSet<EntityKey> = frontier.iter().cloned().collect();
     let mut edges: BTreeSet<RelationshipId> = BTreeSet::new();
-    let node = |key: &String, depth| TraversedNode {
-        key: EntityKey::from_raw(key.clone()),
+    let node = |key: &EntityKey, depth| TraversedNode {
+        key: key.clone(),
         depth,
     };
     out.nodes.extend(frontier.iter().map(|key| node(key, 0)));
@@ -360,11 +452,10 @@ pub(crate) async fn traverse(
     let mut depth = 0;
     while !frontier.is_empty() {
         // One more than allowed tells whether something was left out.
-        let per_node = i64::from(limits.max_fan_out) + 1;
-        let found = expand(
-            &mut tx, scope, revision, request, &frontier, per_node, deadline,
-        )
-        .await?;
+        let per_node = limits.max_fan_out as usize + 1;
+        let found = levels
+            .expand(request, &frontier, per_node, deadline)
+            .await?;
         let Some(found) = found else {
             out.limits_hit.insert(TraversalLimit::Timeout);
             break;
@@ -372,9 +463,9 @@ pub(crate) async fn traverse(
         // The level after the last is read only to see whether anything is there.
         let last = depth == limits.max_depth;
         depth += 1;
-        let mut used: BTreeMap<String, u32> = BTreeMap::new();
+        let mut used: BTreeMap<EntityKey, u32> = BTreeMap::new();
         let mut next = Vec::new();
-        for Edge { from, other, edge } in found {
+        for FoundEdge { from, other, edge } in found {
             if last {
                 if edges.contains(&edge.id) {
                     continue;
@@ -406,9 +497,5 @@ pub(crate) async fn traverse(
         }
         frontier = next;
     }
-    // Read only; nothing to commit.
-    match tx.rollback().await {
-        Err(error) if !is_timeout(&error) => Err(GraphError::from(error)),
-        _ => Ok(out),
-    }
+    Ok(out)
 }

@@ -1,11 +1,14 @@
 //! The check of a whole file (ADR 0022, section 12), as far as its tables exist.
 
-use crate::Result;
+use crate::pack::Place;
 use crate::project::{Project, hex};
 use crate::revisions::load_files;
+use crate::snapshot::load_set;
+use crate::{Result, StoreError};
+use cie_core::{ArtifactId, Stage};
 use cie_ingestion::RepositoryId;
 use cie_ingestion::ids::{artifact_id, content_hash};
-use sqlx::Row;
+use sqlx::{Row, SqliteConnection};
 
 pub async fn check(project: &Project) -> Result<Vec<String>> {
     let mut transaction = project.read().await?;
@@ -66,5 +69,93 @@ pub async fn check(project: &Project) -> Result<Vec<String>> {
             Err(error) => found.push(format!("revision {id}: {error}")),
         }
     }
+
+    for (sql, text) in RULES {
+        let broken: i64 = sqlx::query_scalar(*sql)
+            .fetch_one(&mut *transaction)
+            .await?;
+        if broken > 0 {
+            found.push(format!("{broken} {text}"));
+        }
+    }
+    let sets: Vec<i64> = sqlx::query_scalar("SELECT set_no FROM fact_set")
+        .fetch_all(&mut *transaction)
+        .await?;
+    for set in sets {
+        if let Err(error) = check_set(&mut transaction, set).await {
+            found.push(format!("fact set {set}: {error}"));
+        }
+    }
     Ok(found)
+}
+
+/// Each counts rows that must not exist.
+const RULES: &[(&str, &str)] = &[
+    (
+        "SELECT count(*) FROM set_relationship r WHERE r.kind_no NOT IN (SELECT kind_no FROM kind)",
+        "relationships have an unknown kind",
+    ),
+    (
+        "SELECT count(*) FROM fact_set WHERE artifact_no NOT IN (SELECT artifact_no FROM artifact)",
+        "fact sets name no file",
+    ),
+    (
+        "SELECT count(*) FROM (SELECT 1 FROM result r JOIN result_set l USING (result_no) \
+         JOIN set_entity s USING (set_no) WHERE r.stage = 0 \
+         GROUP BY r.result_no, s.entity_no HAVING count(*) > 1)",
+        "entities stand in two sets of one revision",
+    ),
+    (
+        "SELECT count(*) FROM result r JOIN result_set l USING (result_no) \
+         JOIN fact_set f USING (set_no) WHERE f.stage <> r.stage",
+        "sets belong to another stage than their result",
+    ),
+    (
+        "SELECT count(*) FROM result r JOIN result_set l USING (result_no) \
+         JOIN fact_set f USING (set_no) WHERE f.artifact_no IS NOT NULL AND NOT EXISTS \
+         (SELECT 1 FROM manifest m WHERE m.revision_no = r.revision_no \
+          AND m.artifact_no = f.artifact_no)",
+        "sets belong to a file that is not in the revision",
+    ),
+    (
+        "SELECT count(*) FROM result r WHERE r.stage = 1 AND NOT EXISTS (SELECT 1 FROM result s \
+         WHERE s.revision_no = r.revision_no AND s.stage = 0 AND s.code = r.code)",
+        "semantic results do not fit their syntax result",
+    ),
+    (
+        "WITH known AS (SELECT r.revision_no, s.entity_no FROM result r \
+         JOIN result_set l USING (result_no) JOIN set_entity s USING (set_no) WHERE r.stage = 0) \
+         SELECT count(*) FROM result r JOIN result_set l USING (result_no) \
+         JOIN set_relationship x USING (set_no) \
+         WHERE (r.revision_no, x.source_no) NOT IN known \
+         OR (r.revision_no, x.target_no) NOT IN known",
+        "relationships lead to an entity that is not in the revision",
+    ),
+];
+
+/// Reads a set back and compares its hash.
+async fn check_set(connection: &mut SqliteConnection, set_no: i64) -> Result<()> {
+    let sql = "SELECT f.hash, f.stage, a.id, a.path FROM fact_set f \
+               LEFT JOIN artifact a USING (artifact_no) WHERE f.set_no = ?";
+    let row = sqlx::query(sql)
+        .bind(set_no)
+        .fetch_one(&mut *connection)
+        .await?;
+    let hash = hex(row.try_get(0)?);
+    let stage = match row.try_get::<i64, _>(1)? {
+        0 => Stage::Syntax,
+        _ => Stage::Semantic,
+    };
+    let place = match row.try_get::<Option<&[u8]>, _>(2)? {
+        Some(id) => Some(Place {
+            artifact: ArtifactId::from_raw(hex(id)),
+            path: row.try_get(3)?,
+        }),
+        None => None,
+    };
+    let set = load_set(connection, set_no, place).await?;
+    if set.hash(stage) != hash {
+        return Err(StoreError::Damaged("its facts have changed".into()));
+    }
+    Ok(())
 }

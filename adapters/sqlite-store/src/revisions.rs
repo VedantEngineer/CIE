@@ -96,7 +96,10 @@ async fn artifact_no(
     Ok(insert.fetch_one(connection).await?)
 }
 
-async fn revision_no(connection: &mut SqliteConnection, id: &RevisionId) -> Result<Option<i64>> {
+pub(crate) async fn revision_no(
+    connection: &mut SqliteConnection,
+    id: &RevisionId,
+) -> Result<Option<i64>> {
     let sql = "SELECT revision_no FROM revision WHERE id = ?";
     let query = sqlx::query_scalar(sql).bind(bytes(id.as_str())?);
     Ok(query.fetch_optional(connection).await?)
@@ -145,6 +148,12 @@ async fn insert_revision(
     Ok(revision)
 }
 
+/// Milliseconds since 1970.
+pub(crate) fn now() -> i64 {
+    let now = SystemTime::now().duration_since(UNIX_EPOCH);
+    now.map_or(0, |now| now.as_millis() as i64)
+}
+
 /// Adds a move only if it says something new.
 async fn move_reference(
     connection: &mut SqliteConnection,
@@ -168,7 +177,6 @@ async fn move_reference(
             return Ok(false);
         }
     }
-    let now = SystemTime::now().duration_since(UNIX_EPOCH);
     let sql = "INSERT INTO reference_move (reference, number, revision_no, saved, base, rules, time) \
                VALUES (?, ?, ?, ?, 0, ?, ?)";
     sqlx::query(sql)
@@ -177,7 +185,7 @@ async fn move_reference(
         .bind(revision)
         .bind(request.saved)
         .bind(rules)
-        .bind(now.map_or(0, |now| now.as_millis() as i64))
+        .bind(now())
         .execute(connection)
         .await?;
     Ok(true)

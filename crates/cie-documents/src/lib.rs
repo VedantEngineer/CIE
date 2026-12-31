@@ -59,6 +59,9 @@ pub struct Section {
     pub documents: Option<EntityKey>,
 }
 
+/// Raise it when the same document would give other sections or links (ADR 0021).
+pub const READER_NUMBER: &str = "1";
+
 /// Reads one kind of document.
 pub trait DocumentAdapter: Send + Sync {
     fn accepts(&self, path: &str) -> bool;

@@ -490,8 +490,10 @@ name = "cie-graph-integration"
 version = "0.1.0"
 dependencies = [
  "async-trait",
+ "blake3",
  "cie-core",
  "cie-documents",
+ "cie-entities",
  "cie-evidence",
  "cie-graph",
  "cie-indexing",
@@ -500,6 +502,7 @@ dependencies = [
  "cie-relationships",
  "cie-retrieval",
  "cie-semantic",
+ "cie-sqlite-store",
  "cie-sync",
  "serde",
  "serde_json",
@@ -620,12 +623,14 @@ version = "0.1.0"
 name = "cie-semantic"
 version = "0.1.0"
 dependencies = [
+ "blake3",
  "cie-core",
  "libc",
  "prost",
  "serde_json",
  "tempfile",
  "thiserror 2.0.21",
+ "toml",
  "windows-sys 0.61.2",
 ]
 
@@ -636,7 +641,11 @@ dependencies = [
  "async-trait",
  "blake3",
  "cie-core",
+ "cie-graph",
  "cie-ingestion",
+ "cie-sync",
+ "serde",
+ "serde_json",
  "sqlx",
  "tempfile",
  "thiserror 2.0.21",
@@ -647,12 +656,20 @@ dependencies = [
 name = "cie-sync"
 version = "0.1.0"
 dependencies = [
+ "async-trait",
  "cie-core",
  "cie-documents",
+ "cie-entities",
+ "cie-evidence",
+ "cie-graph",
  "cie-indexing",
  "cie-ingestion",
  "cie-parsing",
+ "cie-relationships",
  "cie-semantic",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
 ]
 
 [[package]]

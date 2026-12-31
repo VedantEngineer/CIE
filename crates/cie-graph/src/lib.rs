@@ -9,12 +9,13 @@ mod traversal;
 
 pub use graph::{
     GraphCommitStats, GraphError, GraphStore, PostgresGraphStore, filter_relationships,
+    parse_entity_kind, parse_relationship_kind,
 };
-pub use lookup::{EntityInfo, NameMatch, PathInfo};
+pub use lookup::{EntityInfo, GraphNames, NameMatch, PathInfo, find_entities, find_paths};
 pub use state::GRAPH_MODEL_VERSION;
 pub use traversal::{
-    Direction, Traversal, TraversalLimit, TraversalLimits, TraversalRequest, TraversedEdge,
-    TraversedNode,
+    Direction, FoundEdge, GraphLevels, Traversal, TraversalLimit, TraversalLimits,
+    TraversalRequest, TraversedEdge, TraversedNode, traverse_levels,
 };
 
 use graph::{ROWS_PER_STATEMENT, analyze_if_new, column};

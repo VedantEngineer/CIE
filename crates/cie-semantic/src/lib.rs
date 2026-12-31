@@ -1,4 +1,4 @@
-﻿#![deny(unsafe_code)]
+#![deny(unsafe_code)]
 
 //! Semantic indexers for CIE (Phase 3): runs them and grades what they report.
 //!
@@ -6,6 +6,7 @@
 //! on Windows) is confined to the single small module `process::sys`, which opts
 //! back into `unsafe_code` locally and is exercised by `process` tests.
 
+mod computer;
 pub mod process;
 pub mod provider;
 pub mod resolve;
@@ -13,5 +14,6 @@ pub mod scip;
 
 pub use provider::{ProjectFile, RustAnalyzerProvider, SemanticError, SemanticProvider};
 pub use resolve::{
-    SemanticFile, SemanticInput, SemanticOutput, SemanticStats, index_coverage, resolve,
+    RESOLVER_NUMBER, SemanticFile, SemanticInput, SemanticOutput, SemanticStats, index_coverage,
+    resolve,
 };
