@@ -175,7 +175,7 @@ fn read_move(row: &SqliteRow) -> Result<ReferenceMove> {
     })
 }
 
-async fn newest_move(
+pub(crate) async fn newest_move(
     connection: &mut SqliteConnection,
     reference: &RevisionRef,
 ) -> Result<Option<ReferenceMove>> {
@@ -210,8 +210,13 @@ pub(crate) async fn move_reference(
         .bind(bytes(&next.rules)?)
         .bind(now())
         .bind(bytes(next.revision_id.as_str())?)
-        .execute(connection)
+        .execute(&mut *connection)
         .await?;
+    // Whoever comes back to a state wants it to be tried again.
+    let sql = "DELETE FROM attempt WHERE state = 2 \
+               AND revision_no = (SELECT revision_no FROM revision WHERE id = ?)";
+    let query = sqlx::query(sql).bind(bytes(next.revision_id.as_str())?);
+    query.execute(connection).await?;
     Ok(true)
 }
 

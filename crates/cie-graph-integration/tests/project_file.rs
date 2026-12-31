@@ -12,8 +12,8 @@ use cie_graph::{
     Direction, Traversal, TraversalRequest, find_entities, find_paths, traverse_levels,
 };
 use cie_indexing::{
-    Embedding, EmbeddingProvider, HashingEmbedding, MemoryVectorStore, RevisionChunk, SpaceId,
-    VectorSearch, VectorStore, Words,
+    Embedding, EmbeddingProvider, HashingEmbedding, MemoryVectorStore, SpaceId, VectorSearch,
+    VectorStore,
 };
 use cie_ingestion::{
     ChangeSet, IngestRules, LocalFilesystemConnector, SourceConnector, SourceRef, accept_state,
@@ -26,7 +26,7 @@ use cie_sqlite_store::SqliteStore;
 use cie_sync::{
     CheckInput, FactRecord, Indexer, Outcome, ProjectSettings, Settings, SyncStore, check,
 };
-use common::file::{During, Guesses, scope};
+use common::file::{During, Everything, Guesses, scope};
 use sqlx::{ConnectOptions, Connection};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -220,15 +220,6 @@ impl Bench {
     }
 }
 
-/// Everything that a revision holds.
-#[derive(Debug, PartialEq)]
-struct Everything {
-    facts: ExtractionBatch,
-    chunks: Vec<RevisionChunk>,
-    words: BTreeMap<String, Words>,
-    vectors: BTreeMap<String, Vec<f32>>,
-}
-
 /// What a full index of the present folder gives: another file that knows nothing else.
 async fn fresh(bench: &Bench) -> Everything {
     let other = Bench {
@@ -253,18 +244,7 @@ fn uuid() -> String {
 }
 
 async fn everything(bench: &Bench, revision: &RevisionId) -> Everything {
-    let snapshot = bench.store.snapshot(&bench.scope, revision).await.unwrap();
-    let mut snapshot = snapshot.unwrap();
-    let chunks = snapshot.chunks().await.unwrap();
-    let texts: Vec<&str> = chunks.iter().map(|chunk| chunk.text.as_str()).collect();
-    let vectors = snapshot.vectors(&HashingEmbedding.space()).await.unwrap();
-    assert!(texts.iter().all(|text| vectors.contains_key(*text)));
-    Everything {
-        facts: snapshot.facts().await.unwrap(),
-        words: snapshot.words(&texts).await.unwrap(),
-        chunks,
-        vectors,
-    }
+    Everything::of(&bench.store, &bench.scope, revision).await
 }
 
 #[tokio::test]

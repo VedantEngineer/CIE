@@ -1,6 +1,7 @@
 //! From the files of one revision to its facts. Computes everything, whatever was indexed
 //! before (ADR 0021).
 
+use crate::memory::Memory;
 use cie_core::ids::{derive_artifact_id, derive_entity_key};
 use cie_core::syntax::SyntaxFacts;
 use cie_core::{
@@ -54,6 +55,18 @@ impl Project {
         files: Vec<(String, Vec<u8>)>,
         limits: ParseLimits,
     ) -> Self {
+        Self::with_memory(scope, revision, files, limits, &Memory::default())
+    }
+
+    /// Takes from `memory` what the same files showed before, and adds what it reads.
+    pub(crate) fn with_memory(
+        scope: TenantScope,
+        revision: RevisionId,
+        files: Vec<(String, Vec<u8>)>,
+        limits: ParseLimits,
+        memory: &Memory,
+    ) -> Self {
+        memory.begin();
         let project = scope.project_id.clone();
         let id =
             |path: &str, bytes: &[u8]| derive_artifact_id(&project, path, &content_hash(bytes));
@@ -98,18 +111,28 @@ impl Project {
         let mut imports = Vec::new();
         for (path, bytes) in files.iter().filter(|(path, _)| path.ends_with(".rs")) {
             let artifact_id = id(path, bytes);
-            let source = SourceArtifact {
-                id: artifact_id.clone(),
-                project_relative_path: path.clone(),
-                content_hash: content_hash(bytes),
-                bytes: bytes.clone(),
-                language: Language::rust(),
-            };
-            let out = match adapter.extract(&source, &ctx) {
-                Ok(out) => out,
-                Err(error) => {
-                    gaps.push(error.in_file(path));
-                    continue;
+            let hash = content_hash(bytes);
+            let key = Memory::key(&ctx, path, &hash);
+            let out = match memory.recall(&key, &revision) {
+                Some(out) => out,
+                None => {
+                    let source = SourceArtifact {
+                        id: artifact_id.clone(),
+                        project_relative_path: path.clone(),
+                        content_hash: hash,
+                        bytes: bytes.clone(),
+                        language: Language::rust(),
+                    };
+                    match adapter.extract(&source, &ctx) {
+                        Ok(out) => {
+                            memory.keep(key, &out);
+                            out
+                        }
+                        Err(error) => {
+                            gaps.push(error.in_file(path));
+                            continue;
+                        }
+                    }
                 }
             };
             gaps.extend(out.errors);

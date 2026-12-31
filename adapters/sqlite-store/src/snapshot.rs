@@ -174,7 +174,7 @@ async fn stop_at(transaction: &mut Transaction<'static, Sqlite>, end: Instant) -
     Ok(())
 }
 
-struct Results {
+pub(crate) struct Results {
     revision: i64,
     syntax: (i64, StageResult),
     semantic: Option<(i64, StageResult)>,
@@ -207,7 +207,7 @@ impl Results {
 
 /// The results of a revision that may answer, or the first needed stage without one. They
 /// were made with the present numbers and fit together.
-async fn results(
+pub(crate) async fn results(
     transaction: &mut Transaction<'static, Sqlite>,
     revision: i64,
     needed: &Needed,

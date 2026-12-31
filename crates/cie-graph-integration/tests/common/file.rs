@@ -5,7 +5,9 @@ use cie_core::{
     Content, EntityKey, ExtractionBatch, IndexCoverage, Known, ProducerRef, RevisionId,
     RevisionRef, Sorted, Stage, TenantScope,
 };
-use cie_indexing::{Chunk, EmbeddingProvider, embed_missing};
+use cie_indexing::{
+    Chunk, EmbeddingProvider, HashingEmbedding, RevisionChunk, VectorSearch, Words, embed_missing,
+};
 use cie_ingestion::ids::artifact_id;
 use cie_ingestion::{
     IngestRules, LocalFilesystemConnector, RevisionStore, SourceConnector, SourceRef, accept_state,
@@ -62,6 +64,11 @@ impl Guesses {
         *changed = Known::Value(time + Duration::from_secs(1));
     }
 
+    /// Finds the computer as `other` does.
+    pub fn like(&self, other: &Self) {
+        *self.computer.lock().unwrap() = other.computer.lock().unwrap().clone();
+    }
+
     fn look(&self, files: Sorted<String, Content>, forced_runs: u64) -> Observation {
         let input = SemanticInput {
             files,
@@ -99,7 +106,8 @@ impl SemanticProvider for Guesses {
 
     fn analyze(&self, _: &SemanticInput) -> Result<Vec<Index>, SemanticError> {
         self.runs.fetch_add(1, Ordering::Relaxed);
-        if let Some(during) = self.during.lock().unwrap().take() {
+        let during = self.during.lock().unwrap().take();
+        if let Some(during) = during {
             during(self);
         }
         Ok(Vec::new())
@@ -143,6 +151,26 @@ pub async fn accept(
     let accepted = accept_state(store, s, &state, &IngestRules::default(), true).await?;
     let files = state.files.into_iter().map(|f| (f.path, f.bytes));
     Ok((accepted.revision_id, files.collect()))
+}
+
+/// Accepts a folder as the files of a commit.
+pub async fn accept_commit(
+    store: &SqliteStore,
+    s: &TenantScope,
+    root: &Path,
+    sha: &str,
+) -> AnyResult<RevisionId> {
+    let source = SourceRef::LocalFilesystem {
+        name: "project".into(),
+        root: root.to_path_buf(),
+        workspace_id: "project".into(),
+    };
+    let mut state = LocalFilesystemConnector::default()
+        .collect(s, &source)
+        .await?;
+    state.reference = RevisionRef::Git { sha: sha.into() };
+    let accepted = accept_state(store, s, &state, &IngestRules::default(), true).await?;
+    Ok(accepted.revision_id)
 }
 
 fn hash(text: &str) -> String {
@@ -212,6 +240,7 @@ pub async fn publish(
             code: Some(hash("code")),
             texts: is_syntax.then(|| hash("texts")),
             is_final: false,
+            outdated: false,
             permissions: settings.permissions.fingerprint(stage),
             coverage: StageCoverage {
                 gaps: Vec::new(),
@@ -245,9 +274,36 @@ pub async fn publish_vectors(
         code: None,
         texts: Some(hash("texts")),
         is_final: false,
+        outdated: false,
         permissions: None,
         coverage: StageCoverage::default(),
     };
     SyncStore::publish_vectors(store, s, revision, &space, &result).await?;
     Ok(store.truncated_chunks(s, revision, &space).await?.len())
+}
+
+/// Everything that a revision holds.
+#[derive(Debug, PartialEq)]
+pub struct Everything {
+    pub facts: ExtractionBatch,
+    chunks: Vec<RevisionChunk>,
+    words: BTreeMap<String, Words>,
+    vectors: BTreeMap<String, Vec<f32>>,
+}
+
+impl Everything {
+    pub async fn of(store: &SqliteStore, s: &TenantScope, revision: &RevisionId) -> Self {
+        let snapshot = store.snapshot(s, revision).await.unwrap();
+        let mut snapshot = snapshot.unwrap();
+        let chunks = snapshot.chunks().await.unwrap();
+        let texts: Vec<&str> = chunks.iter().map(|chunk| chunk.text.as_str()).collect();
+        let vectors = snapshot.vectors(&HashingEmbedding.space()).await.unwrap();
+        assert!(texts.iter().all(|text| vectors.contains_key(*text)));
+        Self {
+            facts: snapshot.facts().await.unwrap(),
+            words: snapshot.words(&texts).await.unwrap(),
+            chunks,
+            vectors,
+        }
+    }
 }

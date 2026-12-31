@@ -4,12 +4,15 @@ use crate::facts::CheckedFacts;
 use crate::index::numbers;
 use async_trait::async_trait;
 use cie_core::{
-    ChunkId, Evidence, Fingerprint, Gap, IndexCoverage, Relationship, RevisionId, Stage,
-    TenantScope,
+    ChunkId, Evidence, Fingerprint, Gap, IndexCoverage, Relationship, RevisionId, RevisionRef,
+    Stage, StageState, TenantScope,
 };
 use cie_evidence::Permissions;
 use cie_indexing::{EmbeddingProvider, SpaceId, SpaceStatus, VectorStore};
 use serde::{Deserialize, Serialize};
+use std::any::Any;
+use std::collections::BTreeSet;
+use std::time::Duration;
 use thiserror::Error;
 
 #[derive(Debug, Error)]
@@ -59,6 +62,8 @@ pub struct StageResult {
     /// Whether the same input would give the same again (ADR 0024, section 4). If not, the
     /// result answers, but its stage is still to be run, and no other revision may use it.
     pub is_final: bool,
+    /// Something on the computer has changed since, so another run would find other facts.
+    pub outdated: bool,
     /// Fingerprint of the permissions of its stage. `None` for vectors, which hold no evidence.
     /// A result with others than the project has now answers nothing.
     pub permissions: Option<String>,
@@ -125,8 +130,145 @@ pub trait ProjectSettings: Send + Sync {
     ) -> StoreResult<Settings>;
 }
 
+/// What the last attempt of a stage without an up-to-date result came to.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Attempt {
+    pub state: StageState,
+    /// Names everything that the attempt depended on, if that was known.
+    pub input: Option<String>,
+    /// How often it was started with this input without coming to an end.
+    pub starts: u32,
+}
+
+/// A workspace, as far as it matters for what runs next.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WorkspaceDue {
+    pub reference: String,
+    /// Of its newest move.
+    pub number: u64,
+    pub newest: RevisionId,
+    /// The newest saved one. Only for this one are all stages due.
+    pub saved: Option<RevisionId>,
+    /// The newest saved one that has a syntax result.
+    pub ready_saved: Option<RevisionId>,
+    /// The one that answers questions about calls.
+    pub answers_calls: Option<RevisionId>,
+    /// Milliseconds since 1970, of the first saved state after the last one with calls.
+    pub waiting_since: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Requested {
+    pub revision: RevisionId,
+    pub stage: Stage,
+    /// Else it belongs to workspaces only, and its stages run only as long as it is current.
+    pub of_a_commit: bool,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Due {
+    /// The number of the settings.
+    pub settings: i64,
+    /// The one that has waited longest comes first.
+    pub workspaces: Vec<WorkspaceDue>,
+    pub requested: Vec<Requested>,
+    /// Which of all these revisions have a syntax result that may answer.
+    pub ready: BTreeSet<RevisionId>,
+}
+
+/// While it exists, no other program runs the stages of the project.
+pub struct Lead(#[allow(dead_code, reason = "only its end matters")] Box<dyn Any + Send + Sync>);
+
+impl Lead {
+    pub fn new(lock: impl Any + Send + Sync) -> Self {
+        Self(Box::new(lock))
+    }
+}
+
+#[async_trait]
+pub trait Watch: Send {
+    /// Whether anybody has stored something since the last call.
+    async fn changed(&mut self) -> StoreResult<bool>;
+}
+
+/// The part of the project file with the newest writes, see ADR 0022, section 3.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Log {
+    pub is_empty: bool,
+    pub bytes: u64,
+}
+
 #[async_trait]
 pub trait SyncStore: VectorStore {
+    /// `None` if another program runs the stages, or if the project does not exist yet.
+    async fn lead(&self, scope: &TenantScope) -> StoreResult<Option<Lead>>;
+
+    /// Settles what a program left that was killed. Only for whoever has the `Lead`. A stage
+    /// that was running is requested again, but has failed if this happened twice.
+    async fn recover(&self, scope: &TenantScope) -> StoreResult<()>;
+
+    /// Takes back what is still running, before the program ends.
+    async fn release(&self, scope: &TenantScope) -> StoreResult<()>;
+
+    async fn watch(&self, scope: &TenantScope) -> StoreResult<Box<dyn Watch>>;
+
+    async fn due(&self, scope: &TenantScope) -> StoreResult<Due>;
+
+    /// Asks for all stages of the present state of a reference, also for those that have failed
+    /// or whose result is not final. For a workspace this counts as saving.
+    async fn request(
+        &self,
+        scope: &TenantScope,
+        reference: &RevisionRef,
+    ) -> StoreResult<RevisionId>;
+
+    async fn attempt(
+        &self,
+        scope: &TenantScope,
+        revision: &RevisionId,
+        stage: Stage,
+    ) -> StoreResult<Option<Attempt>>;
+
+    /// Notes that a stage begins, before its first step.
+    async fn begin(
+        &self,
+        scope: &TenantScope,
+        revision: &RevisionId,
+        stage: Stage,
+        input: &str,
+    ) -> StoreResult<()>;
+
+    /// Touches no result.
+    async fn fail(
+        &self,
+        scope: &TenantScope,
+        revision: &RevisionId,
+        stage: Stage,
+        input: Option<&str>,
+        reason: &str,
+    ) -> StoreResult<()>;
+
+    /// Forgets the attempt, because the stage has what it needs.
+    async fn finish(
+        &self,
+        scope: &TenantScope,
+        revision: &RevisionId,
+        stage: Stage,
+    ) -> StoreResult<()>;
+
+    /// Marks the semantic result of a revision, or removes the mark. The mark stays on a result
+    /// that is not final.
+    async fn mark_outdated(
+        &self,
+        scope: &TenantScope,
+        revision: &RevisionId,
+        outdated: bool,
+    ) -> StoreResult<()>;
+
+    /// Moves the newest writes to their place, and waits at most this long for questions that
+    /// still read. Nobody can write meanwhile. Without any wait it only looks.
+    async fn empty_log(&self, scope: &TenantScope, wait: Duration) -> StoreResult<Log>;
+
     async fn settings(&self, scope: &TenantScope) -> StoreResult<Settings>;
 
     /// The result of the syntax or the semantic stage.

@@ -21,6 +21,7 @@ pub struct Project {
     scope: TenantScope,
     writer: SqlitePool,
     readers: SqlitePool,
+    paths: Paths,
     /// Says to other programs that the project is open. Dropped after the connections.
     _open: File,
 }
@@ -160,6 +161,7 @@ impl Project {
             scope: scope.clone(),
             writer: pool(&paths, false),
             readers: pool(&paths, true),
+            paths,
             _open: open,
         };
         project.read().await?;
@@ -209,6 +211,16 @@ impl Project {
 
     pub fn scope(&self) -> &TenantScope {
         &self.scope
+    }
+
+    pub fn paths(&self) -> &Paths {
+        &self.paths
+    }
+
+    /// A connection of its own, for what must not share one.
+    pub async fn connect(&self, wait: Duration) -> Result<SqliteConnection> {
+        let options = options(&self.paths).busy_timeout(wait);
+        Ok(SqliteConnection::connect_with(&options).await?)
     }
 
     pub async fn close(&self) {

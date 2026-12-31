@@ -1,7 +1,8 @@
 //! Runs the stages of one revision, one after another.
 
-use crate::facts::{CheckInput, NORMALISER_NUMBER, SET_FORMAT, check, signers};
+use crate::facts::{CheckInput, CheckedFacts, NORMALISER_NUMBER, SET_FORMAT, check, signers};
 use crate::input::{BuiltOnTexts, SyntaxInput, VectorInput};
+use crate::memory::Memory;
 use crate::project::Project;
 use crate::store::{Settings, StageCoverage, StageInput, StageResult, StoreError, SyncStore};
 use cie_core::ids::derive_artifact_id;
@@ -78,7 +79,7 @@ pub struct Indexer<'a, S> {
 }
 
 /// Every component of a stage needs a permission. If one has none, the stage does not run.
-fn require(
+pub(crate) fn require(
     permissions: &Permissions,
     stage: Stage,
     indexer: Option<&str>,
@@ -140,41 +141,54 @@ pub fn numbers(stage: Stage) -> String {
     parts.join(" ")
 }
 
+/// What the syntax stage reads of a revision, and what the later stages need of it.
+pub(crate) struct Prepared {
+    pub project: Project,
+    chunks: Vec<Chunk>,
+    ids: BTreeMap<String, ArtifactId>,
+    known: BTreeMap<EntityKey, Entity>,
+    texts: BTreeMap<String, String>,
+    /// Fingerprints of what the later stages are built on.
+    pub code: String,
+    pub all_texts: String,
+}
+
+impl Prepared {
+    pub fn fits(&self, syntax: &StageResult) -> bool {
+        let found = (Some(&self.code), Some(&self.all_texts));
+        (syntax.code.as_ref(), syntax.texts.as_ref()) == found
+    }
+}
+
+/// Path and content of every file of a revision.
+pub(crate) type Files = Vec<(String, Vec<u8>)>;
+
+pub(crate) fn syntax_input(revision: &RevisionId) -> StageInput {
+    let input = SyntaxInput {
+        revision: revision.clone(),
+    };
+    StageInput::of(Stage::Syntax, &input)
+}
+
+/// Whether a result was made with the present permissions, and another run would find the same.
+pub(crate) fn is_settled(result: &StageResult, permissions: &Permissions, stage: Stage) -> bool {
+    result.is_final && result.permissions == permissions.fingerprint(stage)
+}
+
 impl<S: SyncStore + RevisionStore> Indexer<'_, S> {
     pub async fn index(
         &self,
         scope: &TenantScope,
         revision: &RevisionId,
     ) -> Result<IndexReport, SyncError> {
-        let listed = RevisionStore::files(self.store, scope, revision).await?;
-        let listed = listed.ok_or_else(|| SyncError::UnknownRevision(revision.clone()))?;
         // Read before everything else, because whoever changes them wants this run to know.
         let settings = self.store.settings(scope).await?;
-        let syntax_input = StageInput::of(
-            Stage::Syntax,
-            &SyntaxInput {
-                revision: revision.clone(),
-            },
-        );
+        let (files, ids) = self.files(scope, revision).await?;
         let permissions = &settings.permissions;
         require(permissions, Stage::Syntax, None)?;
-        let permitted = |result: &StageResult, stage| {
-            result.is_final && result.permissions == permissions.fingerprint(stage)
-        };
-        let present = self.store.result(scope, revision, Stage::Syntax).await?;
-        let present = present
-            .filter(|result| result.input == syntax_input && permitted(result, Stage::Syntax));
+        let present = self.settled_syntax(scope, revision, permissions).await?;
         let semantic = self.store.result(scope, revision, Stage::Semantic).await?;
-        let semantic = semantic.filter(|result| permitted(result, Stage::Semantic));
-
-        let mut files = Vec::with_capacity(listed.files().len());
-        let mut ids = BTreeMap::new();
-        for file in listed.files() {
-            let bytes = self.store.content(scope, &file.content_hash).await?;
-            let id = derive_artifact_id(&scope.project_id, &file.path, &file.content_hash);
-            ids.insert(file.path.clone(), id);
-            files.push((file.path.clone(), bytes));
-        }
+        let semantic = semantic.filter(|one| is_settled(one, permissions, Stage::Semantic));
         // Asked here only if it can save all work. Else the syntax stage need not wait for it.
         let mut observed = None;
         if let (Some(syntax), Some(semantic)) = (&present, &semantic)
@@ -183,9 +197,7 @@ impl<S: SyncStore + RevisionStore> Indexer<'_, S> {
                 .present_vectors(scope, revision, syntax.texts.as_deref())
                 .await?
         {
-            let before = self
-                .provider
-                .observe(&project_files(&files), settings.forced_runs)?;
+            let before = self.observe(&files, &settings)?;
             if semantic.input == StageInput::of(Stage::Semantic, &before.input) {
                 return Ok(IndexReport {
                     syntax: Outcome::Present,
@@ -196,23 +208,112 @@ impl<S: SyncStore + RevisionStore> Indexer<'_, S> {
             observed = Some(before);
         }
 
+        let memory = Memory::default();
+        let prepared = self
+            .prepare(scope, revision, (files, ids), present.is_some(), &memory)
+            .await?;
+        let syntax = match present.filter(|present| prepared.fits(present)) {
+            Some(_) => Outcome::Present,
+            None => {
+                self.publish_syntax(&prepared, &settings).await?;
+                Outcome::Computed
+            }
+        };
+        let vectors = self
+            .present_vectors(scope, revision, Some(&prepared.all_texts))
+            .await?;
+        let vectors = match vectors {
+            Some(vectors) => vectors,
+            None => self.publish_vectors(&prepared).await?,
+        };
+        // Without a permission it is not even started.
+        self.require_semantic(permissions)?;
+        let before = match observed {
+            Some(before) => before,
+            None => {
+                let files = prepared.project.project_files();
+                self.provider.observe(&files, settings.forced_runs)?
+            }
+        };
+        let input = StageInput::of(Stage::Semantic, &before.input);
+        let code = &prepared.code;
+        let fits =
+            |result: StageResult| result.input == input && result.code.as_ref() == Some(code);
+        let is_final = prepared.project.is_final();
+        let semantic = if semantic.is_some_and(fits) {
+            Outcome::Present
+        } else if is_final && self.take_over(scope, revision, &input, code).await? {
+            Outcome::TakenOver
+        } else {
+            let facts = self.analyze(&prepared, &before, &settings)?;
+            self.publish(&prepared.project, facts, &settings).await?;
+            Outcome::Computed
+        };
+        Ok(IndexReport {
+            syntax,
+            vectors,
+            semantic,
+        })
+    }
+
+    pub(crate) fn require_semantic(&self, permissions: &Permissions) -> Result<(), SyncError> {
+        require(permissions, Stage::Semantic, Some(self.provider.name()))
+    }
+
+    pub(crate) async fn files(
+        &self,
+        scope: &TenantScope,
+        revision: &RevisionId,
+    ) -> Result<(Files, BTreeMap<String, ArtifactId>), SyncError> {
+        let listed = RevisionStore::files(self.store, scope, revision).await?;
+        let listed = listed.ok_or_else(|| SyncError::UnknownRevision(revision.clone()))?;
+        let mut files = Vec::with_capacity(listed.files().len());
+        let mut ids = BTreeMap::new();
+        for file in listed.files() {
+            let bytes = self.store.content(scope, &file.content_hash).await?;
+            let id = derive_artifact_id(&scope.project_id, &file.path, &file.content_hash);
+            ids.insert(file.path.clone(), id);
+            files.push((file.path.clone(), bytes));
+        }
+        Ok((files, ids))
+    }
+
+    /// The syntax result, if no other run is needed.
+    pub(crate) async fn settled_syntax(
+        &self,
+        scope: &TenantScope,
+        revision: &RevisionId,
+        permissions: &Permissions,
+    ) -> Result<Option<StageResult>, SyncError> {
+        let result = self.store.result(scope, revision, Stage::Syntax).await?;
+        let input = syntax_input(revision);
+        Ok(result.filter(|one| one.input == input && is_settled(one, permissions, Stage::Syntax)))
+    }
+
+    /// `is_known` says that a final result shows that every file can be read to its end.
+    pub(crate) async fn prepare(
+        &self,
+        scope: &TenantScope,
+        revision: &RevisionId,
+        (files, ids): (Files, BTreeMap<String, ArtifactId>),
+        is_known: bool,
+        memory: &Memory,
+    ) -> Result<Prepared, SyncError> {
         let repository = self.store.repository_name(scope, revision).await?;
         let repository = repository.ok_or_else(|| SyncError::UnknownRevision(revision.clone()))?;
         let mut limits = ParseLimits::default();
-        if present.is_some() {
-            // The final result shows that every file can be read to its end. Without the clock,
-            // a busy computer cannot make this run see less than that result holds.
+        if is_known {
+            // Without the clock, a busy computer cannot make this run see less than that result
+            // holds.
             limits.max_time_ms = u64::MAX;
         }
-        let project = Project::with_limits(scope.clone(), revision.clone(), files, limits)
-            .in_repository(&repository);
-        let known: BTreeMap<EntityKey, Entity> = project
-            .batch
-            .entities
-            .iter()
-            .chain(&project.documents.entities)
-            .map(|entity| (entity.key.clone(), entity.clone()))
-            .collect();
+        let (scope, revision) = (scope.clone(), revision.clone());
+        let project = Project::with_memory(scope, revision, files, limits, memory);
+        let project = project.in_repository(&repository);
+        let entities = project.batch.entities.iter();
+        let entities = entities.chain(&project.documents.entities);
+        let known = entities.map(|entity| (entity.key.clone(), entity.clone()));
+        let known = known.collect();
         let chunks = project.chunks(true);
         let texts = chunks.iter().map(|chunk| {
             let text = &chunk.indexed_text;
@@ -222,73 +323,56 @@ impl<S: SyncStore + RevisionStore> Indexer<'_, S> {
         let built_on_texts = BuiltOnTexts {
             texts: texts.keys().cloned().collect(),
         };
-        let (code, all) = (
-            project.built_on().fingerprint(),
-            built_on_texts.fingerprint(),
-        );
-        let found = (Some(code.clone()), Some(all.clone()));
-        let same = |result: &StageResult| (&result.code, &result.texts) == (&found.0, &found.1);
-        let syntax = match present.filter(same) {
-            Some(_) => Outcome::Present,
-            None => {
-                self.publish_syntax(
-                    &project,
-                    &chunks,
-                    &ids,
-                    syntax_input,
-                    found.clone(),
-                    &settings,
-                )
-                .await?;
-                Outcome::Computed
-            }
-        };
-        let vectors = match self.present_vectors(scope, revision, Some(&all)).await? {
-            Some(vectors) => vectors,
-            None => self.publish_vectors(&project, &texts, all).await?,
-        };
-        // Without a permission it is not even started.
-        require(permissions, Stage::Semantic, Some(self.provider.name()))?;
-        let before = match observed {
-            Some(before) => before,
-            None => self
-                .provider
-                .observe(&project.project_files(), settings.forced_runs)?,
-        };
-        let semantic_input = StageInput::of(Stage::Semantic, &before.input);
-        let fits = |result: StageResult| result.input == semantic_input && result.code == found.0;
-        if semantic.is_some_and(fits) {
-            return Ok(IndexReport {
-                syntax,
-                vectors,
-                semantic: Outcome::Present,
-            });
-        }
-        // Entities can be missing after a parse that ran out of time, so its result fits no
-        // other one.
-        let taken = project.is_final()
-            && self
-                .store
-                .take_over(scope, revision, Stage::Semantic, &semantic_input, &code)
-                .await?;
-        if taken {
-            return Ok(IndexReport {
-                syntax,
-                vectors,
-                semantic: Outcome::TakenOver,
-            });
-        }
-        self.publish_semantic(&project, &ids, &known, &before, code, &settings)
-            .await?;
-        Ok(IndexReport {
-            syntax,
-            vectors,
-            semantic: Outcome::Computed,
+        Ok(Prepared {
+            code: project.built_on().fingerprint(),
+            all_texts: built_on_texts.fingerprint(),
+            project,
+            chunks,
+            ids,
+            known,
+            texts,
         })
     }
 
+    pub(crate) fn observe(
+        &self,
+        files: &[(String, Vec<u8>)],
+        settings: &Settings,
+    ) -> Result<Observation, SyncError> {
+        let files = project_files(files);
+        Ok(self.provider.observe(&files, settings.forced_runs)?)
+    }
+
+    pub(crate) async fn take_over(
+        &self,
+        scope: &TenantScope,
+        revision: &RevisionId,
+        input: &StageInput,
+        code: &str,
+    ) -> Result<bool, SyncError> {
+        // Entities can be missing after a parse that ran out of time, so the result of such a
+        // revision fits no other one.
+        let taken = self
+            .store
+            .take_over(scope, revision, Stage::Semantic, input, code);
+        Ok(taken.await?)
+    }
+
+    pub(crate) async fn publish(
+        &self,
+        project: &Project,
+        (result, facts): (StageResult, CheckedFacts),
+        settings: &Settings,
+    ) -> Result<(), SyncError> {
+        let (scope, revision) = (&project.scope, &project.revision);
+        let publish = self
+            .store
+            .publish(scope, revision, &result, &facts, settings);
+        Ok(publish.await?)
+    }
+
     /// `None` if there is a model whose vectors are not finished for these texts.
-    async fn present_vectors(
+    pub(crate) async fn present_vectors(
         &self,
         scope: &TenantScope,
         revision: &RevisionId,
@@ -314,12 +398,11 @@ impl<S: SyncStore + RevisionStore> Indexer<'_, S> {
     }
 
     /// A failing model is reported, but takes nothing away.
-    async fn publish_vectors(
+    pub(crate) async fn publish_vectors(
         &self,
-        project: &Project,
-        texts: &BTreeMap<String, String>,
-        all: String,
+        prepared: &Prepared,
     ) -> Result<EmbeddingOutcome, SyncError> {
+        let (project, texts) = (&prepared.project, &prepared.texts);
         let Some(embedder) = self.embedder else {
             return Ok(EmbeddingOutcome::NoModel);
         };
@@ -341,8 +424,9 @@ impl<S: SyncStore + RevisionStore> Indexer<'_, S> {
         let result = StageResult {
             input: StageInput::of(Stage::Vectors, &input),
             code: None,
-            texts: Some(all),
+            texts: Some(prepared.all_texts.clone()),
             is_final: project.is_final(),
+            outdated: false,
             permissions: None,
             coverage: StageCoverage::default(),
         };
@@ -378,15 +462,12 @@ impl<S: SyncStore + RevisionStore> Indexer<'_, S> {
         Ok(true)
     }
 
-    async fn publish_syntax(
+    pub(crate) async fn publish_syntax(
         &self,
-        project: &Project,
-        chunks: &[Chunk],
-        files: &BTreeMap<String, ArtifactId>,
-        input: StageInput,
-        (code, texts): (Option<String>, Option<String>),
+        prepared: &Prepared,
         settings: &Settings,
     ) -> Result<(), SyncError> {
+        let project = &prepared.project;
         let mut batch = project.batch.clone();
         batch.entities.extend(project.documents.entities.clone());
         let documents = &project.documents;
@@ -398,39 +479,35 @@ impl<S: SyncStore + RevisionStore> Indexer<'_, S> {
             stage: Stage::Syntax,
             batch: &batch,
             symbols: Vec::new(),
-            chunks,
+            chunks: &prepared.chunks,
             known: &BTreeMap::new(),
-            files,
+            files: &prepared.ids,
             permissions: &settings.permissions,
             signers: &signers(Stage::Syntax, None),
         })?;
         let result = StageResult {
-            input,
-            code,
-            texts,
+            input: syntax_input(&project.revision),
+            code: Some(prepared.code.clone()),
+            texts: Some(prepared.all_texts.clone()),
             is_final: project.is_final(),
+            outdated: false,
             permissions: settings.permissions.fingerprint(Stage::Syntax),
             coverage: StageCoverage {
                 gaps: project.gaps.clone(),
                 index: None,
             },
         };
-        let publish =
-            self.store
-                .publish(&project.scope, &project.revision, &result, &facts, settings);
-        Ok(publish.await?)
+        self.publish(project, (result, facts), settings).await
     }
 
-    async fn publish_semantic(
+    /// Runs the semantic stage. Stores nothing.
+    pub(crate) fn analyze(
         &self,
-        project: &Project,
-        files: &BTreeMap<String, ArtifactId>,
-        known: &BTreeMap<EntityKey, Entity>,
+        prepared: &Prepared,
         before: &Observation,
-        code: String,
         settings: &Settings,
-    ) -> Result<(), SyncError> {
-        let input = &before.input;
+    ) -> Result<(StageResult, CheckedFacts), SyncError> {
+        let (project, input) = (&prepared.project, &before.input);
         let indexes = self.provider.analyze(input)?;
         let after = self.provider.observe_again(before)?;
         let out = project.with_input(|parsed| resolve(parsed, &indexes, &input.producer()));
@@ -441,8 +518,8 @@ impl<S: SyncStore + RevisionStore> Indexer<'_, S> {
             symbols: out.symbols.into_iter().collect(),
             chunks: &[],
             batch: &out.batch,
-            known,
-            files,
+            known: &prepared.known,
+            files: &prepared.ids,
             permissions: &settings.permissions,
             signers: &signers(Stage::Semantic, Some(&input.producer())),
         })?;
@@ -450,17 +527,15 @@ impl<S: SyncStore + RevisionStore> Indexer<'_, S> {
         let result = StageResult {
             input: StageInput::of(Stage::Semantic, input),
             is_final: project.is_final() && before.held_until(&after),
+            outdated: !before.held_until(&after),
             permissions: settings.permissions.fingerprint(Stage::Semantic),
-            code: Some(code),
+            code: Some(prepared.code.clone()),
             texts: None,
             coverage: StageCoverage {
                 gaps: gaps.cloned().collect(),
                 index: Some(project.coverage(&out.stats)),
             },
         };
-        let publish =
-            self.store
-                .publish(&project.scope, &project.revision, &result, &facts, settings);
-        Ok(publish.await?)
+        Ok((result, facts))
     }
 }

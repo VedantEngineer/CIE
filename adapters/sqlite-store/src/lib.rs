@@ -8,6 +8,7 @@ mod folder;
 mod pack;
 mod project;
 mod revisions;
+mod runs;
 mod search;
 mod settings;
 mod snapshot;

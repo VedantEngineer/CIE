@@ -1,0 +1,905 @@
+//! Stages in the background while files change (plan of Phase 5, tests 1, 5, 7, 8 and 12).
+
+mod common;
+
+use cie_core::{Known, RevisionId, RevisionRef, Stage, StageState, TenantScope};
+use cie_evidence::{Permission, Permissions};
+use cie_graph::{Direction, TraversalRequest, find_entities, traverse_levels};
+use cie_indexing::{Embedding, EmbeddingProvider, HashingEmbedding, IndexingError, SpaceId};
+use cie_ingestion::{
+    Accepted, IngestRules, IngestionError, RevisionStore, WorkspaceChange, accept_change,
+};
+use cie_retrieval::Needed;
+use cie_sqlite_store::SqliteStore;
+use cie_sync::{Indexer, ProjectSettings, Runner, RunnerOptions, SyncStore};
+use common::file::{Everything, Guesses, accept, scope, workspace, write};
+use std::collections::BTreeMap;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
+
+type Test = Result<(), Box<dyn std::error::Error>>;
+
+const MANIFEST: &str = "[package]\nname = \"demo\"\nversion = \"0.1.0\"\n";
+
+/// A model that can be switched off.
+#[derive(Default)]
+struct Model {
+    is_off: AtomicBool,
+}
+
+#[async_trait::async_trait]
+impl EmbeddingProvider for Model {
+    fn model(&self) -> &str {
+        HashingEmbedding.model()
+    }
+
+    fn dimension(&self) -> usize {
+        HashingEmbedding.dimension()
+    }
+
+    fn space(&self) -> SpaceId {
+        HashingEmbedding.space()
+    }
+
+    async fn embed_documents(&self, texts: &[&str]) -> cie_indexing::Result<Vec<Embedding>> {
+        if self.is_off.load(Ordering::SeqCst) {
+            return Err(IndexingError::Embedding("the model is off".into()));
+        }
+        HashingEmbedding.embed_documents(texts).await
+    }
+
+    async fn embed_query(&self, text: &str) -> cie_indexing::Result<Embedding> {
+        HashingEmbedding.embed_query(text).await
+    }
+}
+
+/// An editor with its own idea of the files.
+struct Editor {
+    store: SqliteStore,
+    scope: TenantScope,
+    provider: Arc<Guesses>,
+    model: Arc<Model>,
+    data: tempfile::TempDir,
+    files: BTreeMap<String, String>,
+    at: RevisionId,
+}
+
+impl Editor {
+    async fn open(files: &[(&str, &str)]) -> Self {
+        let (data, tree) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let mut all = vec![("Cargo.toml", MANIFEST)];
+        all.extend(files);
+        write(tree.path(), &all).unwrap();
+        let (store, scope) = (SqliteStore::new(data.path()), scope("editor"));
+        let (at, _) = accept(&store, &scope, tree.path()).await.unwrap();
+        let files = all.iter().map(|(p, t)| ((*p).to_owned(), (*t).to_owned()));
+        Self {
+            store,
+            scope,
+            provider: Arc::default(),
+            model: Arc::default(),
+            data,
+            files: files.collect(),
+            at,
+        }
+    }
+
+    async fn send(&mut self, saved: bool, changed: &[(&str, Option<&str>)]) -> Accepted {
+        let mut change = WorkspaceChange {
+            workspace: workspace(),
+            follows: self.at.clone(),
+            saved,
+            changed: Vec::new(),
+            removed: Vec::new(),
+        };
+        for (path, text) in changed {
+            match text {
+                Some(text) => {
+                    self.files.insert((*path).into(), (*text).into());
+                    let bytes = text.as_bytes().to_vec();
+                    change.changed.push(((*path).into(), bytes));
+                }
+                None => {
+                    self.files.remove(*path);
+                    change.removed.push((*path).into());
+                }
+            }
+        }
+        let rules = IngestRules::default();
+        let accepted = accept_change(&self.store, &self.scope, &change, &rules);
+        let accepted = accepted.await.unwrap();
+        self.at = accepted.revision_id.clone();
+        accepted
+    }
+
+    async fn save(&mut self, path: &str, text: &str) -> RevisionId {
+        self.send(true, &[(path, Some(text))]).await.revision_id
+    }
+
+    async fn type_in(&mut self, path: &str, text: &str) -> RevisionId {
+        self.send(false, &[(path, Some(text))]).await.revision_id
+    }
+
+    fn runner_on(&self, store: &SqliteStore, options: RunnerOptions) -> Arc<Runner<SqliteStore>> {
+        let (store, scope) = (Arc::new(store.clone()), self.scope.clone());
+        let model = Some(self.model.clone() as Arc<dyn EmbeddingProvider>);
+        let provider = self.provider.clone();
+        Arc::new(Runner::new(store, provider, model, scope, options))
+    }
+
+    fn runner(&self) -> Arc<Runner<SqliteStore>> {
+        self.runner_on(&self.store, RunnerOptions::default())
+    }
+
+    fn runs(&self) -> usize {
+        self.provider.runs.load(Ordering::SeqCst)
+    }
+
+    async fn finished(&self, revision: &RevisionId) -> [bool; 3] {
+        let (store, s) = (&self.store, &self.scope);
+        let syntax = store.result(s, revision, Stage::Syntax).await.unwrap();
+        let semantic = store.result(s, revision, Stage::Semantic).await.unwrap();
+        let space = HashingEmbedding.space();
+        let vectors = store.vector_result(s, revision, &space).await.unwrap();
+        [syntax.is_some(), semantic.is_some(), vectors.is_some()]
+    }
+
+    async fn state(&self, revision: &RevisionId, stage: Stage) -> Option<StageState> {
+        let attempt = self.store.attempt(&self.scope, revision, stage).await;
+        attempt.unwrap().map(|attempt| attempt.state)
+    }
+
+    /// The revision that answers for calls, or for names.
+    async fn answering(&self, semantic: bool) -> Option<RevisionId> {
+        let needed = Needed {
+            semantic,
+            vectors: None,
+        };
+        let at = workspace();
+        let snapshot = self.store.answering(&self.scope, &at, &needed);
+        let snapshot = snapshot.await.unwrap()?;
+        Some(cie_retrieval::Snapshot::revision(&snapshot).clone())
+    }
+
+    /// What another file holds after it indexed the same files at once.
+    async fn fresh(&self) -> (RevisionId, Everything) {
+        let (data, tree) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let files: Vec<(&str, &str)> = self
+            .files
+            .iter()
+            .map(|(path, text)| (path.as_str(), text.as_str()))
+            .collect();
+        write(tree.path(), &files).unwrap();
+        let store = SqliteStore::new(data.path());
+        let (revision, _) = accept(&store, &self.scope, tree.path()).await.unwrap();
+        let provider = Guesses::default();
+        provider.like(&self.provider);
+        let indexer = Indexer {
+            store: &store,
+            provider: &provider,
+            embedder: Some(&HashingEmbedding),
+        };
+        indexer.index(&self.scope, &revision).await.unwrap();
+        let all = Everything::of(&store, &self.scope, &revision).await;
+        store.close().await;
+        (revision, all)
+    }
+
+    async fn check(&self) {
+        let found = self.store.check(&self.scope).await.unwrap();
+        assert_eq!(found, Vec::<String>::new());
+    }
+}
+
+const LIB: &str = "pub mod other;\npub fn a() {}\npub fn user() { a(); }\n";
+
+fn failed(state: Option<StageState>) -> Option<String> {
+    match state {
+        Some(StageState::Failed { reason }) => Some(reason),
+        _ => None,
+    }
+}
+
+/// Waits for something that happens in the background.
+async fn until<F: Future<Output = bool>>(what: &str, mut is_so: impl FnMut() -> F) {
+    let start = Instant::now();
+    while !is_so().await {
+        assert!(start.elapsed() < Duration::from_secs(60), "never: {what}");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
+#[tokio::test]
+async fn saving_starts_all_stages_and_typing_only_names() -> Test {
+    let mut editor = Editor::open(&[("src/lib.rs", LIB), ("src/other.rs", "")]).await;
+    let runner = editor.runner();
+    assert!(runner.settle().await?);
+    let first = editor.at.clone();
+    assert_eq!(editor.finished(&first).await, [true; 3]);
+    assert_eq!((runner.parsed_files(), editor.runs()), (2, 1));
+
+    let typed = editor.type_in("src/other.rs", "pub fn new() {}\n").await;
+    runner.settle().await?;
+    assert_eq!(editor.finished(&typed).await, [true, false, false]);
+    // Only the changed file was read again.
+    assert_eq!((runner.parsed_files(), editor.runs()), (3, 1));
+    assert_eq!(editor.answering(false).await, Some(typed.clone()));
+    assert_eq!(editor.answering(true).await, Some(first.clone()));
+
+    // The same state is saved.
+    assert!(!editor.send(true, &[]).await.created);
+    runner.settle().await?;
+    assert_eq!(editor.finished(&typed).await, [true; 3]);
+    assert_eq!((runner.parsed_files(), editor.runs()), (3, 2));
+    assert_eq!(editor.answering(true).await, Some(typed.clone()));
+    let (revision, all) = editor.fresh().await;
+    assert_eq!(revision, typed);
+    let found = Everything::of(&editor.store, &editor.scope, &typed).await;
+    assert_eq!(found, all);
+
+    // Back to a state that is known: nothing runs.
+    editor.save("src/other.rs", "").await;
+    assert_eq!(editor.at, first);
+    runner.settle().await?;
+    assert_eq!((runner.parsed_files(), editor.runs()), (3, 2));
+    editor.check().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_request_counts_as_a_save_and_a_commit_needs_one() -> Test {
+    let mut editor = Editor::open(&[("src/lib.rs", "pub fn a() {}\n")]).await;
+    let runner = editor.runner();
+    runner.settle().await?;
+    let typed = editor.type_in("src/lib.rs", "pub fn b() {}\n").await;
+    runner.settle().await?;
+    let (store, s) = (editor.store.clone(), editor.scope.clone());
+    assert_eq!(store.request(&s, &workspace()).await?, typed);
+    runner.settle().await?;
+    assert_eq!(editor.finished(&typed).await, [true; 3]);
+    let moves = store.moves(&s, &workspace()).await?;
+    assert_eq!(moves.last().map(|last| last.saved), Some(true));
+
+    let commit = RevisionRef::Git { sha: "c1".into() };
+    assert!(store.request(&s, &commit).await.is_err());
+    let tree = tempfile::tempdir()?;
+    write(
+        tree.path(),
+        &[("Cargo.toml", MANIFEST), ("src/lib.rs", "fn c() {}\n")],
+    )?;
+    let revision = common::file::accept_commit(&store, &s, tree.path(), "c1").await?;
+    runner.settle().await?;
+    assert_eq!(editor.finished(&revision).await, [false; 3], "nobody asked");
+    store.request(&s, &commit).await?;
+    assert_eq!(
+        editor.state(&revision, Stage::Semantic).await,
+        Some(StageState::Waiting)
+    );
+    runner.settle().await?;
+    assert_eq!(editor.finished(&revision).await, [true; 3]);
+    for stage in [Stage::Syntax, Stage::Semantic, Stage::Vectors] {
+        assert_eq!(editor.state(&revision, stage).await, None);
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_failed_stage_is_tried_again_only_for_a_reason() -> Test {
+    let mut editor = Editor::open(&[("src/lib.rs", LIB)]).await;
+    let runner = editor.runner();
+    runner.settle().await?;
+    let first = editor.at.clone();
+    let fail_next = |editor: &Editor| {
+        *editor.provider.during.lock().unwrap() = Some(Box::new(|_| panic!("on purpose")));
+    };
+
+    fail_next(&editor);
+    let broken = editor.save("src/lib.rs", "pub fn b() {}\n").await;
+    runner.settle().await?;
+    assert_eq!(editor.finished(&broken).await, [true, false, true]);
+    let reason = failed(editor.state(&broken, Stage::Semantic).await).unwrap();
+    assert!(reason.contains("panicked"), "{reason}");
+    assert_eq!(editor.answering(true).await, Some(first));
+    // Neither a new look nor a new start tries it again.
+    runner.settle().await?;
+    editor.runner().settle().await?;
+    assert_eq!(editor.runs(), 2);
+    let state = editor.state(&broken, Stage::Semantic).await;
+    assert_eq!(failed(state), Some(reason));
+
+    // On request.
+    editor.store.request(&editor.scope, &workspace()).await?;
+    runner.settle().await?;
+    assert_eq!(
+        (editor.finished(&broken).await, editor.runs()),
+        ([true; 3], 3)
+    );
+
+    // With another input.
+    fail_next(&editor);
+    let broken = editor.save("src/lib.rs", "pub fn c() {}\n").await;
+    runner.settle().await?;
+    editor.provider.set_computer(Known::Value("new".into()));
+    editor.runner().settle().await?;
+    assert_eq!(
+        (editor.finished(&broken).await, editor.runs()),
+        ([true; 3], 5)
+    );
+
+    // Vectors fail alone, and with the next change they are made.
+    editor.model.is_off.store(true, Ordering::SeqCst);
+    let broken = editor.save("src/lib.rs", "pub fn d() {}\n").await;
+    runner.settle().await?;
+    assert_eq!(editor.finished(&broken).await, [true, true, false]);
+    let reason = failed(editor.state(&broken, Stage::Vectors).await).unwrap();
+    assert!(reason.contains("the model is off"), "{reason}");
+    editor.model.is_off.store(false, Ordering::SeqCst);
+    let next = editor.save("src/lib.rs", "pub fn e() {}\n").await;
+    runner.settle().await?;
+    assert_eq!(editor.finished(&next).await, [true; 3]);
+    editor.check().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_stage_that_kills_the_program_twice_has_failed() -> Test {
+    let editor = Editor::open(&[("src/lib.rs", LIB)]).await;
+    let (store, s, at) = (&editor.store, &editor.scope, &editor.at);
+    let input = "0".repeat(64);
+    // The program is closed as it should be, however often.
+    for _ in 0..3 {
+        store.begin(s, at, Stage::Syntax, &input).await?;
+        store.release(s).await?;
+        store.recover(s).await?;
+        assert_eq!(
+            editor.state(at, Stage::Syntax).await,
+            Some(StageState::Waiting)
+        );
+    }
+    store.begin(s, at, Stage::Syntax, &input).await?;
+    store.recover(s).await?;
+    assert_eq!(
+        editor.state(at, Stage::Syntax).await,
+        Some(StageState::Waiting)
+    );
+    store.begin(s, at, Stage::Syntax, &input).await?;
+    store.recover(s).await?;
+    let reason = failed(editor.state(at, Stage::Syntax).await).unwrap();
+    assert!(reason.contains("2 times"), "{reason}");
+    // Another input starts to count again.
+    store.begin(s, at, Stage::Syntax, &"1".repeat(64)).await?;
+    store.recover(s).await?;
+    assert_eq!(
+        editor.state(at, Stage::Syntax).await,
+        Some(StageState::Waiting)
+    );
+    editor.runner().settle().await?;
+    assert_eq!(editor.finished(at).await, [true; 3]);
+    assert_eq!(editor.state(at, Stage::Syntax).await, None);
+    Ok(())
+}
+
+#[tokio::test]
+async fn an_outdated_result_answers_until_there_is_a_new_one() -> Test {
+    let mut editor = Editor::open(&[("src/lib.rs", LIB)]).await;
+    editor.runner().settle().await?;
+    let at = editor.at.clone();
+    let (store, s) = (editor.store.clone(), editor.scope.clone());
+    let is_outdated = async || {
+        let result = store.result(&s, &at, Stage::Semantic).await.unwrap();
+        result.unwrap().outdated
+    };
+    assert!(!is_outdated().await);
+    // The new run fails, so the old result has to do.
+    editor.provider.set_computer(Known::Value("new".into()));
+    *editor.provider.during.lock().unwrap() = Some(Box::new(|_| panic!("on purpose")));
+    editor.runner().settle().await?;
+    assert!(is_outdated().await);
+    assert_eq!(editor.answering(true).await, Some(at.clone()));
+    // The computer is as it was before.
+    editor.provider.set_computer(Known::Absent);
+    editor.runner().settle().await?;
+    assert_eq!((is_outdated().await, editor.runs()), (false, 2));
+
+    // Something changes during the run: outdated from the start, and it runs once more with
+    // each start, but not again and again.
+    let settings = SyncStore::settings(&store, &s).await?;
+    store.force_run(&s, settings.number).await?;
+    let change = |to: &'static str| -> common::file::During {
+        Box::new(move |provider| provider.set_computer(Known::Value(to.into())))
+    };
+    *editor.provider.during.lock().unwrap() = Some(change("x"));
+    let runner = editor.runner();
+    runner.settle().await?;
+    assert_eq!((is_outdated().await, editor.runs()), (true, 3));
+    editor.runner().settle().await?;
+    assert_eq!((is_outdated().await, editor.runs()), (false, 4));
+
+    // A new state is analysed with the computer as it is, and so is what answered before.
+    editor.save("README.md", "# Demo\n").await;
+    runner.settle().await?;
+    assert_eq!(editor.runs(), 4, "taken over");
+    editor.check().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_withdrawn_permission_stops_a_stage_and_a_new_one_starts_it() -> Test {
+    let editor = Editor::open(&[("src/lib.rs", LIB)]).await;
+    let (store, s, at) = (&editor.store, &editor.scope, &editor.at);
+    let runner = editor.runner();
+    runner.settle().await?;
+    let settings = SyncStore::settings(store, s).await?;
+    let all = settings.permissions.all().iter();
+    let others: Vec<Permission> = all
+        .filter(|one| one.producer() != "rust-analyzer")
+        .cloned()
+        .collect();
+    let without = Permissions::new(others)?;
+    let changed = store.set_permissions(s, settings.number, without).await?;
+    runner.settle().await?;
+    let reason = failed(editor.state(at, Stage::Semantic).await).unwrap();
+    assert!(reason.contains("no permission"), "{reason}");
+    assert_eq!(editor.answering(true).await, None);
+    let standard = Permissions::standard();
+    store.set_permissions(s, changed.number, standard).await?;
+    runner.settle().await?;
+    assert_eq!(editor.answering(true).await, Some(at.clone()));
+    assert_eq!(editor.runs(), 1);
+    Ok(())
+}
+
+/// Some changes to the files of a small project, always the same for one seed.
+struct Dice(u64);
+
+impl Dice {
+    fn below(&mut self, limit: usize) -> usize {
+        self.0 = self
+            .0
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1_442_695_040_888_963_407);
+        ((self.0 >> 33) as usize) % limit
+    }
+
+    fn of<'a>(&mut self, all: &[&'a str]) -> &'a str {
+        all[self.below(all.len())]
+    }
+
+    fn code(&mut self) -> String {
+        const NAMES: [&str; 5] = ["a", "b", "c", "run", "user"];
+        let mut out = String::new();
+        if self.below(3) == 0 {
+            out += "use crate::one::a;\n";
+        }
+        if self.below(4) == 0 {
+            out += "/// Doc.\nstruct S;\nimpl S {\n    fn a(&self) {}\n}\n";
+        }
+        for name in NAMES {
+            if self.below(2) == 0 {
+                let (other, doc) = (self.of(&NAMES), self.of(&["", "/// Says é.\n", "\n"]));
+                out += &format!("{doc}pub fn {name}() {{ {other}(); }}\n");
+            }
+        }
+        if self.below(8) == 0 {
+            out += "fn broken( {{{\n";
+        }
+        out
+    }
+
+    fn change(&mut self) -> (&'static str, Option<String>) {
+        const FILES: [&str; 6] = [
+            "src/one.rs",
+            "src/two.rs",
+            "src/two/deep.rs",
+            "member/src/lib.rs",
+            "member/src/one.rs",
+            "src/bin/tool.rs",
+        ];
+        match self.below(12) {
+            0 => {
+                let parts = ["pub mod one;\n", "mod two;\n", "pub mod gone;\n"];
+                ("src/lib.rs", Some(self.of(&parts).to_owned()))
+            }
+            1 => {
+                let name = self.of(&["demo", "other"]);
+                let more = self.of(&["", "\n[workspace]\nmembers = [\"member\"]\n"]);
+                let text = MANIFEST.replace("demo", name) + more;
+                ("Cargo.toml", Some(text))
+            }
+            2 => {
+                let name = self.of(&["member", "helper"]);
+                ("member/Cargo.toml", Some(MANIFEST.replace("demo", name)))
+            }
+            3 => ("member/Cargo.toml", None),
+            4 => {
+                let name = self.of(&["demo::one::a", "src/two.rs", "nothing"]);
+                ("README.md", Some(format!("# Demo\n\nSee `{name}`.\n")))
+            }
+            5 | 6 => (self.of(&FILES), None),
+            _ => (self.of(&FILES), Some(self.code())),
+        }
+    }
+}
+
+/// Test 1 of the plan: whatever the changes were, the file holds what a full index finds.
+async fn random_changes(seed: u64, changes: usize) {
+    let mut dice = Dice(seed);
+    let files = [
+        ("src/lib.rs", "pub mod one;\nmod two;\n"),
+        ("src/one.rs", "pub fn a() {}\n"),
+    ];
+    let mut editor = Editor::open(&files).await;
+    let mut runner = editor.runner();
+    for step in 0..changes {
+        let mut changed: BTreeMap<&str, Option<String>> = BTreeMap::new();
+        for _ in 0..=dice.below(3) {
+            let (path, text) = dice.change();
+            changed.insert(path, text);
+        }
+        let changed: Vec<_> = changed.iter().map(|(p, t)| (*p, t.as_deref())).collect();
+        let saved = dice.below(4) != 0;
+        editor.send(saved, &changed).await;
+        if dice.below(6) == 0 {
+            runner = editor.runner();
+        }
+        if dice.below(4) == 0 {
+            // Several changes before a run.
+            continue;
+        }
+        assert!(runner.settle().await.unwrap());
+        if !saved {
+            continue;
+        }
+        let (revision, wanted) = editor.fresh().await;
+        assert_eq!(editor.at, revision);
+        let found = Everything::of(&editor.store, &editor.scope, &revision).await;
+        assert!(found == wanted, "seed {seed}, change {step}: {changed:?}");
+    }
+    editor.check().await;
+}
+
+const SEEDS: std::ops::Range<u64> = 1..51;
+const LANES: u64 = 5;
+
+async fn lane(number: u64) {
+    let seeds = SEEDS.filter(|seed| seed % LANES == number);
+    for seed in seeds {
+        random_changes(seed, 30).await;
+    }
+}
+
+#[tokio::test]
+async fn random_changes_give_what_a_full_index_gives_0() {
+    lane(0).await;
+}
+
+#[tokio::test]
+async fn random_changes_give_what_a_full_index_gives_1() {
+    lane(1).await;
+}
+
+#[tokio::test]
+async fn random_changes_give_what_a_full_index_gives_2() {
+    lane(2).await;
+}
+
+#[tokio::test]
+async fn random_changes_give_what_a_full_index_gives_3() {
+    lane(3).await;
+}
+
+#[tokio::test]
+async fn random_changes_give_what_a_full_index_gives_4() {
+    lane(4).await;
+}
+
+fn quick() -> RunnerOptions {
+    RunnerOptions {
+        quiet: Duration::from_millis(30),
+        longest: Duration::from_millis(200),
+        poll: Duration::from_millis(50),
+        retry: Duration::from_millis(50),
+        ..RunnerOptions::default()
+    }
+}
+
+#[tokio::test]
+async fn questions_are_answered_while_stages_run() -> Test {
+    let mut editor = Editor::open(&[("src/lib.rs", LIB)]).await;
+    let runner = editor.runner_on(&editor.store, quick());
+    let running = tokio::spawn({
+        let runner = runner.clone();
+        async move { runner.run().await }
+    });
+    let first = editor.at.clone();
+    until("the first calls", async || {
+        editor.answering(true).await == Some(first.clone())
+    })
+    .await;
+
+    // rust-analyzer takes until the test lets it go on.
+    let (go, wait) = std::sync::mpsc::channel::<()>();
+    let wait = std::sync::Mutex::new(wait);
+    *editor.provider.during.lock().unwrap() = Some(Box::new(move |_| {
+        let _ = wait.lock().unwrap().recv();
+    }));
+    let second = editor
+        .save("src/lib.rs", "pub fn b() {}\npub fn user() { b(); }\n")
+        .await;
+    until("rust-analyzer runs", async || {
+        editor.state(&second, Stage::Semantic).await == Some(StageState::Running)
+    })
+    .await;
+    // Meanwhile names of still newer states are found, and calls come from before.
+    let third = editor.save("src/lib.rs", "pub fn c() {}\n").await;
+    until("new names", async || {
+        editor.answering(false).await == Some(third.clone())
+    })
+    .await;
+    let fourth = editor.save("src/lib.rs", "pub fn d() {}\n").await;
+    until("newer names", async || {
+        editor.answering(false).await == Some(fourth.clone())
+    })
+    .await;
+    assert_eq!(editor.answering(true).await, Some(first));
+    go.send(())?;
+    until("new calls", async || {
+        editor.answering(true).await == Some(fourth.clone())
+    })
+    .await;
+    // The state in between got no calls of its own.
+    assert_eq!(
+        (editor.finished(&third).await[1], editor.runs()),
+        (false, 3)
+    );
+    runner.stop();
+    running.await?;
+    editor.check().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn the_next_program_takes_over() -> Test {
+    let mut editor = Editor::open(&[("src/lib.rs", LIB)]).await;
+    let stores = [
+        SqliteStore::new(editor.data.path()),
+        SqliteStore::new(editor.data.path()),
+    ];
+    let runners = stores
+        .each_ref()
+        .map(|store| editor.runner_on(store, quick()));
+    let start = |runner: &Arc<Runner<SqliteStore>>| {
+        let runner = runner.clone();
+        tokio::spawn(async move { runner.run().await })
+    };
+    let first = start(&runners[0]);
+    let at = editor.at.clone();
+    until("the first program", async || {
+        editor.finished(&at).await == [true; 3]
+    })
+    .await;
+    // There is one lock.
+    let second = start(&runners[1]);
+    assert!(!runners[1].settle().await?);
+    let at = editor.save("src/lib.rs", "pub fn b() {}\n").await;
+    until("the first program", async || {
+        editor.finished(&at).await == [true; 3]
+    })
+    .await;
+    assert_eq!(runners[1].parsed_files(), 0);
+
+    // It is stopped in the middle of a stage.
+    let (go, wait) = std::sync::mpsc::channel::<()>();
+    let wait = std::sync::Mutex::new(wait);
+    *editor.provider.during.lock().unwrap() = Some(Box::new(move |_| {
+        let _ = wait.lock().unwrap().recv();
+    }));
+    let at = editor.save("src/lib.rs", "pub fn c() {}\n").await;
+    until("rust-analyzer runs", async || {
+        editor.state(&at, Stage::Semantic).await == Some(StageState::Running)
+    })
+    .await;
+    runners[0].stop();
+    first.await?;
+    assert_eq!(
+        editor.state(&at, Stage::Semantic).await,
+        Some(StageState::Waiting)
+    );
+    assert!(!runners[1].settle().await?, "its thread still has the lock");
+    go.send(())?;
+    until("the second program", async || {
+        editor.finished(&at).await == [true; 3]
+    })
+    .await;
+    assert_eq!(editor.runs(), 4);
+    runners[1].stop();
+    second.await?;
+    for store in stores {
+        store.close().await;
+    }
+    editor.check().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn the_log_is_emptied_between_runs() -> Test {
+    let mut editor = Editor::open(&[("src/lib.rs", LIB)]).await;
+    let runner = editor.runner();
+    runner.settle().await?;
+    let (store, s) = (editor.store.clone(), editor.scope.clone());
+    editor.save("src/lib.rs", "pub fn b() {}\n").await;
+    assert!(!store.empty_log(&s, Duration::ZERO).await?.is_empty);
+    // Whoever reads an old state holds it up.
+    let needed = Needed::default();
+    let snapshot = store.answering(&s, &workspace(), &needed).await?;
+    editor.save("src/lib.rs", "pub fn c() {}\n").await;
+    let short = Duration::from_millis(100);
+    assert!(!store.empty_log(&s, short).await?.is_empty);
+    drop(snapshot);
+    assert!(store.empty_log(&s, short).await?.is_empty);
+
+    let runner = editor.runner_on(&store, quick());
+    let running = tokio::spawn({
+        let runner = runner.clone();
+        async move { runner.run().await }
+    });
+    until("an empty log", async || {
+        let log = store.empty_log(&s, Duration::ZERO).await.unwrap();
+        editor.finished(&editor.at).await == [true; 3] && log.is_empty
+    })
+    .await;
+    runner.stop();
+    running.await?;
+    Ok(())
+}
+
+const CHILD: &str = "CIE_TEST_EDITOR_CHILD";
+
+/// Not a test of its own: the program that the next test kills.
+#[tokio::test(flavor = "multi_thread")]
+async fn child_that_edits_until_it_is_killed() {
+    let Some(folder) = std::env::var_os(CHILD) else {
+        return;
+    };
+    let editor = Editor::open(&[]).await;
+    let mut editor = Editor {
+        store: SqliteStore::new(folder),
+        ..editor
+    };
+    let tree = tempfile::tempdir().unwrap();
+    write(tree.path(), &[("Cargo.toml", MANIFEST)]).unwrap();
+    let opened = accept(&editor.store, &editor.scope, tree.path()).await;
+    editor.at = opened.unwrap().0;
+    let runner = editor.runner_on(&editor.store, quick());
+    tokio::spawn(async move { runner.run().await });
+    for change in std::process::id()..u32::MAX {
+        let code = "pub fn a() { b(); }\nfn b() {}\n".repeat(20);
+        let (path, text) = (
+            format!("src/m{}.rs", change % 12),
+            format!("// {change}\n{code}"),
+        );
+        let changed = [(path.as_str(), Some(text.as_str()))];
+        editor.send(change % 3 == 0, &changed).await;
+        tokio::time::sleep(Duration::from_millis(u64::from(change % 7) * 20)).await;
+    }
+}
+
+#[tokio::test]
+async fn a_killed_program_is_continued() -> Test {
+    let editor = Editor::open(&[]).await;
+    let data = tempfile::tempdir()?;
+    let mut answered = 0;
+    for round in 0..40u64 {
+        if round >= 6 && answered > 0 {
+            break;
+        }
+        let mut child = std::process::Command::new(std::env::current_exe()?)
+            .args(["--exact", "child_that_edits_until_it_is_killed"])
+            .env(CHILD, data.path())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()?;
+        tokio::time::sleep(Duration::from_millis(900 + 170 * round)).await;
+        child.kill()?;
+        child.wait()?;
+        let store = SqliteStore::new(data.path());
+        let Ok(found) = store.check(&editor.scope).await else {
+            assert_eq!(answered, 0);
+            continue;
+        };
+        assert_eq!(found, Vec::<String>::new(), "round {round}");
+        // The next program finishes what this one has begun.
+        assert!(editor.runner_on(&store, quick()).settle().await?);
+        let newest = store.current(&editor.scope, &workspace()).await?;
+        let newest = newest.expect("a workspace").revision_id;
+        let (at, needed) = (workspace(), Needed::default());
+        let names = store.answering(&editor.scope, &at, &needed);
+        let names = names.await?.expect("names");
+        assert_eq!(cie_retrieval::Snapshot::revision(&names), &newest);
+        drop(names);
+        let due = store.due(&editor.scope).await?;
+        assert_eq!(due.workspaces[0].answers_calls, due.workspaces[0].saved);
+        assert!(due.requested.is_empty(), "{due:?}");
+        answered += 1;
+        store.close().await;
+    }
+    assert!(answered > 0, "the program was always killed too early");
+    Ok(())
+}
+
+/// Two programs send changes at once. Each change is in the end part of the workspace.
+#[tokio::test(flavor = "multi_thread")]
+async fn two_programs_send_changes_and_none_is_lost() -> Test {
+    let editor = Editor::open(&[("src/lib.rs", LIB)]).await;
+    let runner = editor.runner_on(&editor.store, quick());
+    let running = tokio::spawn({
+        let runner = runner.clone();
+        async move { runner.run().await }
+    });
+    let mut writers = Vec::new();
+    for writer in 0..2 {
+        let (store, s) = (SqliteStore::new(editor.data.path()), editor.scope.clone());
+        let mut follows = editor.at.clone();
+        writers.push(tokio::spawn(async move {
+            for number in 0..25 {
+                let path = format!("src/w{writer}_{number}.rs");
+                let code = format!("pub fn f{number}() {{}}\n");
+                loop {
+                    let change = WorkspaceChange {
+                        workspace: workspace(),
+                        follows: follows.clone(),
+                        saved: number % 2 == 0,
+                        changed: vec![(path.clone(), code.clone().into_bytes())],
+                        removed: Vec::new(),
+                    };
+                    match accept_change(&store, &s, &change, &IngestRules::default()).await {
+                        Ok(accepted) => {
+                            follows = accepted.revision_id;
+                            break;
+                        }
+                        Err(IngestionError::MovedOn { current }) => {
+                            follows = current.expect("it is open");
+                        }
+                        Err(error) => panic!("{error}"),
+                    }
+                }
+                // Every answer comes from one revision, which has every entity it names.
+                let needed = Needed {
+                    semantic: number % 2 == 0,
+                    vectors: None,
+                };
+                let snapshot = store.answering(&s, &workspace(), &needed).await.unwrap();
+                if let Some(mut snapshot) = snapshot {
+                    let user = find_entities(&mut snapshot, "demo::user", 1).await.unwrap();
+                    let request = TraversalRequest {
+                        start: vec![user[0].1.key.clone()],
+                        direction: Direction::Both,
+                        ..Default::default()
+                    };
+                    let found = traverse_levels(&mut snapshot, &request).await.unwrap();
+                    let keys: Vec<_> = found.nodes.iter().map(|node| node.key.clone()).collect();
+                    let known = cie_graph::GraphLevels::present(&mut snapshot, &keys).await;
+                    assert_eq!(known.unwrap().len(), keys.len());
+                }
+            }
+            store.close().await;
+        }));
+    }
+    for writer in writers {
+        writer.await?;
+    }
+    let (store, s) = (&editor.store, &editor.scope);
+    let last = store.current(s, &workspace()).await?.unwrap().revision_id;
+    let files = RevisionStore::files(store, s, &last).await?.unwrap();
+    assert_eq!(files.files().len(), 2 + 50);
+    store.request(s, &workspace()).await?;
+    until("all stages", async || {
+        editor.finished(&last).await == [true; 3]
+    })
+    .await;
+    runner.stop();
+    running.await?;
+    editor.check().await;
+    Ok(())
+}

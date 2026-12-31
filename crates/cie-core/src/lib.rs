@@ -7,6 +7,7 @@ pub mod ids;
 pub mod model;
 pub mod revision;
 pub mod search;
+pub mod standing;
 pub mod syntax;
 
 pub use coverage::{Gap, GapReason, IndexCoverage, PackageCoverage, Reading, SemanticCoverage};
@@ -22,3 +23,4 @@ pub use model::{
 };
 pub use revision::{ReadinessLevel, RevisionKind, RevisionRef, Stage, TenantScope};
 pub use search::{CandidateSource, ContextBundle, ContextItem, EmbeddingUse, InclusionReason};
+pub use standing::StageState;

@@ -3,16 +3,18 @@
 use crate::pack::{Packed, Place, pack, pack_span};
 use crate::project::{Project, bytes, hex, json};
 use crate::revisions::{now, revision_no};
+use crate::runs::{self, forget_attempt};
 use crate::{Result, SqliteStore, StoreError, settings, vectors};
 use async_trait::async_trait;
-use cie_core::{ArtifactId, ChunkId, EntityKey, RevisionId, Stage, TenantScope};
+use cie_core::{ArtifactId, ChunkId, EntityKey, RevisionId, RevisionRef, Stage, TenantScope};
 use cie_indexing::{EmbeddingProvider, SpaceId, SpaceStatus, words_of_text};
 use cie_sync::{
-    CheckedFacts, FactSet, SET_FORMAT, SetChunk, Settings, StageInput, StageResult, StoreResult,
-    SyncStore,
+    Attempt, CheckedFacts, Due, FactSet, Lead, Log, SET_FORMAT, SetChunk, Settings, StageInput,
+    StageResult, StoreResult, SyncStore, Watch,
 };
 use sqlx::{Row, SqliteConnection};
 use std::collections::{BTreeMap, HashMap};
+use std::time::Duration;
 
 impl From<StoreError> for cie_sync::StoreError {
     fn from(error: StoreError) -> Self {
@@ -291,6 +293,7 @@ pub async fn insert_result(
     result: &StageResult,
     run: Option<i64>,
 ) -> Result<Option<i64>> {
+    forget_attempt(connection, revision, stage).await?;
     if !result.is_final
         && let Some((_, old)) = load_result(connection, revision, stage, space).await?
         && old.is_final
@@ -333,7 +336,7 @@ pub async fn insert_result(
     };
     let sql = "INSERT INTO result \
                (revision_no, stage, space_no, numbers, input, code, texts, final, coverage, \
-                run_no, permissions) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING result_no";
+                run_no, permissions, outdated) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING result_no";
     let query = sqlx::query_scalar(sql)
         .bind(revision)
         .bind(stage_no(stage))
@@ -345,7 +348,8 @@ pub async fn insert_result(
         .bind(result.is_final)
         .bind(json(&result.coverage)?)
         .bind(run)
-        .bind(permissions);
+        .bind(permissions)
+        .bind(result.outdated);
     Ok(Some(query.fetch_one(connection).await?))
 }
 
@@ -411,7 +415,9 @@ async fn publish(
     result.is_final &= now.number == settings.number;
     let revision = known_revision(&mut transaction, revision).await?;
     let result = insert_result(&mut transaction, revision, facts.stage(), 0, &result, None).await?;
-    let Some(result) = result else { return Ok(()) };
+    let Some(result) = result else {
+        return Ok(transaction.commit().await?);
+    };
     for hash in facts.sets().keys() {
         let set = set_no(&mut transaction, hash).await?;
         let set = set.ok_or_else(|| StoreError::Refused(format!("the set {hash} is gone")))?;
@@ -431,7 +437,8 @@ pub(crate) async fn load_result(
     space: i64,
 ) -> Result<Option<(i64, StageResult)>> {
     let row = sqlx::query(
-        "SELECT result_no, numbers, input, code, texts, final, coverage, permissions FROM result \
+        "SELECT result_no, numbers, input, code, texts, final, coverage, permissions, outdated \
+         FROM result \
          WHERE revision_no = ? AND stage = ? AND space_no = ?",
     )
     .bind(revision)
@@ -450,6 +457,7 @@ pub(crate) async fn load_result(
         code: row.try_get::<Option<&[u8]>, _>(3)?.map(hex),
         texts: row.try_get::<Option<&[u8]>, _>(4)?.map(hex),
         is_final: row.try_get(5)?,
+        outdated: row.try_get(8)?,
         permissions: row.try_get::<Option<&[u8]>, _>(7)?.map(hex),
         coverage,
     };
@@ -483,10 +491,14 @@ async fn take_over(
     let Some((from, run)) = from else {
         return Ok(false);
     };
-    let Some((old, result)) = load_result(&mut transaction, from, stage, 0).await? else {
+    let Some((old, mut result)) = load_result(&mut transaction, from, stage, 0).await? else {
         return Ok(false);
     };
+    // The caller has just compared the input.
+    result.outdated = false;
     if from == revision {
+        forget_attempt(&mut transaction, revision, stage).await?;
+        transaction.commit().await?;
         return Ok(true);
     }
     let new = insert_result(&mut transaction, revision, stage, 0, &result, Some(run)).await?;
@@ -504,6 +516,100 @@ async fn take_over(
 
 #[async_trait]
 impl SyncStore for SqliteStore {
+    async fn lead(&self, scope: &TenantScope) -> StoreResult<Option<Lead>> {
+        match self.project(scope, false).await {
+            Err(StoreError::UnknownProject) => Ok(None),
+            project => Ok(runs::lead(project?)?),
+        }
+    }
+
+    async fn recover(&self, scope: &TenantScope) -> StoreResult<()> {
+        let project = self.project(scope, false).await?;
+        Ok(runs::recover(&project).await?)
+    }
+
+    async fn release(&self, scope: &TenantScope) -> StoreResult<()> {
+        let project = self.project(scope, false).await?;
+        Ok(runs::release(&project).await?)
+    }
+
+    async fn watch(&self, scope: &TenantScope) -> StoreResult<Box<dyn Watch>> {
+        let project = self.project(scope, false).await?;
+        Ok(runs::watch(project).await?)
+    }
+
+    async fn due(&self, scope: &TenantScope) -> StoreResult<Due> {
+        let project = self.project(scope, false).await?;
+        Ok(runs::due(&project).await?)
+    }
+
+    async fn request(
+        &self,
+        scope: &TenantScope,
+        reference: &RevisionRef,
+    ) -> StoreResult<RevisionId> {
+        let project = self.project(scope, false).await?;
+        Ok(runs::request(&project, reference).await?)
+    }
+
+    async fn attempt(
+        &self,
+        scope: &TenantScope,
+        revision: &RevisionId,
+        stage: Stage,
+    ) -> StoreResult<Option<Attempt>> {
+        let project = self.project(scope, false).await?;
+        Ok(runs::attempt_of(&project, revision, stage).await?)
+    }
+
+    async fn begin(
+        &self,
+        scope: &TenantScope,
+        revision: &RevisionId,
+        stage: Stage,
+        input: &str,
+    ) -> StoreResult<()> {
+        let project = self.project(scope, false).await?;
+        Ok(runs::begin(&project, revision, stage, input).await?)
+    }
+
+    async fn fail(
+        &self,
+        scope: &TenantScope,
+        revision: &RevisionId,
+        stage: Stage,
+        input: Option<&str>,
+        reason: &str,
+    ) -> StoreResult<()> {
+        let project = self.project(scope, false).await?;
+        Ok(runs::fail(&project, revision, stage, input, reason).await?)
+    }
+
+    async fn finish(
+        &self,
+        scope: &TenantScope,
+        revision: &RevisionId,
+        stage: Stage,
+    ) -> StoreResult<()> {
+        let project = self.project(scope, false).await?;
+        Ok(runs::finish(&project, revision, stage).await?)
+    }
+
+    async fn mark_outdated(
+        &self,
+        scope: &TenantScope,
+        revision: &RevisionId,
+        outdated: bool,
+    ) -> StoreResult<()> {
+        let project = self.project(scope, false).await?;
+        Ok(runs::mark_outdated(&project, revision, outdated).await?)
+    }
+
+    async fn empty_log(&self, scope: &TenantScope, wait: Duration) -> StoreResult<Log> {
+        let project = self.project(scope, false).await?;
+        Ok(runs::empty_log(&project, wait).await?)
+    }
+
     async fn result(
         &self,
         scope: &TenantScope,
