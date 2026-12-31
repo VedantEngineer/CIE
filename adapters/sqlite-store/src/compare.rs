@@ -4,7 +4,7 @@ use crate::pack::unpack_span;
 use crate::project::{bytes, hex};
 use crate::revisions::{entry, revision_no};
 use crate::runs::missing_state;
-use crate::snapshot::{Results, attributes, grade, list, resolve, results, stop_at};
+use crate::snapshot::{Missing, Results, attributes, grade, list, resolve, results, stop_at};
 use crate::{Result, SqliteStore, StoreError};
 use async_trait::async_trait;
 use cie_core::ids::derive_relationship_id;
@@ -367,8 +367,10 @@ async fn one_side(
                 let reference = Some(reference.clone());
                 (found.results, found.id, found.standing, reference)
             }
-            Err(None) => return Ok(Err(Unfit::Unknown)),
-            Err(Some(newest)) => return Ok(Err(Unfit::NotReady(newest.state))),
+            Err(Missing::Everything) => return Ok(Err(Unfit::Unknown)),
+            Err(Missing::Deployment) => return Ok(Err(Unfit::NotDeployed)),
+            Err(Missing::Commit(commit)) => return Ok(Err(Unfit::NotIndexed(commit))),
+            Err(Missing::Stage(newest)) => return Ok(Err(Unfit::NotReady(newest.state))),
         },
         Named::Revision(id) => {
             let Some(number) = revision_no(transaction, id).await? else {

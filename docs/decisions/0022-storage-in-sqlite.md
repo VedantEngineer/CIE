@@ -179,7 +179,7 @@ index, and `?` a value that can be missing.
 | `text_word` | term_no, text_no*; weight | The words of a text |
 | `embedding_space` | space_no; **id**, model, dimension, active | The models. The identity covers all that can change a vector (ADR 0020). At most one is active, and activating one deletes nothing. |
 | `text_vector` | vector_no; **text_no, space_no**, vector, cut_off | The vector of a text as 4-byte numbers, and whether the model did not read the text to its end |
-| `event` | number; time, type, reference, stage?, before?, after?, files, count, entities? | Events, of the type "stage" or "deployment" ([ADR 0023](0023-changes-between-revisions.md)). They hold the identifiers of the revisions, and key, kind, full name and marks of each entity, because row numbers can be used again. A number of an event is never used twice (`AUTOINCREMENT`). |
+| `event` | number; time, reference, stage?, before?, after?, files, count, entities?, deployment? | Events, of a stage or of a deployment ([ADR 0023](0023-changes-between-revisions.md)). They hold the identifiers of the revisions, and key, kind, full name and marks of each entity, because row numbers can be used again. A number of an event is never used twice (`AUTOINCREMENT`). |
 | `deployment` | deployment_no; **environment, service, started**, commit_sha, ended?, package?, reporter, reporter_version, reporter_id | Deployments as they were reported. The end is worked out when reading (ADR 0023). |
 
 - **Numbers** (`_no`) take the place of keys with 64 characters and never leave the adapter.
@@ -338,6 +338,19 @@ more goes at the next cleaning, in this order:
   needed, and the restore goes on: at step 3 if `<project>.new` still exists, else at step 5.
   If it is not there, a leftover `.new` or `.old` is deleted. So a kill at any point leaves the
   old or the new state, never an empty project. A power cut has not been tested.
+
+  Added when this was built (step 6 of Phase 5):
+  - `<project>.restore` also says whether the project had a file before. Without one, a restore
+    makes the project, for example on another computer.
+  - A copy made by an older CIE gets the present tables in `<project>.new`. The copy itself is
+    never written to.
+  - Refused are a copy of another project, a damaged one, one made by a newer CIE, and one with
+    unfinished changes beside it (`-wal`, `-journal`). A project of a newer CIE is not replaced
+    either. A project file that cannot be read any more is replaced, because that is what a
+    restore is for.
+  - The target of a copy must not exist. Until it is checked, the copy is named `<target>.part`.
+  - Both are functions of `SqliteStore` and of no interface, because a file is a matter of this
+    storage alone.
 - **Events begin anew** (ADR 0023) in a new file, after a restore, after an update that makes
   old results useless, and after a migration that empties facts. In one transaction, before any
   stage runs, all events go, the project gets a new random generation, and the numbers start at

@@ -27,7 +27,7 @@ pub use project::Project;
 pub use renames::Container;
 pub use runner::{Runner, RunnerOptions};
 pub use store::{
-    Attempt, Due, Events, FactRecord, Lead, Log, ProjectSettings, Requested, Run, Settings,
-    StageCoverage, StageInput, StageResult, StoreError, StoreResult, SyncStore, Watch,
-    WorkspaceDue,
+    Attempt, Deployments, Due, Events, FactRecord, Lead, Log, ProjectSettings, Recorded, Requested,
+    Run, Settings, StageCoverage, StageInput, StageResult, StoreError, StoreResult, SyncStore,
+    Watch, WorkspaceDue,
 };

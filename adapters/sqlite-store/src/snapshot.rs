@@ -1,5 +1,6 @@
 //! Answers one question from one state of the file.
 
+use crate::deployments::{of_commits, running};
 use crate::facts::load_result;
 use crate::pack::{Place, unpack, unpack_span};
 use crate::project::{Project, bytes, hex, json};
@@ -8,12 +9,12 @@ use crate::runs::attempt;
 use crate::vectors::{active, space_no};
 use crate::{Result, SqliteStore, StoreError, settings};
 use async_trait::async_trait;
-use cie_core::ids::derive_relationship_id;
+use cie_core::ids::{derive_entity_key, derive_relationship_id};
 use cie_core::{
-    ArtifactId, Attributes, ChunkId, Entity, EntityKey, Evidence, EvidenceGrade, EvidenceId,
-    EvidenceRef, ExtractionBatch, IndexCoverage, Newer, ProducerRef, ReadinessLevel, Reading,
-    Relationship, RevisionId, RevisionKind, RevisionRef, RuntimeMode, Stage, StageState, Standing,
-    SymbolId, TenantScope,
+    ArtifactId, Attributes, ChunkId, Entity, EntityKey, EntityKind, Evidence, EvidenceGrade,
+    EvidenceId, EvidenceMethod, EvidenceRef, ExtractionBatch, IndexCoverage, Newer, ProducerRef,
+    ReadinessLevel, Reading, Relationship, RelationshipKind, RevisionId, RevisionKind, RevisionRef,
+    RuntimeMode, Stage, StageState, Standing, SymbolId, TenantScope,
 };
 use cie_graph::{
     Direction, EntityInfo, FoundEdge, GraphError, GraphLevels, GraphNames, PathInfo,
@@ -68,8 +69,11 @@ pub struct Snapshot {
     standing: Standing,
     /// The syntax result of the newest state of the reference, if another one answers.
     newer_syntax: Option<i64>,
+    /// The commit or workspace that was asked about, if not the revision itself. Two commits can
+    /// have the same files, and then they are one revision.
+    asked: Option<RevisionRef>,
     /// Keeps the project open.
-    _project: Arc<Project>,
+    project: Arc<Project>,
 }
 
 impl SqliteStore {
@@ -84,25 +88,24 @@ impl SqliteStore {
         Ok(self.newest(scope, reference, needed).await?.ok())
     }
 
-    /// Without a revision that can answer, what the newest one lacks; `None` if nothing is known
-    /// of the reference.
     async fn newest(
         &self,
         scope: &TenantScope,
         reference: &RevisionRef,
         needed: &Needed,
-    ) -> Result<std::result::Result<Snapshot, Option<Newer>>> {
+    ) -> Result<std::result::Result<Snapshot, Missing>> {
         let deadline = Instant::now() + PATIENCE;
         let project = self.project(scope, false).await?;
         let mut transaction = project.read().await?;
         stop_at(&mut transaction, deadline).await?;
         Ok(match resolve(&mut transaction, reference, needed).await? {
-            Err(newer) => Err(newer),
+            Err(missing) => Err(missing),
             Ok(found) => {
                 let results = found.results;
                 let mut snapshot = results.snapshot(transaction, found.id, project, deadline);
                 snapshot.standing = found.standing;
                 snapshot.newer_syntax = found.newer_syntax;
+                snapshot.asked = Some(found.asked);
                 Ok(snapshot)
             }
         })
@@ -134,15 +137,55 @@ pub(crate) struct Resolved {
     pub results: Results,
     pub standing: Standing,
     newer_syntax: Option<i64>,
+    /// The commit in place of a deployment, else the reference itself.
+    asked: RevisionRef,
 }
 
-/// Its newest revision in which all `needed` stages are finished. Without one, what the newest
-/// lacks; `None` if nothing is known of the reference.
+/// Why a reference has no answer.
+pub(crate) enum Missing {
+    /// Nothing is known of it.
+    Everything,
+    /// No deployment runs there.
+    Deployment,
+    /// This commit runs there, but was never read.
+    Commit(String),
+    /// Its newest revision lacks a stage.
+    Stage(Newer),
+}
+
+/// Its newest revision in which all `needed` stages are finished. A deployment stands for the
+/// commit that runs there.
 pub(crate) async fn resolve(
     transaction: &mut Transaction<'static, Sqlite>,
     reference: &RevisionRef,
     needed: &Needed,
-) -> Result<std::result::Result<Resolved, Option<Newer>>> {
+) -> Result<std::result::Result<Resolved, Missing>> {
+    let RevisionRef::Deployment {
+        environment,
+        service,
+    } = reference
+    else {
+        return resolve_read(transaction, reference, needed).await;
+    };
+    let Some((sha, since)) = running(transaction, environment, service).await? else {
+        return Ok(Err(Missing::Deployment));
+    };
+    let commit = RevisionRef::Git { sha: sha.clone() };
+    let mut found = resolve_read(transaction, &commit, needed).await?;
+    match &mut found {
+        Ok(found) => found.standing.age_ms = (now() - since).max(0) as u64,
+        Err(Missing::Everything) => found = Err(Missing::Commit(sha)),
+        Err(_) => {}
+    }
+    Ok(found)
+}
+
+/// The same for what CIE has read itself.
+async fn resolve_read(
+    transaction: &mut Transaction<'static, Sqlite>,
+    reference: &RevisionRef,
+    needed: &Needed,
+) -> Result<std::result::Result<Resolved, Missing>> {
     let sql = "SELECT r.revision_no, r.id, m.saved, m.time FROM reference_move m \
                JOIN revision r USING (revision_no) WHERE m.reference = ? \
                ORDER BY m.number DESC";
@@ -183,6 +226,7 @@ pub(crate) async fn resolve(
                     results: found,
                     standing,
                     newer_syntax,
+                    asked: reference.clone(),
                 }));
             }
         };
@@ -206,7 +250,7 @@ pub(crate) async fn resolve(
             });
         }
     }
-    Ok(Err(newer))
+    Ok(Err(newer.map_or(Missing::Everything, Missing::Stage)))
 }
 
 #[async_trait]
@@ -231,17 +275,19 @@ impl Snapshots for SqliteStore {
         let found = self.newest(scope, reference, needed).await;
         let reference = reference.to_string();
         let found = match found {
-            Err(StoreError::UnknownProject) => Err(None),
+            Err(StoreError::UnknownProject) => Err(Missing::Everything),
             found => found.map_err(failed)?,
         };
         match found {
             Ok(snapshot) => Ok(Box::new(snapshot)),
-            Err(Some(newest)) => Err(RetrievalError::NotReady {
+            Err(Missing::Deployment) => Err(RetrievalError::NotDeployed(reference)),
+            Err(Missing::Commit(commit)) => Err(RetrievalError::NotIndexed { reference, commit }),
+            Err(Missing::Stage(newest)) => Err(RetrievalError::NotReady {
                 reference,
                 stage: newest.missing,
                 state: newest.state,
             }),
-            Err(None) => Err(RetrievalError::UnknownRevision(reference)),
+            Err(Missing::Everything) => Err(RetrievalError::UnknownRevision(reference)),
         }
     }
 }
@@ -321,7 +367,8 @@ impl Results {
             deadline,
             syntax_result: self.syntax.1,
             semantic_result: self.semantic.map(|(_, result)| result),
-            _project: project,
+            asked: None,
+            project,
         }
     }
 }
@@ -453,10 +500,6 @@ impl Snapshot {
         frontier: &[EntityKey],
         per_node: usize,
     ) -> Result<Vec<FoundEdge>> {
-        // Runtime relationships are not stored in sets.
-        if request.runtime == RuntimeMode::Only {
-            return Ok(Vec::new());
-        }
         let numbers = self.entity_numbers(frontier).await?;
         let at: HashMap<&EntityKey, usize> = frontier
             .iter()
@@ -467,12 +510,13 @@ impl Snapshot {
         let kinds: Vec<&str> = request.kinds.iter().map(|kind| kind.as_str()).collect();
         let kinds = json(&kinds)?;
         let mut found: Vec<(usize, i64, FoundEdge)> = Vec::new();
+        let unwanted = match request.direction {
+            Direction::Outgoing => Some(true),
+            Direction::Incoming => Some(false),
+            Direction::Both => None,
+        };
         for incoming in [false, true] {
-            let unwanted = match incoming {
-                false => Direction::Incoming,
-                true => Direction::Outgoing,
-            };
-            if request.direction == unwanted {
+            if request.runtime == RuntimeMode::Only || unwanted == Some(incoming) {
                 continue;
             }
             let sql = match incoming {
@@ -510,6 +554,29 @@ impl Snapshot {
                     grade: Some(grade(rank)?),
                 };
                 found.push((at[&from], rank, FoundEdge { from, other, edge }));
+            }
+        }
+        let wanted = |kind| request.kinds.is_empty() || request.kinds.contains(kind);
+        if request.runtime != RuntimeMode::Exclude && wanted(&RelationshipKind::DeployedIn) {
+            for relationship in self.deployed().await?.relationships {
+                let ends = [relationship.source, relationship.target];
+                for incoming in [false, true] {
+                    let (from, other) =
+                        (&ends[usize::from(incoming)], &ends[usize::from(!incoming)]);
+                    let Some(at) = at.get(from).filter(|_| unwanted != Some(incoming)) else {
+                        continue;
+                    };
+                    let edge = TraversedEdge {
+                        id: relationship.id.clone(),
+                        kind: relationship.kind.clone(),
+                        source: ends[0].clone(),
+                        target: ends[1].clone(),
+                        grade: None,
+                    };
+                    let (from, other) = (from.clone(), other.clone());
+                    // After all that has a grade.
+                    found.push((*at, -1, FoundEdge { from, other, edge }));
+                }
             }
         }
         // Never by the numbers of this file: another file has others.
@@ -576,7 +643,128 @@ impl Snapshot {
         })
     }
 
-    /// Where a relationship of an answer comes from. `None` if this revision does not have it.
+    /// Where the commit ran, with a piece of evidence for each record. Made for this question from
+    /// all that is known now, and never stored with the facts. Empty for a workspace, because
+    /// only commits are deployed.
+    pub async fn deployed(&mut self) -> Result<ExtractionBatch> {
+        let commits = match &self.asked {
+            Some(RevisionRef::Git { sha }) => vec![sha.clone()],
+            Some(_) => Vec::new(),
+            None => {
+                let sql = "SELECT DISTINCT substr(reference, 5) FROM reference_move \
+                           WHERE revision_no = ? AND reference LIKE 'git:%'";
+                let query = sqlx::query_scalar(sql).bind(self.revision_no);
+                query.fetch_all(&mut *self.transaction).await?
+            }
+        };
+        let mut batch = ExtractionBatch::new();
+        let mut relationships: BTreeMap<_, Relationship> = BTreeMap::new();
+        for deployment in of_commits(&mut self.transaction, &commits).await? {
+            let report = deployment.report;
+            let (source, unknown) = self.what_ran(report.package.as_deref()).await?;
+            let name = format!("{}/{}", report.environment, report.service);
+            let target = self.environment(&name);
+            let kind = RelationshipKind::DeployedIn;
+            let id = derive_relationship_id(kind.as_str(), &source, &target.key, None);
+            let relationship = relationships.entry(id.clone()).or_insert(Relationship {
+                id,
+                kind,
+                source,
+                target: target.key.clone(),
+                attrs: Attributes::new(),
+                evidence: Vec::new(),
+            });
+            let mut times = serde_json::json!({
+                "started": report.started, "ended": deployment.ended,
+            });
+            if let Some(package) = unknown {
+                times["package"] = package.into();
+            }
+            let all = relationship.attrs.entry("deployments".into());
+            let all = all.or_insert_with(|| serde_json::json!([]));
+            all.as_array_mut()
+                .into_iter()
+                .for_each(|all| all.push(times.clone()));
+            let mut evidence = Evidence {
+                id: EvidenceId::from_raw(""),
+                method: EvidenceMethod::RuntimeObservation,
+                static_grade: None,
+                confidence: None,
+                reference: EvidenceRef::ExternalRecord {
+                    system: report.reporter.name.clone(),
+                    record_id: report.record_id,
+                },
+                producer: report.reporter,
+                verifier: None,
+                revision: self.revision.clone(),
+            };
+            evidence.id = evidence.derived_id();
+            relationship.evidence.push(evidence.id.clone());
+            batch.evidence.push(evidence);
+            batch.entities.push(target);
+        }
+        batch.entities.sort_by(|a, b| a.key.cmp(&b.key));
+        batch.entities.dedup();
+        batch.evidence.sort_by(|a, b| a.id.cmp(&b.id));
+        batch.evidence.dedup();
+        batch.relationships = relationships.into_values().collect();
+        for relationship in &mut batch.relationships {
+            relationship.evidence.sort();
+            relationship.evidence.dedup();
+        }
+        Ok(batch)
+    }
+
+    /// The package that was deployed, or the whole repository. If the commit does not have the
+    /// package, its name is given back too.
+    async fn what_ran<'a>(
+        &mut self,
+        package: Option<&'a str>,
+    ) -> Result<(EntityKey, Option<&'a str>)> {
+        let sql = "SELECT e.key FROM entity e JOIN set_entity s USING (entity_no) \
+                   JOIN result_set l USING (set_no) WHERE l.result_no = ?1 AND e.kind = ?2 \
+                   AND (?3 IS NULL OR e.qualified_name = ?3) ORDER BY e.key LIMIT 1";
+        let wanted = [
+            (EntityKind::Package, package),
+            (EntityKind::Repository, None),
+        ];
+        for (kind, name) in wanted {
+            if kind == EntityKind::Package && name.is_none() {
+                continue;
+            }
+            let query = sqlx::query_scalar(sql)
+                .bind(self.syntax)
+                .bind(kind.as_str());
+            let key: Option<Vec<u8>> = query
+                .bind(name)
+                .fetch_optional(&mut *self.transaction)
+                .await?;
+            if let Some(key) = key {
+                let unknown = package.filter(|_| kind == EntityKind::Repository);
+                return Ok((EntityKey::from_raw(hex(&key)), unknown));
+            }
+        }
+        Err(StoreError::Damaged("the revision has no repository".into()))
+    }
+
+    /// Stands in no set, so nothing finds it by its name.
+    fn environment(&self, name: &str) -> Entity {
+        let kind = EntityKind::Extension("deployment.Environment".into());
+        let project = &self.project.scope().project_id;
+        Entity {
+            key: derive_entity_key(project, kind.as_str(), name),
+            kind,
+            name: name.to_owned(),
+            qualified_name: name.to_owned(),
+            symbol: None,
+            location: None,
+            signature: None,
+            content_hash: None,
+        }
+    }
+
+    /// Where a relationship of an answer comes from. `None` if this revision does not have it, and
+    /// for one that `deployed` explains.
     pub async fn record(&mut self, edge: &TraversedEdge) -> Result<Option<FactRecord>> {
         let between = Some((&edge.source, &edge.target));
         let (mut found, mut evidence) = self.relationships(between).await?;
@@ -973,7 +1161,21 @@ impl GraphNames for Snapshot {
             .fetch_all(&mut *self.transaction)
             .await
             .map_err(StoreError::from)?;
-        Ok(rows.iter().map(info).collect::<Result<_>>()?)
+        let mut infos = rows.iter().map(info).collect::<Result<Vec<_>>>()?;
+        if infos.len() < keys.len() {
+            let environments = self.deployed().await?.entities.into_iter();
+            let asked = environments.filter(|entity| keys.contains(&entity.key));
+            infos.extend(asked.map(|entity| EntityInfo {
+                key: entity.key,
+                kind: entity.kind,
+                name: entity.name,
+                qualified_name: entity.qualified_name,
+                path: None,
+                content_hash: None,
+                location: None,
+            }));
+        }
+        Ok(infos)
     }
 
     async fn paths(&mut self) -> GraphResult<Vec<PathInfo>> {

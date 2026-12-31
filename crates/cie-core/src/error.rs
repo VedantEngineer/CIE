@@ -25,6 +25,9 @@ pub enum CieError {
     #[error("invalid relationship: {0}")]
     InvalidRelationship(String),
 
+    #[error("invalid deployment: {0}")]
+    InvalidDeployment(String),
+
     #[error("invalid revision ref: {0}")]
     InvalidRevisionRef(String),
 }

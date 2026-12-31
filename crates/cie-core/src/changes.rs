@@ -1,6 +1,7 @@
 //! What differs between two revisions, and the events that tell about it (ADR 0023).
 
 use crate::coverage::{Reading, SemanticCoverage};
+use crate::deployment::Deployment;
 use crate::ids::{EntityKey, RelationshipId, RevisionId};
 use crate::model::{
     ArtifactKind, Attributes, EntityKind, Evidence, EvidenceGrade, Relationship, RelationshipKind,
@@ -176,10 +177,49 @@ pub struct ChangedEntity {
     pub marks: Vec<Mark>,
 }
 
+/// Something is different now for whoever keeps answers of CIE.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum Event {
+    Stage(StageEvent),
+    Deployment(DeploymentEvent),
+}
+
+impl Event {
+    /// Counts up from 1 within a generation, whatever the event tells of.
+    pub fn number(&self) -> u64 {
+        match self {
+            Self::Stage(event) => event.number,
+            Self::Deployment(event) => event.number,
+        }
+    }
+
+    pub fn reference(&self) -> &RevisionRef {
+        match self {
+            Self::Stage(event) => &event.reference,
+            Self::Deployment(event) => &event.reference,
+        }
+    }
+}
+
+/// A deployment was reported, or what is known of one was corrected.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DeploymentEvent {
+    pub number: u64,
+    /// Milliseconds since 1970.
+    pub time: i64,
+    pub reference: RevisionRef,
+    /// With its end as it was worked out then.
+    pub deployment: Deployment,
+    /// The commit for which the reference stood until then; `None` if for none.
+    pub before: Option<String>,
+    /// The one for which it stands now. The same as before if only an older record is new.
+    pub after: Option<String>,
+}
+
 /// Another result answers for one stage of a reference than before.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Event {
-    /// Counts up from 1 within a generation.
+pub struct StageEvent {
     pub number: u64,
     /// Milliseconds since 1970.
     pub time: i64,
@@ -206,6 +246,13 @@ pub struct Answering {
     pub revision: RevisionId,
 }
 
+/// What a deployment reference stands for.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Running {
+    pub reference: RevisionRef,
+    pub commit: String,
+}
+
 /// Where a reader of events begins.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct EventPosition {
@@ -215,6 +262,8 @@ pub struct EventPosition {
     pub number: u64,
     /// What answers at this position, sorted by reference and stage.
     pub answers: Vec<Answering>,
+    /// Sorted by reference.
+    pub running: Vec<Running>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

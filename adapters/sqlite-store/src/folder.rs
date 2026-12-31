@@ -6,12 +6,39 @@ use std::fs::{File, OpenOptions};
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
+#[derive(Clone)]
 pub struct Paths {
     pub database: PathBuf,
     /// Held by the one program that runs the stages.
     pub lock: PathBuf,
     /// Shared by every program that has the project open.
     pub open: PathBuf,
+    /// The three files of a restore (see `copies.rs`): what comes, what was, and a mark that
+    /// the restore counts.
+    pub new: PathBuf,
+    pub old: PathBuf,
+    pub restore: PathBuf,
+}
+
+/// Adds to a whole file name, as SQLite does for `-wal`.
+pub fn with_ending(path: &Path, ending: &str) -> PathBuf {
+    let mut name = path.as_os_str().to_owned();
+    name.push(ending);
+    name.into()
+}
+
+/// Makes sure that new and renamed files of the folder of `path` are on the disk. Windows
+/// offers no such call.
+pub fn sync_folder(path: &Path) -> std::io::Result<()> {
+    #[cfg(unix)]
+    if let Some(folder) = path
+        .parent()
+        .filter(|folder| !folder.as_os_str().is_empty())
+    {
+        File::open(folder)?.sync_all()?;
+    }
+    let _ = path;
+    Ok(())
 }
 
 fn is_identifier(text: &str) -> bool {
@@ -37,6 +64,9 @@ pub fn locate(options: &StoreOptions, scope: &TenantScope, create: bool) -> Resu
     let folder = options.folder.join(tenant);
     let paths = Paths {
         database: folder.join(format!("{project}.db")),
+        new: folder.join(format!("{project}.new")),
+        old: folder.join(format!("{project}.old")),
+        restore: folder.join(format!("{project}.restore")),
         lock: folder.join(format!("{project}.lock")),
         open: folder.join(format!("{project}.open")),
     };
@@ -44,10 +74,14 @@ pub fn locate(options: &StoreOptions, scope: &TenantScope, create: bool) -> Resu
         return Err(StoreError::UnknownProject);
     }
     create_folder(&folder)?;
-    for path in [&paths.database, &paths.lock, &paths.open] {
+    let files = [&paths.database, &paths.lock, &paths.open];
+    for path in files
+        .into_iter()
+        .chain([&paths.new, &paths.old, &paths.restore])
+    {
         refuse_link(path)?;
     }
-    if !create && !paths.database.exists() {
+    if !create && !paths.database.exists() && !paths.restore.exists() {
         return Err(StoreError::UnknownProject);
     }
     let real = std::fs::canonicalize(&folder)?;
@@ -73,10 +107,18 @@ fn create_folder(folder: &Path) -> std::io::Result<()> {
 
 /// Opens a file and creates it if needed, on Unix for its owner alone.
 pub fn open_file(path: &Path) -> std::io::Result<File> {
-    let mut options = OpenOptions::new();
-    options.read(true).write(true).create(true).truncate(false);
+    private(OpenOptions::new().create(true).truncate(false), path)
+}
+
+/// The same for a file that must not be there yet.
+pub fn new_file(path: &Path) -> std::io::Result<File> {
+    private(OpenOptions::new().create_new(true), path)
+}
+
+fn private(options: &mut OpenOptions, path: &Path) -> std::io::Result<File> {
+    options.read(true).write(true);
     #[cfg(unix)]
-    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    std::os::unix::fs::OpenOptionsExt::mode(options, 0o600);
     options.open(path)
 }
 

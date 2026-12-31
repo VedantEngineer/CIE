@@ -49,7 +49,7 @@ its ID. A separate content hash shows that the body changed. See
 | 2 | Parsing Rust, storing the graph | Done |
 | 3 | Calls, references, dependencies, test links, graph traversal | Done |
 | 4 | Documents and search | Done |
-| 5 | Incremental indexing, one SQLite file for each project | In progress, step 5 of 8 finished ([plan](docs/phases/phase-5-plan.md)) |
+| 5 | Incremental indexing, one SQLite file for each project | In progress, step 6 of 8 finished ([plan](docs/phases/phase-5-plan.md)) |
 | 6 | HTTP API, worker and Rust SDK | Not started |
 | 7–8 | Monitoring and coding-agent integrations | Not started |
 
@@ -86,6 +86,10 @@ its ID. A separate content hash shows that the body changed. See
   `src/tests/old.rs`.
 - Tells other programs what changed. After each save, an event names the functions that differ,
   and a reader who missed events notices it.
+- Records which commit was deployed where, if a trusted reporter says so. A question can then be
+  about the code that runs in production, and the last two deployments can be compared.
+- Copies a project while it is in use, and restores a copy. A crash meanwhile leaves the old or
+  the restored state, never half of one.
 - Goes on after a crash. A stage that failed keeps its reason and is not repeated without need.
   Several programs can share a project; one runs the stages, and another takes over when it ends.
 - Accepts a fact only from a component that the project permits to state it. `Verified` facts
@@ -148,7 +152,8 @@ cargo run --release -p cie-graph-integration --example compare_folders -- path/t
 ```
 
 The index stays in `target/cie-data`, or in the folder that `CIE_DATA`
-names, so a second start answers at once.
+names, so a second start answers at once. `CIE_COPY=<file>` writes a copy of it, and
+`CIE_RESTORE=<file>` puts a copy back.
 
 To measure search with the embedding model, download `config.json`, `tokenizer.json` and
 `model.safetensors` of

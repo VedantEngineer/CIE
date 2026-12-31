@@ -254,11 +254,20 @@ this is true:
 
 ### For the Phase 5 report
 
+Where the tests of step 6 differ from section 2:
+
+- **Test 16** stops a restore before each change it makes to a file, and also kills a real
+  program 25 times at different moments. The kills found a mistake: a file of SQLite
+  (`-journal`) stayed behind. It is corrected.
+- **Test 10** now has the case "the same copy restored twice". "Git revision removed" follows
+  with step 7.
+- **Test 11** cannot show yet that cleaning keeps the records, because step 7 builds the cleaning.
+
 Where the tests of step 5 differ from section 2:
 
 - **Test 10** compares with everything that the two revisions hold, read by other, simpler code.
   Test 1 shows that they hold what a fresh index finds. The cases "Git revision removed" and "the
-  same copy restored twice" follow with steps 7 and 6, which build them.
+  same copy restored twice" were left to steps 7 and 6, which build them.
 - **Test 1** now compares each two states of its series in both directions, and a reader who knows
   only the events must arrive at the same entities.
 - One mistake that was put in on purpose passed all of the series: a relationship that two files

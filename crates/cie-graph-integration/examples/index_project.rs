@@ -7,6 +7,8 @@
 //! `CIE_DATA=<folder>` says where the index is kept, else it is `target/cie-data`.
 //! `CIE_WATCH=1` goes on: edit the project, and it says what changed and when names and
 //! calls are up to date.
+//! `CIE_COPY=<file>` writes a copy of the finished index, and `CIE_RESTORE=<file>` first puts
+//! one back, for the same folder.
 //! `CIE_DUMP=1` lists every relationship.
 //! `CIE_SAMPLE=30` also prints that many verified and guessed calls to check by hand.
 
@@ -15,7 +17,7 @@ mod common;
 
 use cie_core::{
     EntityKey, Event, EventHistory, EvidenceGrade, EvidenceRef, ExtractionBatch, RelationshipKind,
-    RevisionRef, Stage, TenantScope,
+    RevisionRef, Stage, StageEvent, TenantScope,
 };
 use cie_graph::{Direction, TraversalRequest, find_entities, traverse_levels};
 use cie_ingestion::{
@@ -50,6 +52,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // Each folder is a project of its own.
     let s = scope(&format!("index-project {}", root.display()));
 
+    if let Some(copy) = std::env::var_os("CIE_RESTORE") {
+        store.restore(&s, Path::new(&copy)).await?;
+        println!("restored {}", copy.display());
+    }
+
     let mut clock = Instant::now();
     let mut step = |name: &str, note: String| {
         println!("{name:<8} {:>8.1?}  {note}", clock.elapsed());
@@ -83,6 +90,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
     }
     step("index", format!("{} files parsed", runner.parsed_files()));
+    if let Some(copy) = std::env::var_os("CIE_COPY") {
+        store.copy(&s, Path::new(&copy)).await?;
+        step("copy", copy.display().to_string());
+    }
     if std::env::var_os("CIE_WATCH").is_some() {
         tokio::spawn(async move { runner.run().await });
         return watch(&store, &s, &source).await;
@@ -223,8 +234,10 @@ async fn watch(
         match events.await? {
             EventHistory::Events(events) => {
                 for event in events {
-                    position.number = event.number;
-                    tell(&event);
+                    position.number = event.number();
+                    if let Event::Stage(event) = event {
+                        tell(&event);
+                    }
                 }
             }
             EventHistory::NotAvailable => {
@@ -237,7 +250,7 @@ async fn watch(
 }
 
 /// Says which entities are not what they were.
-fn tell(event: &Event) {
+fn tell(event: &StageEvent) {
     let files = event.files.map(|files| format!("{files} files, "));
     println!(
         "  event {}, {}: {}{} entities changed",

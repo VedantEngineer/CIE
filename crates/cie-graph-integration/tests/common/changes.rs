@@ -2,8 +2,8 @@
 
 use super::file::{Guesses, accept_commit, scope};
 use cie_core::{
-    Answering, Changes, EntityKey, EntityKind, EventHistory, EvidenceGrade, Mark, Relationship,
-    RevisionId, RevisionRef, Stage, TenantScope,
+    Answering, Changes, EntityKey, EntityKind, Event, EventHistory, EvidenceGrade, Mark,
+    Relationship, RevisionId, RevisionRef, Stage, TenantScope,
 };
 use cie_ingestion::RevisionStore;
 use cie_ingestion::ids::artifact_id;
@@ -161,6 +161,8 @@ pub struct Reader {
     /// Entities of each reference.
     entities: BTreeMap<String, BTreeSet<EntityKey>>,
     pub seen: usize,
+    /// What each deployment reference stands for.
+    running: BTreeMap<String, String>,
 }
 
 fn table(answers: Vec<Answering>) -> BTreeMap<(String, Stage), RevisionId> {
@@ -185,9 +187,21 @@ impl Reader {
                 break;
             }
             for event in events {
-                assert_eq!(event.number, self.number + 1, "{about}");
-                self.number = event.number;
+                assert_eq!(event.number(), self.number + 1, "{about}");
+                self.number = event.number();
                 self.seen += 1;
+                let event = match event {
+                    Event::Stage(event) => event,
+                    Event::Deployment(event) => {
+                        let name = event.reference.to_string();
+                        let before = match event.after {
+                            Some(after) => self.running.insert(name, after),
+                            None => self.running.remove(&name),
+                        };
+                        assert_eq!(before, event.before, "{about}");
+                        continue;
+                    }
+                };
                 let name = event.reference.to_string();
                 let key = (name.clone(), event.stage);
                 let before = match event.after {
@@ -218,6 +232,9 @@ impl Reader {
             (&self.generation, self.number)
         );
         assert_eq!(self.answers, table(now.answers), "{about}");
+        let running = now.running.into_iter();
+        let running = running.map(|now| (now.reference.to_string(), now.commit));
+        assert_eq!(self.running, running.collect(), "{about}");
         for ((name, stage), revision) in &self.answers {
             if *stage == Stage::Syntax {
                 let snapshot = store.snapshot(s, revision).await.unwrap();

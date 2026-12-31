@@ -4,8 +4,8 @@ use crate::facts::CheckedFacts;
 use crate::index::numbers;
 use async_trait::async_trait;
 use cie_core::{
-    ChunkId, EventHistory, EventPosition, Evidence, Fingerprint, Gap, IndexCoverage, Relationship,
-    RevisionId, RevisionRef, Stage, StageState, TenantScope,
+    ChunkId, Deployment, DeploymentReport, EventHistory, EventPosition, Evidence, Fingerprint, Gap,
+    IndexCoverage, Relationship, RevisionId, RevisionRef, Stage, StageState, TenantScope,
 };
 use cie_evidence::Permissions;
 use cie_indexing::{EmbeddingProvider, SpaceId, SpaceStatus, VectorStore};
@@ -145,6 +145,34 @@ pub trait Events: Send + Sync {
         number: u64,
         limit: u32,
     ) -> StoreResult<EventHistory>;
+}
+
+/// What became of a report.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Recorded {
+    pub deployment: Deployment,
+    /// False if everything in it was known.
+    pub changed: bool,
+}
+
+/// Keeps which commit ran where (ADR 0023, section 4). CIE cannot compute this again.
+#[async_trait]
+pub trait Deployments: Send + Sync {
+    /// Adds a record, or the end or the package to a known one. Refused if CIE was not started
+    /// with this reporter as a trusted one. The same transaction stores an event.
+    async fn record_deployment(
+        &self,
+        scope: &TenantScope,
+        report: &DeploymentReport,
+    ) -> StoreResult<Recorded>;
+
+    /// The newest start first.
+    async fn deployments(
+        &self,
+        scope: &TenantScope,
+        environment: &str,
+        service: &str,
+    ) -> StoreResult<Vec<Deployment>>;
 }
 
 /// What the last attempt of a stage without an up-to-date result came to.

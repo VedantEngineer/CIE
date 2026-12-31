@@ -4,6 +4,7 @@
 //! before and after, so no caller has to know which events its change brings.
 
 use crate::compare::{Sets, entities, files, relationships, sets_of};
+use crate::deployments::all_running;
 use crate::facts::stage_no;
 use crate::project::{Project, bytes, hex, json};
 use crate::revisions::now;
@@ -13,12 +14,14 @@ use crate::vectors::{active, space_no};
 use crate::{Result, SqliteStore, StoreError};
 use async_trait::async_trait;
 use cie_core::{
-    Answering, Event, EventHistory, EventPosition, RevisionId, RevisionRef, Stage, TenantScope,
+    Answering, Deployment, DeploymentEvent, Event, EventHistory, EventPosition, RevisionId,
+    RevisionRef, Stage, StageEvent, TenantScope,
 };
 use cie_retrieval::Needed;
 use cie_sync::{Events, StoreResult, changed_entities, entity_changes, numbers};
+use serde::{Deserialize, Serialize};
 use sqlx::{Row, Sqlite, SqliteConnection, Transaction};
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 
 /// More entities than this are only counted.
 const MAX_LISTED: usize = 10_000;
@@ -270,6 +273,40 @@ async fn insert(connection: &mut SqliteConnection, moved: &Moved, list: &List) -
     Ok(())
 }
 
+/// What the event of a deployment says besides its place.
+#[derive(Serialize, Deserialize)]
+struct Deployed {
+    record: Deployment,
+    before: Option<String>,
+    after: Option<String>,
+}
+
+/// Notes that a deployment is new or known better. `running` are the commits before and now.
+pub async fn insert_deployment(
+    connection: &mut SqliteConnection,
+    deployment: &Deployment,
+    running: [Option<String>; 2],
+) -> Result<()> {
+    let [before, after] = running;
+    let text = json(&Deployed {
+        record: deployment.clone(),
+        before,
+        after,
+    })?;
+    sqlx::query("INSERT INTO event (time, reference, count, deployment) VALUES (?, ?, 0, ?)")
+        .bind(now())
+        .bind(deployment.report.reference().to_string())
+        .bind(text)
+        .execute(connection)
+        .await?;
+    Ok(())
+}
+
+fn deployed(text: &str) -> Result<Deployed> {
+    serde_json::from_str(text)
+        .map_err(|error| StoreError::Damaged(format!("the deployment of an event: {error}")))
+}
+
 /// Makes a change and stores its events with it. Comparing can take long, and nobody else could
 /// write meanwhile. So the change is made once to see what would answer then, taken back, and
 /// made for good once the lists are there. If another program came in between, the lists that no
@@ -379,6 +416,7 @@ async fn position(transaction: &mut Transaction<'static, Sqlite>) -> Result<Even
         generation,
         number: number as u64,
         answers,
+        running: all_running(transaction).await?,
     })
 }
 
@@ -404,8 +442,8 @@ async fn after(
     if number == last {
         return Ok(EventHistory::Events(Vec::new()));
     }
-    let sql = "SELECT number, time, reference, stage, before, after, files, count, entities \
-               FROM event WHERE number > ? ORDER BY number LIMIT ?";
+    let sql = "SELECT number, time, reference, stage, before, after, files, count, entities, \
+               deployment FROM event WHERE number > ? ORDER BY number LIMIT ?";
     let rows = sqlx::query(sql)
         .bind(number)
         .bind(limit.clamp(1, MAX_EVENTS))
@@ -414,25 +452,43 @@ async fn after(
     let mut out = Vec::with_capacity(rows.len());
     let revision = |id: Option<&[u8]>| id.map(|id| RevisionId::from_raw(hex(id)));
     for row in rows {
+        let number = row.try_get::<i64, _>(0)? as u64;
+        let (time, reference) = (row.try_get(1)?, reference(row.try_get(2)?)?);
+        if let Some(text) = row.try_get(9)? {
+            let Deployed {
+                record: deployment,
+                before,
+                after,
+            } = deployed(text)?;
+            out.push(Event::Deployment(DeploymentEvent {
+                number,
+                time,
+                reference,
+                deployment,
+                before,
+                after,
+            }));
+            continue;
+        }
         let entities = row.try_get::<Option<&str>, _>(8)?.map(serde_json::from_str);
         let entities = entities
             .transpose()
             .map_err(|error| StoreError::Damaged(format!("the entities of an event: {error}")))?;
-        out.push(Event {
-            number: row.try_get::<i64, _>(0)? as u64,
-            time: row.try_get(1)?,
-            reference: reference(row.try_get(2)?)?,
+        out.push(Event::Stage(StageEvent {
+            number,
+            time,
+            reference,
             stage: stage_of(row.try_get(3)?)?,
             before: revision(row.try_get(4)?),
             after: revision(row.try_get(5)?),
             files: row.try_get::<Option<i64>, _>(6)?.map(|files| files as u64),
             count: row.try_get::<i64, _>(7)? as u64,
             entities,
-        });
+        }));
     }
     // The oldest ones go first, so only the next one can be missing.
     match out.first() {
-        Some(event) if event.number == number as u64 + 1 => Ok(EventHistory::Events(out)),
+        Some(event) if event.number() == number as u64 + 1 => Ok(EventHistory::Events(out)),
         _ => Ok(EventHistory::NotAvailable),
     }
 }
@@ -449,7 +505,7 @@ pub async fn check(transaction: &mut Transaction<'static, Sqlite>) -> Result<Vec
     }
     let sql = "SELECT reference, stage, after, before, \
                lag(after) OVER w, lag(number) OVER w, lead(number) OVER w \
-               FROM event WINDOW w AS (PARTITION BY reference, stage ORDER BY number)";
+               FROM event WHERE stage IS NOT NULL WINDOW w AS (PARTITION BY reference, stage ORDER BY number)";
     let rows = sqlx::query(sql).fetch_all(&mut **transaction).await?;
     let numbers = stored_numbers(transaction).await?;
     for row in rows {
@@ -467,6 +523,26 @@ pub async fn check(transaction: &mut Transaction<'static, Sqlite>) -> Result<Vec
                     "the events of {name} do not lead to what answers now"
                 ));
             }
+        }
+    }
+    let sql = "SELECT reference, deployment FROM event WHERE deployment IS NOT NULL \
+               ORDER BY number";
+    let mut last: BTreeMap<String, Option<String>> = BTreeMap::new();
+    for row in sqlx::query(sql).fetch_all(&mut **transaction).await? {
+        let event = deployed(row.try_get(1)?)?;
+        let name: String = row.try_get(0)?;
+        if last.get(&name).is_some_and(|last| *last != event.before) {
+            found.push(format!(
+                "an event of {name} does not begin where the last one ended"
+            ));
+        }
+        last.insert(name, event.after);
+    }
+    let now = all_running(transaction).await?;
+    for (name, commit) in last {
+        let now = now.iter().find(|now| now.reference.to_string() == name);
+        if now.map(|now| &now.commit) != commit.as_ref() {
+            found.push(format!("the events of {name} do not lead to what runs now"));
         }
     }
     Ok(found)

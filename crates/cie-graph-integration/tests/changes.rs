@@ -4,7 +4,7 @@ mod common;
 
 use cie_core::{
     ChangeList, Changes, EntityChange, EntityKind, Event, EventHistory, EvidenceGrade, Mark,
-    RevisionId, RevisionRef, RuntimeMode, Stage, StageState, TenantScope,
+    RevisionId, RevisionRef, RuntimeMode, Stage, StageEvent, StageState, TenantScope,
 };
 use cie_evidence::Permissions;
 use cie_indexing::{Embedding, EmbeddingProvider, HashingEmbedding, SpaceId};
@@ -104,7 +104,7 @@ impl Setup {
     }
 
     /// `number` counts those that the caller has seen.
-    async fn events(&self, number: &mut u64) -> Vec<Event> {
+    async fn events(&self, number: &mut u64) -> Vec<StageEvent> {
         let at = self.store.event_position(&self.scope).await.unwrap();
         let events = self
             .store
@@ -113,7 +113,11 @@ impl Setup {
             panic!("events are missing");
         };
         *number = at.number;
-        events
+        let staged = events.into_iter().map(|event| match event {
+            Event::Stage(event) => event,
+            Event::Deployment(event) => panic!("{event:?}"),
+        });
+        staged.collect()
     }
 
     async fn check(&self) {
@@ -749,9 +753,9 @@ async fn long_lists_are_cut_and_go_on() -> Test {
 /// Stage, before, after and the names of the entities.
 type Short = (Stage, Option<RevisionId>, Option<RevisionId>, Vec<String>);
 
-fn short(events: &[Event], reference: &RevisionRef) -> Vec<Short> {
+fn short(events: &[StageEvent], reference: &RevisionRef) -> Vec<Short> {
     let own = events.iter().filter(|event| event.reference == *reference);
-    let names = |event: &Event| {
+    let names = |event: &StageEvent| {
         let all = event.entities.iter().flatten();
         all.map(|e| e.entity.qualified_name.clone()).collect()
     };
@@ -905,7 +909,7 @@ async fn events_tell_what_answers() -> Test {
     assert_eq!(setup.events(&mut seen).await.len(), 2);
     store.activate_model(s, &HashingEmbedding.space()).await?;
     let found = setup.events(&mut seen).await;
-    let same = |e: &Event| e.stage == Vectors && e.before == some(&r1) && e.after == some(&r1);
+    let same = |e: &StageEvent| e.stage == Vectors && e.before == some(&r1) && e.after == some(&r1);
     assert!(found.len() == 2 && found.iter().all(same), "{found:?}");
 
     // Closed.

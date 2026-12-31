@@ -24,6 +24,10 @@ pub enum RetrievalError {
     Content(#[from] cie_ingestion::IngestionError),
     #[error("unknown revision {0}")]
     UnknownRevision(String),
+    #[error("nothing is known to run at {0}")]
+    NotDeployed(String),
+    #[error("commit {commit}, which runs at {reference}, is not indexed")]
+    NotIndexed { reference: String, commit: String },
     #[error("{reference} is not ready yet: the {} stage {state}", stage.as_str())]
     NotReady {
         reference: String,

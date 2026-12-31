@@ -277,7 +277,7 @@ need copies ([ADR 0022](0022-storage-in-sqlite.md)).
 
 ## Notes from building it
 
-Sections 1 to 3 are built. Decided on the way, where the text above left room:
+All four sections are built. Decided on the way, where the text above left room:
 
 - **The adapter works out events itself.** ADR 0022, section 14, wanted those who accept and
   publish to hand them over. Now each change goes through one function of the adapter, which
@@ -296,6 +296,16 @@ Sections 1 to 3 are built. Decided on the way, where the text above left room:
   side, is another one.
 - **A question about a file** (`src/tests.rs`) is one about its module. For the benchmark, q10 and
   q11 therefore count only renamed modules.
+- **Times of a deployment** may lie at most five minutes in the future, for a clock that is
+  ahead. Otherwise time alone would change what a reference stands for, and no event would tell.
+  Empty names are refused too.
+- **The first valid record of a trusted reporter makes the project file.** Refused ones do not.
+- **The age of an answer** about a deployment counts from the start of the deployment.
+- **Where a reader of events begins,** CIE also says which commit each deployment reference
+  stands for. An event of a deployment has no type column; it is one that has no stage.
+- **Two commits with the same files are one revision,** but perhaps only one was deployed.
+  `DEPLOYED_IN` therefore belongs to the commit in the question. A question that names a
+  revision gets the deployments of all its commits, and one about a workspace gets none.
 
 **Trial with the finished code.** The three labelled renames are found, with 56, 47 and 3
 functions. Between the state of CIE before Phase 5 and the end of step 4, 155 files differ, and

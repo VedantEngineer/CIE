@@ -4,6 +4,8 @@
 
 mod check;
 mod compare;
+mod copies;
+mod deployments;
 mod events;
 mod facts;
 mod folder;
@@ -20,8 +22,9 @@ use cie_core::{RevisionId, TenantScope};
 use cie_ingestion::IngestionError;
 use project::Project;
 pub use snapshot::Snapshot;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 use thiserror::Error;
 use tokio::sync::Mutex;
 
@@ -46,7 +49,9 @@ pub enum StoreError {
         "the project belongs to another version of CIE (tables {found}, this one needs {known})"
     )]
     OtherVersion { found: i64, known: i64 },
-    #[error("another program has the project open, so it cannot be created or updated now")]
+    #[error(
+        "another program has the project open, so it cannot be created, updated or replaced now"
+    )]
     InUse,
     #[error("SQLite did not accept the setting {0}")]
     Setting(&'static str),
@@ -94,6 +99,9 @@ pub struct StoreOptions {
     /// Accepts a kind of drive that CIE does not know. The data is not safe on a network
     /// drive, and those that CIE recognises are refused in any case.
     pub allow_unknown_drive: bool,
+    /// Names of those whose deployment records are believed. A wrong record would change what
+    /// `deployment:production/api` stands for.
+    pub trusted_reporters: Vec<String>,
 }
 
 /// All projects below one data folder. Cheap to clone.
@@ -109,6 +117,7 @@ impl SqliteStore {
         Self::with_options(StoreOptions {
             folder: folder.into(),
             allow_unknown_drive: false,
+            trusted_reporters: Vec::new(),
         })
     }
 
@@ -145,6 +154,40 @@ impl SqliteStore {
             } else {
                 open.push(project);
             }
+        }
+    }
+
+    /// Writes a copy of a project to `target`, which must not exist yet, while CIE goes on.
+    /// Deployment records cannot be computed again, so they need such copies. A copy is as
+    /// secret as the project itself.
+    pub async fn copy(&self, scope: &TenantScope, target: &Path) -> Result<()> {
+        copies::copy(&*self.project(scope, false).await?, target).await
+    }
+
+    /// Puts a copy in the place of the project, which loses everything that came after the copy.
+    /// Refused while anybody else has the project open. Readers of events have to begin anew.
+    pub async fn restore(&self, scope: &TenantScope, copy: &Path) -> Result<()> {
+        self.leave(scope).await?;
+        copies::restore(&self.options, scope, copy).await
+    }
+
+    /// Closes the project here, and waits a little for questions that still use it.
+    async fn leave(&self, scope: &TenantScope) -> Result<()> {
+        let start = Instant::now();
+        loop {
+            let mut open = self.open.lock().await;
+            let Some(at) = open.iter().position(|project| project.scope() == scope) else {
+                return Ok(());
+            };
+            if Arc::strong_count(&open[at]) == 1 {
+                open.remove(at).close().await;
+                return Ok(());
+            }
+            drop(open);
+            if start.elapsed() >= project::PATIENCE {
+                return Err(StoreError::InUse);
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
         }
     }
 

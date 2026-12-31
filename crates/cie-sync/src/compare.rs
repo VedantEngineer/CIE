@@ -70,6 +70,10 @@ pub enum ChangesError {
     Unknown(Named),
     #[error("{side} cannot be compared yet: its syntax stage {state}")]
     NotReady { side: Named, state: StageState },
+    #[error("nothing is known to run at {0}")]
+    NotDeployed(Named),
+    #[error("commit {commit}, which runs at {side}, is not indexed")]
+    NotIndexed { side: Named, commit: String },
     #[error("the list cannot go on, because the question or a compared result is another one now")]
     Replaced,
     #[error(transparent)]
@@ -137,6 +141,10 @@ pub trait Comparison: Send {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Unfit {
     Unknown,
+    /// A deployment reference without a deployment that runs.
+    NotDeployed,
+    /// The commit that runs there was never read.
+    NotIndexed(String),
     NotReady(StageState),
 }
 
@@ -446,6 +454,11 @@ pub async fn changes_between(
         let side = if is_newer { newer } else { older };
         match unfit {
             Unfit::Unknown => ChangesError::Unknown(side.clone()),
+            Unfit::NotDeployed => ChangesError::NotDeployed(side.clone()),
+            Unfit::NotIndexed(commit) => ChangesError::NotIndexed {
+                side: side.clone(),
+                commit,
+            },
             Unfit::NotReady(state) => ChangesError::NotReady {
                 side: side.clone(),
                 state,

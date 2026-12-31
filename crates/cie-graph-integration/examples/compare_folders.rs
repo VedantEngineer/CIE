@@ -80,7 +80,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     if let cie_core::EventHistory::Events(events) =
         store.events_after(&s, &at.generation, 0, 100).await?
     {
-        for event in events.iter().filter(|event| event.stage != Stage::Vectors) {
+        let staged = events.iter().filter_map(|event| match event {
+            cie_core::Event::Stage(event) => Some(event),
+            _ => None,
+        });
+        for event in staged.filter(|event| event.stage != Stage::Vectors) {
             let (number, stage) = (event.number, event.stage.as_str());
             let listed = event.entities.as_ref().map(Vec::len);
             println!(

@@ -1,12 +1,13 @@
 //! One open project: its locks, its connections, and the version of its tables.
 
 use crate::folder::{self, Paths, open_file};
-use crate::{Result, StoreError, StoreOptions, events, settings};
-use cie_core::TenantScope;
+use crate::{Result, StoreError, StoreOptions, copies, events, settings};
+use cie_core::{ProjectId, TenantId, TenantScope};
 use cie_evidence::Permissions;
 use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions, SqliteSynchronous};
 use sqlx::{Connection, Row, Sqlite, SqliteConnection, SqlitePool, Transaction};
 use std::fs::{File, TryLockError};
+use std::path::Path;
 use std::time::Duration;
 
 static MIGRATIONS: sqlx::migrate::Migrator = sqlx::migrate!("./migrations");
@@ -15,7 +16,7 @@ const READERS: u32 = 4;
 const WRITER_CACHE_KB: i64 = 32 * 1024;
 const READER_CACHE_KB: i64 = 8 * 1024;
 /// How long a writer waits for its turn.
-const PATIENCE: Duration = Duration::from_secs(5);
+pub const PATIENCE: Duration = Duration::from_secs(5);
 
 /// The same for a finished result. Whoever writes as long as this must have hung.
 const LONG_PATIENCE: Duration = Duration::from_secs(300);
@@ -147,12 +148,71 @@ async fn lock(
     }
 }
 
+/// Opens a lock file and takes it for this program alone.
+pub async fn exclusively(path: &Path) -> Result<File> {
+    let file = open_file(path)?;
+    lock(&file, File::try_lock).await?;
+    Ok(file)
+}
+
+/// Whose project a file holds, and the version of its tables. `None` if it holds none. Writes
+/// nothing, and does not see changes that still stand in a `-wal` beside it.
+pub async fn whose(database: &Path) -> Result<Option<(TenantScope, i64)>> {
+    let options = SqliteConnectOptions::new()
+        .filename(database)
+        .read_only(true)
+        .immutable(true);
+    let mut connection = SqliteConnection::connect_with(&options).await?;
+    let found = async {
+        let version = version(&mut connection).await?;
+        if version == 0 {
+            return Ok(None);
+        }
+        let sql = "SELECT tenant, project FROM project";
+        let row = sqlx::query(sql).fetch_one(&mut connection).await?;
+        let scope = TenantScope::new(
+            TenantId::from_raw(hex(row.try_get(0)?)),
+            ProjectId::from_raw(hex(row.try_get(1)?)),
+        );
+        Ok(Some((scope, version)))
+    };
+    let found = found.await;
+    connection.close().await?;
+    found
+}
+
 impl Project {
+    /// Opens nothing yet, and checks nothing.
+    pub fn over(paths: Paths, scope: &TenantScope, open: File) -> Self {
+        Self {
+            scope: scope.clone(),
+            writer: pool(&paths, false),
+            readers: pool(&paths, true),
+            paths,
+            _open: open,
+        }
+    }
+
     pub async fn open(options: &StoreOptions, scope: &TenantScope, create: bool) -> Result<Self> {
         let paths = folder::locate(options, scope, create)?;
         let open = open_file(&paths.open)?;
         loop {
             lock(&open, File::try_lock_shared).await?;
+            if copies::is_unfinished(&paths)? {
+                open.unlock()?;
+                lock(&open, File::try_lock).await?;
+                let _runner = exclusively(&paths.lock).await?;
+                // Another program may have done it while this one waited.
+                if copies::is_unfinished(&paths)? {
+                    copies::finish_other(&paths, scope).await?;
+                }
+                open.unlock()?;
+                continue;
+            }
+            copies::clean_other(&paths)?;
+            if !create && !paths.database.exists() {
+                return Err(StoreError::UnknownProject);
+            }
             let known = known_version();
             let found = Self::found_version(&paths).await?;
             if found > known {
@@ -167,18 +227,12 @@ impl Project {
             Self::update(&paths, scope).await?;
             open.unlock()?;
         }
-        let project = Self {
-            scope: scope.clone(),
-            writer: pool(&paths, false),
-            readers: pool(&paths, true),
-            paths,
-            _open: open,
-        };
+        let project = Self::over(paths, scope, open);
         project.read().await?;
         Ok(project)
     }
 
-    async fn found_version(paths: &Paths) -> Result<i64> {
+    pub async fn found_version(paths: &Paths) -> Result<i64> {
         if !paths.database.exists() {
             return Ok(0);
         }
@@ -189,8 +243,7 @@ impl Project {
     }
 
     async fn update(paths: &Paths, scope: &TenantScope) -> Result<()> {
-        let runner = open_file(&paths.lock)?;
-        lock(&runner, File::try_lock).await?;
+        let _runner = exclusively(&paths.lock).await?;
         drop(open_file(&paths.database)?);
         let writer = pool(paths, false);
         let done = Self::migrate(&writer, scope).await;
@@ -225,6 +278,11 @@ impl Project {
             events::begin_anew(&mut transaction).await?;
         }
         Ok(transaction.commit().await?)
+    }
+
+    /// Brings the tables to the version of this program, which must have the project for itself.
+    pub async fn update_tables(&self) -> Result<()> {
+        Self::migrate(&self.writer, &self.scope).await
     }
 
     pub fn scope(&self) -> &TenantScope {
