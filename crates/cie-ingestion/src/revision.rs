@@ -1,5 +1,5 @@
 //! Complete states of a project (ADR 0021): what a revision consists of, how it is named, and
-//! the store that accepts it. Replaces the differences of `store.rs` once PostgreSQL is gone.
+//! the store that accepts it.
 
 use crate::connector::{ChangeSet, SkippedFile, SourceKind};
 use crate::error::{IngestionError, Result};

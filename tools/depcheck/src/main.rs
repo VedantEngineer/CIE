@@ -56,7 +56,7 @@ fn layer_for(crate_name: &str) -> Option<Layer> {
         "cie-sdk" => Layer::Entry,
         // `cie-graph-integration` holds only tests and an example of the whole chain (RFC 0003).
         "cie-api" | "cie-worker" | "cie-graph-integration" => Layer::CompositionRoot,
-        "cie-local-blob-store" | "cie-local-embeddings" | "cie-sqlite-store" => Layer::Adapter,
+        "cie-local-embeddings" | "cie-sqlite-store" => Layer::Adapter,
         "depcheck" => Layer::Tooling,
         _ => return None,
     })
@@ -290,12 +290,10 @@ mod tests {
         assert_eq!(layer("cie-sdk"), Layer::Entry);
         assert_eq!(layer("cie-api"), Layer::CompositionRoot);
         assert_eq!(layer("cie-worker"), Layer::CompositionRoot);
-        assert_eq!(layer("cie-local-blob-store"), Layer::Adapter);
     }
 
     #[test]
     fn only_composition_roots_use_adapters() {
-        assert_eq!(layer("cie-local-blob-store"), Layer::Adapter);
         assert_eq!(layer("cie-local-embeddings"), Layer::Adapter);
         assert_eq!(layer("cie-sqlite-store"), Layer::Adapter);
         assert_eq!(layer("cie-graph-integration"), Layer::CompositionRoot);

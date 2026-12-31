@@ -2,7 +2,6 @@
 #![allow(dead_code, unused_imports)] // each test binary uses a part of this
 
 pub mod benchmark;
-pub mod db;
 pub mod file;
 pub mod memory;
 

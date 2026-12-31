@@ -5,13 +5,10 @@ mod common;
 
 use cie_core::{
     EntityKey, EvidenceGrade, ExtractionBatch, RelationshipKind, RevisionId, RevisionRef,
-    RuntimeMode, TenantScope,
+    TenantScope,
 };
 use cie_evidence::ProducerRegistration;
-use cie_graph::{
-    Direction, GraphStore, PostgresGraphStore, TraversalLimits, TraversalRequest, find_entities,
-    find_paths, traverse_levels,
-};
+use cie_graph::{Direction, TraversalRequest, find_entities, find_paths, traverse_levels};
 use cie_indexing::{
     Embedding, EmbeddingProvider, HashingEmbedding, MemoryVectorStore, RevisionChunk, VectorSearch,
     VectorStore, Words,
@@ -24,13 +21,11 @@ use cie_semantic::process::ProcessLimits;
 use cie_semantic::{RustAnalyzerProvider, SemanticProvider};
 use cie_sqlite_store::SqliteStore;
 use cie_sync::{Indexer, Outcome};
-use common::db::{EphemeralPg, ingest};
 use common::file::{Guesses, scope};
 use common::registrations;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::time::Instant;
 
 type Test = Result<(), Box<dyn std::error::Error>>;
 
@@ -493,7 +488,7 @@ async fn walkdir_answers_from_the_file_what_was_found() -> Test {
     let next = named("walkdir::IntoIter::<Iterator>::next");
     assert!(found.nodes.iter().any(|n| n.key == next && n.depth == 1));
 
-    // The best answers, the same as those of PostgreSQL before it was replaced.
+    // The best answers, recorded with the storage before this one.
     for (name, best) in [
         ("WalkDir::new", "walkdir::WalkDir::new"),
         ("walkdir::WalkDir", "walkdir::WalkDir"),
@@ -508,215 +503,6 @@ async fn walkdir_answers_from_the_file_what_was_found() -> Test {
     Ok(())
 }
 
-/// The old storage and the new one get the same project, each on its own.
-async fn both_storages_agree(root: &Path, names: &[&str]) -> Test {
-    let Some(provider) = rust_analyzer() else {
-        return Ok(());
-    };
-    let trusted: Vec<ProducerRegistration> = registrations(provider.id());
-    let s = scope("both");
-    let data = tempfile::tempdir()?;
-    let store = SqliteStore::new(data.path());
-    let state = read(&s, root).await;
-    let clock = Instant::now();
-    let accepted = accept_state(&store, &s, &state, &IngestRules::default(), true).await?;
-    let revision = accepted.revision_id;
-    let indexer = Indexer {
-        store: &store,
-        provider: &provider,
-        embedder: None,
-        trusted: &trusted,
-    };
-    indexer.index(&s, &revision).await?;
-    eprintln!("indexed into the file in {:.1?}", clock.elapsed());
-    let clock = Instant::now();
-    let again = indexer.index(&s, &revision).await?;
-    assert_eq!(
-        (again.syntax, again.semantic),
-        (Outcome::Present, Outcome::Present)
-    );
-    eprintln!("looked again in {:.1?}", clock.elapsed());
-    assert_eq!(store.check(&s).await?, Vec::<String>::new());
-
-    let mut new = store.snapshot(&s, &revision).await?.expect("indexed");
-    let batch = new.facts().await?;
-    let coverage = new.semantic_coverage.clone().unwrap().index.unwrap();
-    drop(new);
-
-    // The old storage names its revisions differently, and with them its evidence.
-    let db = EphemeralPg::start().await?;
-    let (old_revision, files) = ingest(&db, &s, root).await?;
-    let project = cie_sync::Project::at(s.clone(), old_revision.clone(), files);
-    let project = project.in_repository("project");
-    let out = project.with_input(|input| provider.analyze(&project.project_files(), input))?;
-    let old = PostgresGraphStore::with_producers(db.pool.clone(), trusted.clone());
-    old.commit_extraction(&s, &old_revision, &project.combined(&out.batch))
-        .await?;
-    old.commit_coverage(&s, &old_revision, &project.coverage(&out.stats))
-        .await?;
-
-    assert_eq!(old.load_entities(&s, &old_revision).await?, batch.entities);
-    assert_eq!(old.load_coverage(&s, &old_revision).await?, Some(coverage));
-    let supported = |batch: &ExtractionBatch| {
-        let evidence: std::collections::BTreeMap<_, _> =
-            batch.evidence.iter().map(|e| (&e.id, e)).collect();
-        let describe = |id: &cie_core::EvidenceId| {
-            let e: &cie_core::Evidence = evidence[id];
-            let place = cie_core::ids::canonical_evidence_ref(&e.reference);
-            format!(
-                "{:?} {:?} {:?} {} {place}",
-                e.method, e.static_grade, e.confidence, e.producer
-            )
-        };
-        let of = |r: &cie_core::Relationship| {
-            let mut evidence: Vec<String> = r.evidence.iter().map(&describe).collect();
-            evidence.sort();
-            (r.id.clone(), r.kind.clone(), r.attrs.clone(), evidence)
-        };
-        let mut all: Vec<_> = batch.relationships.iter().map(of).collect();
-        all.sort_by(|a, b| a.0.cmp(&b.0));
-        all
-    };
-    let old_batch = ExtractionBatch {
-        entities: Vec::new(),
-        relationships: old.load_relationships(&s, &old_revision).await?,
-        evidence: old.load_evidence(&s, &old_revision).await?,
-    };
-    let (a, b) = (supported(&old_batch), supported(&batch));
-    assert_eq!(a.len(), b.len());
-    for (a, b) in a.iter().zip(&b) {
-        assert_eq!(a, b);
-    }
-
-    // Every entity in turn, or enough of them, in every direction and with every limit.
-    let step = (batch.entities.len() / 60).max(1);
-    let (mut asked, mut times) = (0, [Vec::new(), Vec::new()]);
-    for entity in batch.entities.iter().step_by(step) {
-        for (direction, min_grade, kinds, limits) in [
-            (
-                Direction::Incoming,
-                EvidenceGrade::Verified,
-                vec![RelationshipKind::Calls],
-                (3, 50, 500),
-            ),
-            (
-                Direction::Outgoing,
-                EvidenceGrade::Inferred,
-                vec![],
-                (2, 3, 500),
-            ),
-            (
-                Direction::Both,
-                EvidenceGrade::Structural,
-                vec![],
-                (2, 50, 20),
-            ),
-        ] {
-            let request = TraversalRequest {
-                start: vec![entity.key.clone(), EntityKey::from_raw("0".repeat(64))],
-                direction,
-                kinds,
-                min_grade,
-                runtime: RuntimeMode::Exclude,
-                limits: TraversalLimits {
-                    max_depth: limits.0,
-                    max_fan_out: limits.1,
-                    max_nodes: limits.2,
-                    timeout: std::time::Duration::from_secs(30),
-                },
-            };
-            let clock = Instant::now();
-            let one = old.traverse(&s, &old_revision, &request).await?;
-            times[0].push(clock.elapsed());
-            // Each question opens a snapshot of its own, as in use.
-            let clock = Instant::now();
-            let mut new = store.snapshot(&s, &revision).await?.expect("indexed");
-            let two = traverse_levels(&mut new, &request).await?;
-            times[1].push(clock.elapsed());
-            assert_eq!(one, two, "{} {direction:?}", entity.qualified_name);
-            asked += 1;
-        }
-    }
-    let [old_time, new_time] = times.map(|mut times| {
-        times.sort();
-        (times[times.len() / 2], times[times.len() - 1])
-    });
-    eprintln!("{asked} traversals agree; median and slowest: {old_time:.1?}, now {new_time:.1?}");
-
-    for name in names {
-        let one = old.find_entities(&s, &old_revision, name, 20).await?;
-        let mut new = store.snapshot(&s, &revision).await?.expect("indexed");
-        let two = find_entities(&mut new, name, 20).await?;
-        assert_eq!(one, two, "{name}");
-    }
-    for path in ["lib.rs", "src", "Cargo.toml", "s/", "_", "%", "nothing"] {
-        let one = old.find_paths(&s, &old_revision, path, 20).await?;
-        let mut new = store.snapshot(&s, &revision).await?.expect("indexed");
-        assert_eq!(one, find_paths(&mut new, path, 20).await?, "{path}");
-    }
-    store.close().await;
-    let tenant = data.path().join(s.tenant_id.as_str());
-    let size = std::fs::metadata(tenant.join(format!("{}.db", s.project_id.as_str())))?.len();
-    eprintln!(
-        "{} entities, {} relationships, file {} KB",
-        batch.entities.len(),
-        b.len(),
-        size / 1024
-    );
-    Ok(())
-}
-
 fn repository() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
-}
-
-const NAMES: [&str; 14] = [
-    "new",
-    "WalkDir::new",
-    "walkdir::WalkDir",
-    "walkdir",
-    "walk_dir",
-    "WalkDri",
-    "into_itr",
-    "Error::pth",
-    "",
-    "::",
-    "größe",
-    "x",
-    "max open",
-    "serde_jso",
-];
-
-#[tokio::test(flavor = "multi_thread")]
-async fn both_storages_agree_on_walkdir() -> Test {
-    both_storages_agree(&repository().join("tests/benchmark/walkdir"), &NAMES).await
-}
-
-/// CIE itself, as far as Git knows it.
-#[tokio::test(flavor = "multi_thread")]
-async fn both_storages_agree_on_cie_itself() -> Test {
-    let copy = tempfile::tempdir()?;
-    let listed = std::process::Command::new("git")
-        .args([
-            "ls-files",
-            "-z",
-            "Cargo.toml",
-            "Cargo.lock",
-            "README.md",
-            "crates",
-            "adapters",
-            "apps",
-            "tools",
-            "docs",
-        ])
-        .current_dir(repository())
-        .output()?;
-    for path in String::from_utf8(listed.stdout)?.split_terminator('\0') {
-        let (from, to) = (repository().join(path), copy.path().join(path));
-        std::fs::create_dir_all(to.parent().unwrap())?;
-        if from.exists() {
-            std::fs::copy(from, to)?;
-        }
-    }
-    both_storages_agree(copy.path(), &NAMES).await
 }

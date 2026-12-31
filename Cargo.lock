@@ -475,15 +475,11 @@ version = "0.1.0"
 dependencies = [
  "async-trait",
  "cie-core",
- "cie-entities",
  "cie-evidence",
- "cie-ingestion",
  "cie-relationships",
  "serde",
  "serde_json",
- "sqlx",
  "thiserror 2.0.21",
- "tokio",
 ]
 
 [[package]]
@@ -534,21 +530,6 @@ dependencies = [
  "thiserror 2.0.21",
  "tokio",
  "walkdir 3.1.1",
-]
-
-[[package]]
-name = "cie-local-blob-store"
-version = "0.1.0"
-dependencies = [
- "async-trait",
- "blake3",
- "cie-core",
- "cie-graph",
- "cie-ingestion",
- "sqlx",
- "tempfile",
- "thiserror 2.0.21",
- "tokio",
 ]
 
 [[package]]

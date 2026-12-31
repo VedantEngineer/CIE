@@ -1,12 +1,11 @@
 //! Bounded breadth-first traversal of one revision's graph (ADR 0017).
 
-use crate::graph::{GraphError, Result, parse_relationship_kind};
+use crate::graph::Result;
 use async_trait::async_trait;
 use cie_core::{
-    EntityKey, EvidenceGrade, IndexCoverage, RelationshipId, RelationshipKind, RevisionId,
-    RuntimeMode, SemanticCoverage, TenantScope,
+    EntityKey, EvidenceGrade, IndexCoverage, RelationshipId, RelationshipKind, RuntimeMode,
+    SemanticCoverage,
 };
-use sqlx::{Connection, PgConnection, PgPool, Postgres, Row, Transaction};
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::{Duration, Instant};
 
@@ -162,57 +161,6 @@ impl Traversal {
     }
 }
 
-/// One level: relationships at the frontier, at most `$9` per entity, best graded
-/// first. Both ends must exist at the revision.
-const EXPAND: &str = "\
-WITH frontier AS (SELECT key, ord FROM unnest($4::text[]) WITH ORDINALITY AS f(key, ord))
-SELECT f.key, e.relationship_id, e.kind, e.source_entity_key, e.target_entity_key, e.rank, e.other
-FROM frontier f
-CROSS JOIN LATERAL (
-    SELECT c.*, g.rank
-    FROM (
-        SELECT r.relationship_id, r.kind, r.source_entity_key, r.target_entity_key,
-               r.target_entity_key AS other
-        FROM relationship r
-        WHERE $5 AND r.tenant_id = $1 AND r.project_id = $2 AND r.source_entity_key = f.key
-        UNION ALL
-        SELECT r.relationship_id, r.kind, r.source_entity_key, r.target_entity_key,
-               r.source_entity_key AS other
-        FROM relationship r
-        WHERE $6 AND r.tenant_id = $1 AND r.project_id = $2 AND r.target_entity_key = f.key
-          AND NOT ($5 AND r.source_entity_key = f.key)
-    ) c
-    JOIN relationship_version v
-      ON v.tenant_id = $1 AND v.project_id = $2
-     AND v.relationship_id = c.relationship_id AND v.revision_id = $3
-    JOIN entity_version n
-      ON n.tenant_id = $1 AND n.project_id = $2
-     AND n.entity_key = c.other AND n.revision_id = $3
-    CROSS JOIN LATERAL (
-        SELECT max(CASE ev.static_grade WHEN 'inferred' THEN 0 WHEN 'structural' THEN 1
-                                        WHEN 'declared' THEN 2 WHEN 'verified' THEN 3 END) AS rank
-        FROM relationship_evidence re
-        JOIN evidence ev
-          ON ev.tenant_id = $1 AND ev.project_id = $2
-         AND ev.evidence_id = re.evidence_id AND ev.revision_id = $3
-        WHERE re.tenant_id = $1 AND re.project_id = $2
-          AND re.relationship_id = c.relationship_id
-    ) g
-    WHERE (cardinality($7::text[]) = 0 OR c.kind = ANY($7))
-      AND CASE WHEN c.kind IN ('OBSERVED_IN', 'EXECUTED_AS', 'DEPLOYED_IN')
-               THEN $10 ELSE $11 AND g.rank >= $8 END
-    ORDER BY g.rank DESC NULLS LAST, c.relationship_id
-    LIMIT $9
-) e
-ORDER BY f.ord, e.rank DESC NULLS LAST, e.relationship_id";
-
-const GRADES: [EvidenceGrade; 4] = [
-    EvidenceGrade::Inferred,
-    EvidenceGrade::Structural,
-    EvidenceGrade::Declared,
-    EvidenceGrade::Verified,
-];
-
 /// A relationship seen from one of its ends.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FoundEdge {
@@ -240,162 +188,6 @@ pub trait GraphLevels: Send {
         per_node: usize,
         deadline: Instant,
     ) -> Result<Option<Vec<FoundEdge>>>;
-}
-
-fn is_timeout(error: &sqlx::Error) -> bool {
-    let code = error.as_database_error().and_then(|e| e.code());
-    code.is_some_and(|code| code == "57014") // query_canceled
-}
-
-/// Lets the database stop a statement at the deadline. `false` when it has passed.
-async fn set_deadline(tx: &mut PgConnection, deadline: Instant) -> Result<bool> {
-    let left = deadline.saturating_duration_since(Instant::now());
-    if left.is_zero() {
-        return Ok(false);
-    }
-    // Zero would mean no limit.
-    let millis = left.as_millis().max(1);
-    sqlx::query("SELECT set_config('statement_timeout', $1, true)")
-        .bind(millis.to_string())
-        .execute(tx)
-        .await?;
-    Ok(true)
-}
-
-/// Relationships at `frontier`, or `None` when time ran out.
-async fn expand(
-    tx: &mut PgConnection,
-    scope: &TenantScope,
-    revision: &RevisionId,
-    request: &TraversalRequest,
-    frontier: &[EntityKey],
-    per_node: usize,
-    deadline: Instant,
-) -> Result<Option<Vec<FoundEdge>>> {
-    if !set_deadline(tx, deadline).await? {
-        return Ok(None);
-    }
-    let frontier: Vec<&str> = frontier.iter().map(EntityKey::as_str).collect();
-    let kinds: Vec<&str> = request.kinds.iter().map(|k| k.as_str()).collect();
-    let min_rank = i32::from(request.min_grade.rank());
-    let rows = sqlx::query(EXPAND)
-        .bind(scope.tenant_id.as_str())
-        .bind(scope.project_id.as_str())
-        .bind(revision.as_str())
-        .bind(frontier)
-        .bind(request.direction != Direction::Incoming)
-        .bind(request.direction != Direction::Outgoing)
-        .bind(kinds)
-        .bind(min_rank)
-        .bind(per_node as i64)
-        .bind(request.runtime != RuntimeMode::Exclude)
-        .bind(request.runtime != RuntimeMode::Only)
-        .fetch_all(tx)
-        .await;
-    let rows = match rows {
-        Ok(rows) => rows,
-        Err(error) if is_timeout(&error) => return Ok(None),
-        Err(error) => return Err(error.into()),
-    };
-    let mut out = Vec::with_capacity(rows.len());
-    for row in rows {
-        let rank: Option<i32> = row.try_get(5)?;
-        let kind = parse_relationship_kind(&row.try_get::<String, _>(2)?);
-        let grade = rank.and_then(|rank| GRADES.get(rank as usize).copied());
-        out.push(FoundEdge {
-            from: EntityKey::from_raw(row.try_get::<String, _>(0)?),
-            other: EntityKey::from_raw(row.try_get::<String, _>(6)?),
-            edge: TraversedEdge {
-                id: RelationshipId::from_raw(row.try_get::<String, _>(1)?),
-                grade: grade.filter(|_| !kind.is_runtime()),
-                kind,
-                source: EntityKey::from_raw(row.try_get::<String, _>(3)?),
-                target: EntityKey::from_raw(row.try_get::<String, _>(4)?),
-            },
-        });
-    }
-    Ok(Some(out))
-}
-
-struct PostgresLevels<'a> {
-    tx: Transaction<'a, Postgres>,
-    scope: &'a TenantScope,
-    revision: &'a RevisionId,
-}
-
-#[async_trait]
-impl GraphLevels for PostgresLevels<'_> {
-    async fn coverage(&mut self) -> Result<Option<IndexCoverage>> {
-        crate::state::load_coverage(&mut self.tx, self.scope, self.revision).await
-    }
-
-    async fn present(&mut self, keys: &[EntityKey]) -> Result<Vec<EntityKey>> {
-        let keys: Vec<&str> = keys.iter().map(EntityKey::as_str).collect();
-        let found: Vec<String> = sqlx::query_scalar(
-            "SELECT entity_key FROM entity_version \
-             WHERE tenant_id = $1 AND project_id = $2 AND revision_id = $3 \
-             AND entity_key = ANY($4) ORDER BY entity_key",
-        )
-        .bind(self.scope.tenant_id.as_str())
-        .bind(self.scope.project_id.as_str())
-        .bind(self.revision.as_str())
-        .bind(keys)
-        .fetch_all(&mut *self.tx)
-        .await?;
-        Ok(found.into_iter().map(EntityKey::from_raw).collect())
-    }
-
-    async fn expand(
-        &mut self,
-        request: &TraversalRequest,
-        frontier: &[EntityKey],
-        per_node: usize,
-        deadline: Instant,
-    ) -> Result<Option<Vec<FoundEdge>>> {
-        let (scope, revision) = (self.scope, self.revision);
-        expand(
-            &mut self.tx,
-            scope,
-            revision,
-            request,
-            frontier,
-            per_node,
-            deadline,
-        )
-        .await
-    }
-}
-
-pub(crate) async fn traverse(
-    pool: &PgPool,
-    scope: &TenantScope,
-    revision: &RevisionId,
-    request: &TraversalRequest,
-) -> Result<Traversal> {
-    let limits = request.limits.clamped();
-    let deadline = Instant::now() + limits.timeout;
-    let mut out = Traversal::default();
-    let Ok(connection) = tokio::time::timeout(limits.timeout, pool.acquire()).await else {
-        out.limits_hit.insert(TraversalLimit::Timeout);
-        return Ok(out);
-    };
-    let mut connection = connection?;
-    // One snapshot, so that all levels see the same graph.
-    let mut tx = connection
-        .begin_with("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY")
-        .await?;
-    crate::state::ensure_current(&mut tx, scope, revision).await?;
-    let mut levels = PostgresLevels {
-        tx,
-        scope,
-        revision,
-    };
-    let out = walk(&mut levels, request, deadline).await?;
-    // Read only; nothing to commit.
-    match levels.tx.rollback().await {
-        Err(error) if !is_timeout(&error) => Err(GraphError::from(error)),
-        _ => Ok(out),
-    }
 }
 
 /// Walks the graph breadth first until nothing is left or a limit is reached. Running out of
