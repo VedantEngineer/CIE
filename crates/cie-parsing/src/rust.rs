@@ -307,7 +307,7 @@ impl<'a> Extractor<'a> {
                         EntityKind::Type,
                         &qual,
                         child,
-                        Some(short_signature(child, self.text)),
+                        Some(signature(child, self.text)),
                     );
                     self.emit_relationship(
                         RelationshipKind::Contains,
@@ -335,7 +335,7 @@ impl<'a> Extractor<'a> {
                         entity_kind,
                         &qual,
                         child,
-                        Some(short_signature(child, self.text)),
+                        Some(signature(child, self.text)),
                     );
                     self.emit_relationship(
                         RelationshipKind::Contains,
@@ -573,7 +573,7 @@ impl<'a> Extractor<'a> {
                 entity_kind,
                 &method_qual,
                 *member,
-                Some(short_signature(*member, self.text)),
+                Some(signature(*member, self.text)),
             );
             self.emit_relationship(
                 RelationshipKind::Contains,
@@ -617,7 +617,7 @@ impl<'a> Extractor<'a> {
                 EntityKind::Type,
                 &qual,
                 *member,
-                Some(short_signature(*member, self.text)),
+                Some(signature(*member, self.text)),
             );
             self.emit_relationship(
                 RelationshipKind::Contains,
@@ -683,7 +683,7 @@ impl<'a> Extractor<'a> {
                 EntityKind::Function,
                 &qual,
                 child,
-                Some(short_signature(child, self.text)),
+                Some(signature(child, self.text)),
             );
             self.emit_relationship(
                 RelationshipKind::Contains,
@@ -837,18 +837,17 @@ fn doc_comment(node: Node, text: &str, entity: &EntityKey) -> Option<DocComment>
     })
 }
 
-/// Hash of the tokens under `body`, so comments and re-indentation do not count.
-fn body_hash(body: Node, text: &str) -> String {
-    let mut hasher = blake3::Hasher::new();
-    let mut stack = vec![body];
+/// Tokens under `node` in their order, without comments and without what `skip` names.
+fn tokens<'a>(node: Node, text: &'a str, skip: impl Fn(Node) -> bool) -> Vec<&'a str> {
+    let mut out = Vec::new();
+    let mut stack = vec![node];
     while let Some(node) = stack.pop() {
-        if matches!(node.kind(), "line_comment" | "block_comment") {
+        if matches!(node.kind(), "line_comment" | "block_comment") || skip(node) {
             continue;
         }
         // Literals are single tokens: whitespace inside them is significant.
         if node.child_count() == 0 || node.kind().ends_with("literal") {
-            hasher.update(text[node.byte_range()].as_bytes());
-            hasher.update(&[0]);
+            out.push(&text[node.byte_range()]);
         } else {
             let mut cursor = node.walk();
             let start = stack.len();
@@ -856,7 +855,29 @@ fn body_hash(body: Node, text: &str) -> String {
             stack[start..].reverse();
         }
     }
+    out
+}
+
+/// Hash of the tokens under `body`, so comments and re-indentation do not count.
+fn body_hash(body: Node, text: &str) -> String {
+    let mut hasher = blake3::Hasher::new();
+    for token in tokens(body, text, |_| false) {
+        hasher.update(token.as_bytes());
+        hasher.update(&[0]);
+    }
     hasher.finalize().to_hex().to_string()
+}
+
+/// The whole header of an item: everything but its body and attributes, with one space
+/// between tokens.
+fn signature(item: Node, text: &str) -> String {
+    let body = item.child_by_field_name("body");
+    let skip = |node: Node| node.kind() == "attribute_item" || Some(node) == body;
+    let mut tokens = tokens(item, text, skip);
+    if tokens.last() == Some(&";") {
+        tokens.pop();
+    }
+    tokens.join(" ")
 }
 
 fn field_text<'a>(node: Node, field: &str, text: &'a str) -> Option<&'a str> {
@@ -866,12 +887,6 @@ fn field_text<'a>(node: Node, field: &str, text: &'a str) -> Option<&'a str> {
 
 fn child_text<'a>(node: Node, text: &'a str) -> &'a str {
     node.utf8_text(text.as_bytes()).unwrap_or("")
-}
-
-fn short_signature(node: Node, text: &str) -> String {
-    let full = child_text(node, text);
-    let line = full.lines().next().unwrap_or("").trim();
-    line.chars().take(240).collect()
 }
 
 /// Outer attributes in tree-sitter-rust are sibling `attribute_item` nodes
@@ -1184,6 +1199,40 @@ mod tests {
             hash(r#"fn f() { g("a  b") }"#),
             hash(r#"fn f() { g("a b") }"#)
         );
+    }
+
+    #[test]
+    fn a_signature_is_the_whole_header() {
+        let signature = |src: &str| {
+            let out = RustAdapter::default().extract(&artifact("src/lib.rs", src), &ctx());
+            let entities = out.expect("extract").batch.entities;
+            let items = entities
+                .into_iter()
+                .filter(|e| e.kind != EntityKind::Module);
+            let item = items.min_by_key(|e| e.qualified_name.len());
+            item.and_then(|e| e.signature).expect("signature")
+        };
+        let long = "pub fn f<T>( // why\n    a: T,\n    #[allow(unused)] b: u8,\n) -> u8\n\
+                    where\n    T: Copy, /* so */\n{ b }";
+        assert_eq!(
+            signature(long),
+            "pub fn f < T > ( a : T , b : u8 , ) -> u8 where T : Copy ,"
+        );
+        // Neither attributes, nor comments, nor the body, nor line breaks count.
+        assert_eq!(
+            signature("#[inline]\n/// Doc.\npub fn f(a: u8) { 1 }"),
+            signature("pub fn f(\n    a: u8) { /* 2 */ 2 }")
+        );
+        // What stands in a text counts.
+        let with = |text: &str| signature(&format!("fn f(a: [u8; {{ g(\"{text}\") }}]) {{}}"));
+        assert_ne!(with("a b"), with("a  b"));
+        assert_eq!(
+            signature("struct S<T>(T) where T: Copy;"),
+            "struct S < T > where T : Copy"
+        );
+        assert_eq!(signature("struct S;"), "struct S");
+        assert_eq!(signature("trait A: B { fn c(); }"), "trait A : B");
+        assert_eq!(signature("type A = Vec<u8>;"), "type A = Vec < u8 >");
     }
 
     fn imports(path: &str, src: &str) -> Vec<(String, String)> {

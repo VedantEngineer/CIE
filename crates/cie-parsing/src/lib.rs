@@ -20,7 +20,7 @@ pub use rust::RustAdapter;
 
 /// Raise it when the same file would give other facts. Results made with another number are
 /// computed again (ADR 0021).
-pub const PARSER_NUMBER: &str = "2";
+pub const PARSER_NUMBER: &str = "3";
 /// The same for `Cargo.toml` and `Cargo.lock`.
 pub const MANIFEST_NUMBER: &str = "1";
 

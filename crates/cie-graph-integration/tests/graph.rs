@@ -254,8 +254,8 @@ async fn facts_are_versioned_and_only_registered_verifiers_emit_verified()
 
     // Each revision keeps its own signature.
     for (revision, signature) in [
-        (&first, "fn f(a: u8) {}"),
-        (&second, "fn f(a: u8, b: u8) {}"),
+        (&first, "fn f ( a : u8 )"),
+        (&second, "fn f ( a : u8 , b : u8 )"),
     ] {
         let f = find(&graph.load_entities(&s, revision).await?, "widget::f");
         assert_eq!(f.signature.as_deref(), Some(signature));
@@ -323,7 +323,10 @@ async fn facts_are_versioned_and_only_registered_verifiers_emit_verified()
     assert_eq!(stats.new_relationships, 1);
     let loaded = find(&graph.load_entities(&s, &second).await?, "widget::f");
     assert_eq!(loaded.symbol, f.symbol);
-    assert_eq!(loaded.signature.as_deref(), Some("fn f(a: u8, b: u8) {}"));
+    assert_eq!(
+        loaded.signature.as_deref(),
+        Some("fn f ( a : u8 , b : u8 )")
+    );
     let earlier = find(&graph.load_entities(&s, &first).await?, "widget::f");
     assert_eq!(earlier.symbol, None, "earlier revisions are unchanged");
     assert_eq!(
