@@ -411,6 +411,26 @@ Expected after a save in CIE itself. These are sums of measured steps, not measu
   part of it. It is a model and does not replace the tests of the [Phase 5
   plan](../phases/phase-5-plan.md).
 
+## Notes from building it
+
+Decided while step 4 was built, where the text above left room or could not be followed:
+
+- **Comparing inputs.** Those of the answering revision of a workspace are compared at start, after
+  a forced run, with each *save*, and after a semantic run of another revision. Not with unsaved
+  typing, because each comparison starts the tools of Rust to ask for their versions. Those of a
+  Git revision are compared only when someone asks for it again.
+- **Saving without a pause.** If saves come faster than names can follow, rust-analyzer would
+  never start. After about 5 s it takes the newest saved state that has names.
+- **A crash inside CIE** (a Rust panic) that does not end the program counts as a failed stage at
+  once, not only after the second time.
+- **Waiting to store a result.** A run tries for up to 5 minutes while others write. A change set
+  still fails after 5 s and is sent again.
+- **Attempts** are kept for a revision and a stage. The model of the vector stage is part of the
+  input. Going back to a state clears its failures, because that is a change. At start, attempts
+  of states that no workspace stands at any more are removed.
+- **An unsaved state may answer for calls.** After an undo it can be a state that was analysed
+  before. It is then the newest one with all stages, so section 9 chooses it.
+
 ## Not decided here
 
 - Watching a folder. In Phase 5 a caller reports changes or asks CIE to read the folder.

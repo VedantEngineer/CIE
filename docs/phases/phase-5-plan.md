@@ -71,7 +71,8 @@ nothing is cleaned up.
 **Step 4 begins with corrections.** The owner approved
 [ADR 0024](../decisions/0024-reuse-completeness-and-authority.md) on 2026-12-31. Its corrections and
 their tests come first, each as a commit of its own, before any work on the editor. They are built.
-The work on the editor waits until the owner has reviewed them.
+The work on the editor followed on the owner's word and is built too. Decisions made on the way
+stand in ADR 0021, "Notes from building it".
 
 Rules for all steps:
 
@@ -252,6 +253,19 @@ this is true:
 - [x] The commit only removes, so it can be taken back alone.
 
 ### For the Phase 5 report
+
+Where the tests of step 4 differ from section 2:
+
+- **Test 1** makes its series itself, always the same for one seed, and not with `proptest`. A
+  failure names the seed and the change, but no shorter series is looked for. The series hold two
+  workspaces, undo, moved and copied files, crashes, forced runs, changes of the computer, new
+  bases and restarts. A raised number, other ingestion rules, two senders and a second program
+  have tests of their own and are not in the series yet. Of unsaved states only the entities are
+  compared. The stand-in for rust-analyzer finds nothing itself, so every call is a guess of the
+  resolver, and only the tests of the input show a run that was skipped wrongly.
+- **Test 8** imitates a full disk with an error from inside SQLite, not with its limit on the size
+  of a file. The program is killed at random moments, not before and after each transaction.
+- **Test 7** does not measure times. How soon names are ready comes in step 8.
 
 These limits of step 3 must stand in the report beside its good numbers:
 

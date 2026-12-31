@@ -5,6 +5,7 @@
 //! [entity whose impact to show]...`
 //!
 //! `CIE_DATA=<folder>` says where the index is kept, else it is `target/cie-data`.
+//! `CIE_WATCH=1` goes on: edit the project, and it says when names and calls are up to date.
 //! `CIE_DUMP=1` lists every relationship.
 //! `CIE_SAMPLE=30` also prints that many verified and guessed calls to check by hand.
 
@@ -12,21 +13,24 @@
 mod common;
 
 use cie_core::{
-    EntityKey, EvidenceGrade, EvidenceRef, ExtractionBatch, RelationshipKind, TenantScope,
+    EntityKey, EvidenceGrade, EvidenceRef, ExtractionBatch, RelationshipKind, RevisionRef, Stage,
+    TenantScope,
 };
 use cie_graph::{Direction, TraversalRequest, find_entities, traverse_levels};
 use cie_ingestion::{
     IngestRules, LocalFilesystemConnector, RevisionStore, SourceConnector, SourceRef, accept_state,
-    content_hash,
+    content_hash, read_folder,
 };
+use cie_retrieval::{Needed, Snapshots};
 use cie_semantic::RustAnalyzerProvider;
 use cie_semantic::process::ProcessLimits;
 use cie_sqlite_store::SqliteStore;
-use cie_sync::Indexer;
+use cie_sync::{Runner, RunnerOptions, SyncStore};
 use common::{edges, file::scope};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::time::Instant;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 type Files = BTreeMap<String, String>;
 
@@ -62,15 +66,26 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let accepted = accept_state(&store, &s, &state, &IngestRules::default(), true).await?;
     let revision = accepted.revision_id;
     step("accept", format!("revision {revision}"));
-    let indexer = Indexer {
-        store: &store,
-        provider: &provider,
-        // Words and names are enough to try the graph.
-        embedder: None,
+    let options = RunnerOptions {
+        report: Arc::new(|text| eprintln!("{text}")),
+        ..RunnerOptions::default()
     };
-    let report = indexer.index(&s, &revision).await?;
-    let note = format!("syntax {:?}, semantic {:?}", report.syntax, report.semantic);
-    step("index", note.to_lowercase());
+    // Words and names are enough to try the graph, so there is no model.
+    let (shared, provider) = (Arc::new(store.clone()), Arc::new(provider));
+    let runner = Arc::new(Runner::new(shared, provider, None, s.clone(), options));
+    if !runner.settle().await? {
+        return Err("another program indexes this project".into());
+    }
+    for stage in [Stage::Syntax, Stage::Semantic] {
+        if let Some(attempt) = store.attempt(&s, &revision, stage).await? {
+            println!("the {} stage {}", stage.as_str(), attempt.state);
+        }
+    }
+    step("index", format!("{} files parsed", runner.parsed_files()));
+    if std::env::var_os("CIE_WATCH").is_some() {
+        tokio::spawn(async move { runner.run().await });
+        return watch(&store, &s, &source).await;
+    }
 
     let snapshot = store.snapshot(&s, &revision).await?;
     let mut snapshot = snapshot.ok_or("the revision was just indexed")?;
@@ -155,6 +170,55 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         sample(&files, &batch, size);
     }
     Ok(())
+}
+
+/// Reads the folder every second, as long as the program runs.
+async fn watch(
+    store: &SqliteStore,
+    s: &TenantScope,
+    source: &SourceRef,
+) -> Result<(), Box<dyn std::error::Error>> {
+    println!("watching, end with Ctrl+C");
+    let connector = LocalFilesystemConnector::default();
+    let at = RevisionRef::Workspace {
+        id: "index-project".into(),
+    };
+    let rules = IngestRules::default();
+    let mut changed: Option<Instant> = None;
+    let mut last = [String::new(), String::new()];
+    let mut read = Instant::now();
+    loop {
+        if read.elapsed() > Duration::from_secs(1) {
+            let accepted = read_folder(store, &connector, s, source, &at, &rules).await?;
+            if accepted.moved {
+                changed = Some(Instant::now());
+                println!("saved: {}", accepted.revision_id);
+            }
+            read = Instant::now();
+        }
+        for (semantic, last) in [false, true].into_iter().zip(&mut last) {
+            let needed = Needed {
+                semantic,
+                vectors: None,
+            };
+            let what = if semantic { "calls" } else { "names" };
+            let now = match store.open(s, &at, &needed).await {
+                Err(error) => error.to_string(),
+                Ok(snapshot) => match snapshot.standing().newer {
+                    None => "up to date".into(),
+                    Some(newer) => {
+                        let stage = newer.missing.as_str();
+                        format!("from before, the {stage} stage {}", newer.state)
+                    }
+                },
+            };
+            if let (true, Some(changed)) = (now != *last, changed) {
+                println!("  {:>6.1?} {what}: {now}", changed.elapsed());
+            }
+            *last = now;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
 }
 
 /// The text of each Rust file as it was indexed.

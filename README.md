@@ -49,7 +49,7 @@ its ID. A separate content hash shows that the body changed. See
 | 2 | Parsing Rust, storing the graph | Done |
 | 3 | Calls, references, dependencies, test links, graph traversal | Done |
 | 4 | Documents and search | Done |
-| 5 | Incremental indexing, one SQLite file for each project | In progress, step 4 of 8 started ([plan](docs/phases/phase-5-plan.md)) |
+| 5 | Incremental indexing, one SQLite file for each project | In progress, step 4 of 8 finished ([plan](docs/phases/phase-5-plan.md)) |
 | 6 | HTTP API, worker and Rust SDK | Not started |
 | 7–8 | Monitoring and coding-agent integrations | Not started |
 
@@ -77,6 +77,12 @@ its ID. A separate content hash shows that the body changed. See
 - Stores contents, entities, relationships, evidence, words and vectors per version, in one
   file for each project. No database program is needed. Saving the same data twice adds
   nothing, and a second start answers at once.
+- Follows an editor. It takes single changed files, saved or not, and refuses a change that
+  was made for an older state, so nobody's work is lost. Stages run in the background after a
+  short pause. Meanwhile the last finished version answers, and each answer says how old it is
+  and what is still missing.
+- Goes on after a crash. A stage that failed keeps its reason and is not repeated without need.
+  Several programs can share a project; one runs the stages, and another takes over when it ends.
 - Accepts a fact only from a component that the project permits to state it. `Verified` facts
   name who found them and who accepted them. A withdrawn permission works at once.
 - Names each gap in an answer with its reason, for example a file that is too large or a
@@ -127,6 +133,8 @@ you want to see:
 cargo run --release -p cie-graph-integration --example index_project -- path/to/project my_crate::my_function
 ```
 
+With `CIE_WATCH=1` it goes on and says, after each save, when names and calls are up to date.
+
 The index stays in `target/cie-data`, or in the folder that `CIE_DATA`
 names, so a second start answers at once.
 
@@ -160,7 +168,7 @@ cargo audit
 | `crates/cie-graph` | Following relationships and finding names |
 | `crates/cie-documents` | Documents and their links to code |
 | `crates/cie-indexing`, `cie-retrieval` | Chunks, vectors and search |
-| `crates/cie-sync` | The way from files to stored facts |
+| `crates/cie-sync` | The way from files to stored facts, also in the background |
 | `adapters/sqlite-store` | The project file: all SQL and its migrations |
 | `adapters/local-embeddings` | The local embedding model |
 | `crates/cie-graph-integration` | Tests and an example that connect all parts |
