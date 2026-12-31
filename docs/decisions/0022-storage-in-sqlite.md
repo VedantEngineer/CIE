@@ -50,12 +50,13 @@ transaction**, all reading sees the same state of the file.
 |---|---|
 | `<project>.db` | The database |
 | `<project>.db-wal`, `<project>.db-shm` | The newest writes, while the file is in use or after a crash. They belong to the database. Nobody may copy or delete them alone. |
-| `<project>.lock` | Nothing. It serves for the lock of section 2. |
+| `<project>.lock`, `<project>.open` | Nothing. They serve for the two locks of section 2. They are never deleted or replaced while the project exists. |
 
-- The `TenantScope` of a call chooses the file. Both identifiers must be 64 hexadecimal digits,
-  so no name can lead out of the folder.
+- The `TenantScope` of a call chooses the file. Both identifiers must be 64 hexadecimal digits
+  in lower case, so no name can lead out of the folder. CIE refuses a tenant folder or database
+  that is a link to another place. Who may write to the data folder is trusted.
 - The table `project` has one row, which every transaction reads first. The call fails if the
-  file belongs to another scope, has newer tables than this program knows, or was deleted.
+  file belongs to another scope, has newer tables than this program knows.
 - A question about a project without a file fails with "unknown project". The first change or
   deployment record creates the file and takes the lock for that moment. The folder must be on
   a local disk, because all programs that use a file share memory.
@@ -68,9 +69,19 @@ transaction**, all reading sees the same state of the file.
   `<project>.lock`, which the operating system releases when the program ends, also after a
   crash. A program that does not get the lock can do everything else, and tries again every few
   seconds.
+- **Having a project open.** Every program holds a shared lock on `<project>.open` before its
+  first and until after its last connection. Restoring, migrating and deleting need this lock for
+  themselves alone. If any program still has the project open, they are refused at once and
+  change nothing.
+- **Kind of lock.** `File::try_lock` and `try_lock_shared` of Rust's standard library, which use
+  `LockFileEx` on Windows and `flock` on Linux. The lock belongs to the open file, so closing
+  another file cannot release it, and a program keeps it as long as it keeps the file open. CIE
+  opens the database itself only through SQLite, because on Linux closing it by other means would
+  release SQLite's own locks.
 - **Noticing changes.** SQLite keeps a number that changes when another connection has stored
   something (`PRAGMA data_version`). The program with the lock reads it every 250 ms, a
-  setting, and then looks for due stages. So it also sees requests from other programs, such as
+  setting, always on the same reading connection kept for this, and then looks for due stages.
+  Its own changes wake it directly. So it also sees requests from other programs, such as
   a forced run. Without such a program, changes and requests wait in the file.
 
 ### 3. Settings and connections
@@ -82,24 +93,33 @@ transaction**, all reading sees the same state of the file.
 - In each program, a project has one connection that writes and up to four that read, a
   setting. Those that read cannot change anything (`query_only`). `sqlx` runs each on its own
   thread, so no async thread is blocked. Further questions wait, and the waiting counts as part
-  of their time. Five full caches take 160 MB. The trial had one connection and stayed below 80
-  MB in all.
+  of their time. Each connection checks its settings when it is opened and is refused if one does
+  not hold.
+- Reading connections are opened when needed and closed after a minute without work. Five full
+  caches take 160 MB for each project, so a program keeps at most eight projects open, a setting,
+  and closes the one not used for longest. The trial had one connection and stayed below 80 MB.
+- **The second file.** SQLite moves its content into the database by itself after about 1,000
+  pages. A long question can delay this, and the file grows meanwhile. The limit of 30 s for
+  questions bounds the delay. Between two runs, the program with the lock moves everything and
+  cuts the file. If this fails several times, or the file exceeds 256 MB, it says so.
 
 ### 4. Transactions
 
 | Transaction | Contains |
 |---|---|
-| Accept a change | New contents, file list, revision, move of the reference, and events, as after an undo. A revision that exists already gets the present hash of the ingestion rules. |
+| Store contents | New contents of a change, up to 8 MB at a time. No list names them yet. |
+| Accept a change | File list, revision, move of the reference, and events, as after an undo. Contents that cleaning removed meanwhile are stored again here. |
 | Write a set | One set with everything in it, and its new texts with their words |
 | Write vectors | Those of one call of the model, at most 64 (ADR 0020) |
-| Publish a stage | The result with its list of sets, coverage and events. An earlier result of the same revision and stage goes, and so does the attempt. |
+| Publish a stage | First the check that the syntax result it was built on, its sets and the compared results are still there. Then the result with its list of sets, coverage and events. An earlier result of the same revision and stage goes, and so does the attempt. |
 | Note an attempt, a request, a failure or a deployment | One or a few rows. A normal close sets a running attempt back to waiting. |
 | Activate a model | The switch, and its events |
 | Answer a question | All its reading, from start to end |
 
 1. **Questions.** The first read fixes the state. What is stored or deleted afterwards, also by
    another program, the question does not see. So cleaning up needs no list of running
-   questions. A model computes the vector of the question before the transaction starts.
+   questions. The model is fixed by its identity and computes the vector of the question before
+   the transaction starts. The question then searches only vectors of this model (ADR 0021).
 2. **Writing** starts with `BEGIN IMMEDIATE`, which waits for its turn. A transaction that
    first reads and then writes would be refused at once if another one had written in between.
 3. **Two changes at the same moment.** Hashes, identifiers and the list of events are computed
@@ -112,7 +132,7 @@ transaction**, all reading sees the same state of the file.
    content can be handed in while cleaning removes the same one. If cleaning comes first, the
    content is stored again. If the change comes first, the content is listed and stays.
 5. **Crashes.** A program that is killed between two sets, or before publishing, leaves whole
-   sets that no list names. The next run finds them by their hash, or cleaning removes them.
+   sets or contents that no list names. They are found by their hash, or cleaning removes them.
 6. **Too long a wait.** After 5 s a caller gets an error and can send again. A run keeps its
    result and tries again.
 
@@ -123,34 +143,36 @@ index, and `?` a value that can be missing.
 
 | Table | Columns | Holds |
 |---|---|---|
-| `project` | tenant, project, version, numbers, settings, deleted, forced_runs | One row: whose file this is, the version of the tables, the numbers in the code of the CIE that runs the stages, the settings that change facts (limits, platforms, ingestion rules), and the number that a forced run raises. All programs use these settings. |
+| `project` | tenant, project, version, numbers, settings, event_generation, forced_runs | One row: whose file this is, the version of the tables, the numbers in the code of the CIE that runs the stages, the settings that change facts (limits, platforms, ingestion rules), the generation of events, and the number that a forced run raises. All programs use these settings. |
 | `repository` | repository_no; **id**, name, source_kind | One in v1 |
 | `content` | content_no; **hash**, bytes | Each file content once |
 | `artifact` | artifact_no; **id**, path, content_no* | One path with one content |
-| `revision` | revision_no; **id**, repository_no, reference, rules | A state of all files, the reference it was made for, the hash of the ingestion rules |
+| `revision` | revision_no; **id**, repository_no | A state of all files. It never changes. |
 | `manifest` | revision_no, artifact_no; label | The complete file list. The label is one number for kind, generated and vendored. It stands here, because changed rules can label the same file differently. |
 | `skipped` | revision_no, path; reason | Files that were left out |
-| `reference_move` | reference, number; revision_no*, saved, time | What a reference stood for, in order |
-| `result` | result_no; **revision_no, stage, space_no**, numbers, input*, reusable, outdated, coverage?, time | A finished stage. `space_no` names the model of a vector stage. |
+| `reference_move` | reference, number; revision_no*, saved, base, rules, time | What a reference stood for, in order, and the hash of the ingestion rules under which it was read |
+| `result` | result_no; **revision_no, stage, space_no**, numbers, input*, built_on?, reusable, outdated, coverage?, time | A finished stage. `space_no` names the model of a vector stage. For the other stages it is always 0, never empty, and a rule of the table checks this. `built_on` is a hash of the list of syntax sets. |
 | `result_set` | result_no, set_no* | The sets of a result |
-| `attempt` | revision_no, stage, space_no; state, input?, starts, reason?, time | The last attempt: requested (a Git revision, or another try), running or failed. A due stage of a workspace waits without a row. |
+| `attempt` | revision_no, stage, space_no (as in `result`); state, input?, starts, reason?, time | The last attempt: requested (a Git revision, or another try), running or failed. A due stage of a workspace waits without a row. |
 | `fact_set` | set_no; **hash**, stage, artifact_no*? | What one stage found in one file |
 | `entity` | entity_no; **key**, kind, qualified_name* | A short number for each entity key |
 | `set_entity` | set_no, entity_no*; name*, place?, signature?, body? | An entity as this set describes it. Two items with the same key can have different short names. |
 | `set_symbol` | set_no, entity_no*; symbol | The symbol that rust-analyzer gives to an entity |
 | `kind` | kind_no; **name** | A short number for each kind of relationship |
-| `origin` | origin_no; **method, grade, producer, producer_version** | Who found a piece of evidence, and how |
+| `origin` | origin_no; **method, grade, producer, producer_version** | Who found a piece of evidence, and how. The version names the tool too, such as rust-analyzer's. Whether the producer may claim the grade was checked before (ADR 0021). |
 | `set_relationship` | set_no, source_no*, target_no*, kind_no, qualifier; grade?, attributes, evidence | A relationship with its evidence from this file |
 | `set_chunk` | set_no, chunk_id; entity_no, text_no*, start_byte, end_byte | The chunks of a file |
-| `text` | text_no; **hash, splitter**, words | Each different text once, as a hash, with the number of its words. A changed word splitter gives new rows, and the vectors are copied to them. |
-| `text_word` | term, text_no*; weight | The words of a text |
-| `embedding_space` | space_no; **id**, model, dimension, active | The models. At most one is active. |
+| `text` | text_no; **hash, splitter**, word_count | Each different text once, as a hash, with the number of its words. A changed word splitter gives new rows, and the vectors are copied to them. |
+| `text_word` | term, text_no*; weight | The words of a text. A term is a hash of the word with 63 bits. Today it has 32, so two words could count as one. |
+| `embedding_space` | space_no; **id**, model, dimension, active | The models. The identity covers all that can change a vector (ADR 0020). At most one is active, and activating one deletes nothing. |
 | `text_vector` | vector_no; **text_no, space_no**, vector, cut_off | The vector of a text as 4-byte numbers, and whether the model did not read the text to its end |
 | `event` | number; time, reference, stage, before?, after?, count, entities? | Events ([ADR 0023](0023-changes-between-revisions.md)). They hold the identifiers of the revisions, and key, kind, full name and marks of each entity, because row numbers can be used again. A number of an event is never used twice (`AUTOINCREMENT`). |
 | `deployment` | deployment_no; **environment, service, started**, commit_sha, ended?, package?, reporter, reporter_version, reporter_id | Deployments as they were reported. The end is worked out when reading (ADR 0023). |
 
 - **Numbers** (`_no`) take the place of keys with 64 characters and never leave the adapter.
-  They are used within one transaction only, because cleaning can free them. **Nothing is
+  Tables refer to each other by them. A number can be used again only after its row and every row
+  that names it are gone. The program itself remembers none from one transaction to the next.
+  **Nothing is
   ordered by them**: a fresh index would number differently. Hashes and identifiers have 32
   bytes.
 - **Results.** `numbers` holds the numbers in CIE's code and the limits, `input` the hash of
@@ -163,9 +185,14 @@ index, and `?` a value that can be missing.
 - **Foreign keys** are rules by which SQLite guards the links between tables. What belongs to a
   revision, a result, a set or a text is deleted together with it. `result_set` points to
   `fact_set` without this, so SQLite itself refuses to list a set that does not exist and to
-  delete one that is still listed. Other numbers have no such rule, because it would need
-  further indexes, in the file list on a very long table. The check of section 12 takes its
-  place.
+  delete one that is still listed. These links have no such rule, because it would need further
+  indexes, in the file list on a very long table: `manifest` to `artifact`, `artifact` to
+  `content`, `fact_set` to `artifact`, sets to `entity`, `set_chunk` to `text`,
+  `set_relationship` to `kind`, and evidence to `origin`. For each, cleaning asks in the
+  deleting transaction whether a row still names the item, and the check of section 12 finds a
+  link without a target.
+- **Grades** are stored as 0 to 3 in the order of RFC 0001. Runtime evidence has none. It never
+  stands in sets, so `max` cannot meet it.
 - Tables whose key begins with a revision, result, set or term are stored in the order of their
   key (`WITHOUT ROWID`), so what is read together lies together. `content` and `text_vector`
   have long rows and are ordinary tables.
@@ -212,9 +239,10 @@ GROUP BY 1, 2, 3, 4 HAVING max(r.grade) >= :min_grade
 
 ### 8. Words, vectors, names and time limits
 
-- **Words.** `text_word` holds what `sparse_document` gives today: a term as a 32-bit number,
-  and its weight. SQLite finds the texts of the revision that share a term with the question.
-  The score is computed in Rust as in `memory.rs`: weight times rarity, added up.
+- **Words.** `text_word` holds what `sparse_document` gives today, a term and its weight, only
+  with a longer hash for the term. SQLite finds the texts of the revision that share a term
+  with the question. The score is computed in Rust as in `memory.rs`: weight times rarity,
+  added up.
 - **Rarity** is counted over the chunks of the revision. Each `ChunkId` counts once, also if
   its file stands at two paths. Generated and vendored files count too and are left out only
   afterwards, as today. So for one version the scores stay equal. A trial took 6 ms for 20,000
@@ -226,13 +254,19 @@ GROUP BY 1, 2, 3, 4 HAVING max(r.grade) >= :min_grade
 - **Similar names** are looked for only if nothing has the name. The measure is that of
   PostgreSQL: each word in lower case gets two spaces in front and one behind and is cut into
   pieces of three characters. The similarity is the number of common pieces divided by the
-  number of different ones, and must be at least 0.3. CIE compares the names in `entity`, then
+  number of different ones, and must be at least 0.3. Characters are Unicode characters, and
+  everything but letters and digits separates words. Before PostgreSQL goes, its answers to a
+  list of names with `_`, `::`, digits and other scripts are stored, and the new code must give
+  the same. CIE compares the names in `entity`, then
   checks, best first, which of them the revision has. How long this takes has not been
   measured.
 - **Time limits.** SQLite calls CIE regularly while it works, and CIE stops it when the time is
-  over (`set_progress_handler`). Loops in Rust look at the clock themselves. A traversal then
-  returns what it has found (ADR 0017), and a comparison follows ADR 0023. All other questions
-  get 30 s and then fail, because half a list of candidates would look like a whole one.
+  over (`set_progress_handler`). `sqlx` offers this without `unsafe`, and in a trial a question
+  was stopped after the 300 ms that were set. Waiting for SQLite, a stage and the model have
+  time limits of their own, and each is named in its error. Loops in Rust look at the clock
+  themselves. A traversal then returns what it has found (ADR 0017), and a comparison follows
+  ADR 0023. All other questions get 30 s and then fail, because half a list of candidates would
+  look like a whole one.
 
 ### 9. Cleaning up
 
@@ -244,13 +278,13 @@ GROUP BY 1, 2, 3, 4 HAVING max(r.grade) >= :min_grade
 | Other saved states of a workspace | 7 days after the workspace left them, a setting |
 | Other unsaved states of a workspace | Until the next cleaning |
 
-Closing a workspace or removing a Git revision deletes its moves and stores the events that
-ADR 0023 lists for this.
-A commit that a deployment record or an open workspace needs cannot be removed. What nothing
-keeps any more goes at the next cleaning, in this order:
+A revision stays as long as one of its references needs it. Closing a workspace or removing a
+Git revision deletes its moves and stores the events that ADR 0023 lists for this. A commit
+that a deployment record or an open workspace needs cannot be removed. What nothing keeps any
+more goes at the next cleaning, in this order:
 
 1. Events older than 7 days.
-2. Revisions, with their file lists, moves, attempts and results.
+2. Revisions, with their file lists, moves, attempts and results. A result goes before its sets.
 3. Sets that no result lists, with their contents.
 4. Texts that no chunk uses, with words and vectors. Entities that no set names. Files that no
    list and no set names, then contents that no file uses.
@@ -275,32 +309,38 @@ keeps any more goes at the next cleaning, in this order:
 
 - **Copy.** `VACUUM INTO` writes a copy with one state of the file while CIE runs. It gets its
   final name only after SQLite's check. Deployment records need such copies.
-- **Restore** needs the lock, and no other program may have the file open. SQLite tells: only
-  then does it leave the WAL mode. The copy is checked, also its tenant, project and version,
-  and takes the place of the file and its `-wal`. Its events begin anew.
+- **Restore** needs both locks, `<project>.open` for itself alone. So no other program has the
+  project open, and none can open it meanwhile.
+  1. The copy is copied beside the database under another name and checked, also its tenant,
+     project and version. Its events begin anew.
+  2. The old database is closed so that nothing is left in its `-wal`, and is renamed. If it is
+     damaged, its `-wal` and `-shm` are renamed too.
+  3. The checked copy gets the name of the database and is opened and checked once more. Only
+     then is the old one deleted.
+
+  If CIE ends in between, the next opening finds one of these names and finishes the step or
+  takes it back. A new empty project is never made in its place.
 - **Events begin anew** (ADR 0023) in a new file, after a restore, after an update that makes
   old results useless, and after a migration that empties facts. In one transaction, before any
-  stage runs, all events go, and the numbers continue from the present time in microseconds, at
-  least one higher than before. So readers notice it, and no number returns, also if the same
-  copy is restored twice.
-- **Delete** is built in Phase 6, as the work order plans, and is described here because the
-  tables must allow it. It needs the lock. First the row in `project` is marked. From then on
-  every new transaction, also in other programs, fails with "project deleted", and that program
-  closes the file. Then the database and its side files are deleted. If a program still has
-  them open, the next opening finishes this. Only the empty lock file stays, and copies that
-  someone made.
+  stage runs, all events go, the project gets a new random generation, and the numbers start at
+  1. A clock is not involved.
+- **Delete** is built in Phase 6, as the work order plans. It needs both locks like a restore, so
+  it never removes a file that another program uses. Then the database and its side files are
+  deleted. Copies that someone made stay.
 
 ### 11. Versions of the file, and privacy
 
 - Tables change through numbered SQL files in `adapters/sqlite-store/migrations`, run by
   `sqlx`, each in one transaction. A file is applied once and never edited. New columns come
-  first, old ones leave in a later version. Only a program with the lock applies them, because
-  `sqlx` itself does not lock SQLite.
+  first, old ones leave in a later version. Only a program with both locks applies them, so no
+  other program has the project open with the old tables.
+- Four versions are kept apart: that of the tables (`version`), the numbers in CIE's code
+  (`numbers`), the settings of the project (`settings`), and the ingestion rules of each move.
 - The program with the lock notes in `project` the numbers in its code. A program with other
   numbers is refused, with both versions in the message, because each would void the results of
-  the other. So is a program that finds tables of a newer CIE. If an older CIE holds the lock, a
-  newer one says so and does not open the project. A running program notices this in its next
-  transaction.
+  the other. So is a program that finds tables of a newer CIE. If an older CIE has the project
+  open, a newer one says so and does not open the project. A running program notices this in
+  its next transaction.
 - A migration that changes how facts are packed empties their tables and converts nothing,
   because facts can be computed again. Files, revisions, references and deployment records
   stay.
@@ -309,8 +349,11 @@ keeps any more goes at the next cleaning, in this order:
   shorter `sqlite` would bring one. Names, contents and
   questions are values, never part of a statement, and `sqlx` writes only statements to its
   log.
-- The file is not encrypted (RFC 0003). Deleted data stays in its free space until it is
-  overwritten. `VACUUM` removes it at once, and copies do not contain it.
+- The file is not encrypted (RFC 0003), and copies are as sensitive as the file. Only the rights
+  of the operating system protect them. On Linux CIE creates folder and files for their owner
+  alone. On Windows they get the rights of the folder.
+- Deleted data stays in the free space of the file until it is overwritten. `VACUUM` leaves it
+  out of the new file, but the disk itself may still hold it. CIE promises no secure erasure.
 
 ### 12. The check of a file
 
@@ -378,7 +421,10 @@ refuses any scope but its own.
 - **Shared types.** Events are types of `cie-core`, because accepting and publishing both write
   them. `SyncStore` takes facts only as the type that the check of ADR 0021 returns.
 - **Another vector store** is given to the `Retriever` and then used in place of the snapshot.
-  It must be told by `set_head` which texts belong to a revision. For SQLite this does nothing.
+  None exists yet. It must be told by `set_head` which texts belong to a revision and a model,
+  and a search must name both. A vector stage is published only after the store has confirmed
+  this list, and a list never changes. Then no answer can mix versions. For SQLite `set_head`
+  does nothing.
 - **Calculations** stay outside the adapter: traversal and similar names in `cie-graph`, rarity
   and scores in `cie-indexing`, where the vector store in memory for tests uses them too.
 - **Copying, restoring, checking and shrinking** a project, and later deleting it, are
@@ -395,7 +441,7 @@ refuses any scope but its own.
 | A second program wants to run the stages | It is told that another one does so. It can ask and hand in changes, and takes over later. |
 | The file is damaged | The call fails and names the file. CIE writes nothing more to it and deletes nothing. The owner restores a copy, or deletes the project and indexes again. That loses workspace history, events, the choice of the model and the deployment records. |
 | A newer CIE wrote the file | It is refused (section 11) |
-| The data folder is on a network drive | Windows shows this in the full path, and CIE refuses it. On Linux CIE does not notice, and the file can be damaged. |
+| The data folder is on a network drive | CIE refuses it. Windows shows it in the full path, Linux in the type of the file system in `/proc/self/mounts`. If the type is unknown to CIE, or on other systems, CIE refuses too, until the owner allows this folder in the settings of the program. |
 
 ## Consequences
 
@@ -406,8 +452,10 @@ refuses any scope but its own.
 - **Large projects.** With 10,000 files, each save writes 0.5 MB of lists. A hundred saves a
   day, kept for 7 days, would be 350 MB. The trial held 50 revisions. Whether a save takes
   longer with many more has not been measured.
-- The first change set of a large project is one large transaction. Other programs can ask
-  meanwhile, but their changes can fail after 5 s. How long it takes has not been measured.
+- The first change set of a large project stores its contents in many short transactions, but
+  its file list in one. How long that takes has not been measured.
+- The times in the context are a prototype, and the two storages did not hold the same data. The
+  plan measures the finished one, also cleaning in short transactions.
 
 ## Not decided here
 

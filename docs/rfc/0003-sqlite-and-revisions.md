@@ -34,7 +34,7 @@ evidence. A **workspace** is the state of the files in an editor, saved or not.
 | 2 | One database file for each project, with the file contents inside | Each customer's data is in files of its own. This replaces `tenant_id` in every key, the planned row-level security and the separate folder for contents. **All programs that use one project must run on the same computer, with the file on a local disk.** |
 | 3 | The PostgreSQL code, migrations 0001 to 0009 and `local-blob-store`, the part that keeps file contents, are deleted | Only when SQLite passes the same checks and gives the same results, apart from three intended corrections (section 3). If something became slower, the owner decides first. Nothing is converted: every project is indexed again. |
 | 4 | All facts are computed again for each revision, and only new ones are stored | Changes principle 7 of the architecture, "Unchanged content is never re-processed", and RFC 0001 §7.4. For CIE this usually takes 0.3 s for each change. The slow steps, rust-analyzer (which finds calls) and the embedding model (for search by meaning), still run only when something they depend on has changed. |
-| 5 | A revision lists all its files and facts | The field `valid` leaves entities and relationships. A workspace is no longer read as a layer over its base commit. |
+| 5 | A revision lists all its files and facts, and the same state is one revision everywhere | Two workspaces with the same files share one index. The field `valid` leaves entities and relationships. A workspace is no longer read as a layer over its base commit. |
 | 6 | No question waits | The newest revision that has what the question needs answers, and the answer says so. If there is none yet, the question fails and says why. **After a save, answers about calls describe the code before the save until rust-analyzer is done, 40 to 55 s for CIE.** The level `index_ready` now means that everything is finished, not only words. |
 | 7 | `SUPERSEDES` connects two revisions | Renames are part of the answer to "what changed between A and B". Questions about impact no longer follow them. |
 | 8 | `deployment.Environment` becomes a kind of entity in the core | Deployments can be recorded now and not only in Phase 7. |
@@ -82,7 +82,7 @@ laptop, at the lowest priority on at most half of the processors:
 | | PostgreSQL 16, today's tables | SQLite, new tables | DuckDB 2.0.1, new tables |
 |---|---|---|---|
 | Storing one version | 5.2 s | 0.1 s | 0.2 s |
-| Size of one version | 45 MB | 1.5 MB | 2 MB |
+| Size of one version (not the same data, see below) | 45 MB | 1.5 MB | 2 MB |
 | Who calls a function, over three steps, median / slowest of 20 | 15 / 20 ms | 0.1 / 1 ms | 17 / 25 ms |
 | The same with 300 more versions of three large files | not measured | 0.1 / 0.6 ms | 17 / 22 ms |
 | Size with these versions | not measured | 28 MB | 7 MB |
@@ -257,9 +257,10 @@ counters, but a wrong counter could delete facts in use.
 
 How the identifiers of RFC 0001 §5 are derived, evidence grades, relationship kinds, query
 types, the embedding contract, the privacy rules, and the direction of dependencies apart from
-row 10. The identifier of a revision (ADR 0006) now also covers the labels of files and the
-list of skipped files. Revisions therefore get new identifiers once, and so does evidence,
-whose identifier contains the revision and the version of its producer.
+row 10. The identifier of a revision (ADR 0006) no longer contains the reference. It now also
+covers the labels of files and the list of skipped files. Revisions therefore get new
+identifiers once, and so does evidence, whose identifier contains the revision and the version
+of its producer.
 
 ## Consequences
 

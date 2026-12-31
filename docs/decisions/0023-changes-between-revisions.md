@@ -158,13 +158,13 @@ An event says that what answers for one stage of one reference has changed: a st
 published, a new result with other facts replaced an outdated one, or the reference moved. The
 transaction that makes the change stores the event, so neither exists without the other.
 
-It holds a running number, the time, the reference, the stage, the identifiers of the revision
-that answered before and of the one that answers now, and the changed entities with key, kind,
-full name and marks. So it can still be read when these revisions and entities are gone. For
-the syntax stage these are the entities with a mark of section 1. For the syntax and the
-semantic stage, an entity also counts if a relationship of that stage changed at it, guesses
-included. Renames show as removed and added. The vector stage lists no entities. Above 10,000,
-only their number is stored.
+It holds the generation of events, a running number, the time, the reference, the stage, the
+identifiers of the revision that answered before and of the one that answers now, and the
+changed entities with key, kind, full name and marks. So it can still be read when these
+revisions and entities are gone. For the syntax stage these are the entities with a mark of
+section 1. For the syntax and the semantic stage, an entity also counts if a relationship of
+that stage changed at it, guesses included. Renames show as removed and added. The vector stage
+lists no entities. Above 10,000, only their number is stored.
 
 | Case | Events |
 |---|---|
@@ -183,20 +183,21 @@ side is its new list of sets, which is not stored yet. Inside the transaction, C
 each of these references that the same results still answer. If not, because another program
 moved the reference or a stage was published meanwhile, the list is worked out again.
 
-**Reading.** `events_after(number)` gives the later events in order. The reader keeps its own
-position.
+**Reading.** `events_after(generation, number)` gives the later events in order. The reader
+keeps its own position.
 
-- A new reader asks for the present state together with the newest number, and goes on from
-  there. For each reference and stage, an event starts where the one before it ended. Following
-  them therefore leads to the present state.
+- A new reader asks for the present state together with the generation and the newest number,
+  and goes on from there. For each reference and stage, an event starts where the one before it
+  ended. Following them therefore leads to the present state.
 - Events are kept for 7 days. The oldest go first, and their numbers are not used again.
 - Events **begin anew** in a new project file, after a copy was restored, and after an update
   of CIE that makes old results useless (ADR 0021). In one transaction, before any stage runs,
-  all old events go, and the numbers go on from the present time in microseconds. Every reader
-  notices this jump, also one who had read everything.
-- If the event after the given number is gone, or the number is higher than any known, the
-  answer says so. The reader then compares its last revision with the present one. The same
-  helps after an event that holds only a number.
+  all old events go and the project gets a new random generation. Every reader notices this, also
+  one who had read everything.
+- If the generation is another one, or the event after the given number is gone, the answer is
+  "history not available". It is never an empty list, which would mean that nothing changed.
+  The reader then compares its last revision with the present one. The same helps after an
+  event that holds only a number.
 - Without an older revision to compare, as after a first index, a forced run or a cleaning, the
   reader reads the present revision again.
 

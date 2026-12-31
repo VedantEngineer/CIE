@@ -12,7 +12,9 @@
 Phase 5 keeps the index up to date while code changes. Two promises decide the design:
 
 - **Incremental equals full.** Indexing a change gives exactly what indexing the whole project
-  from nothing would give, with the same programs, packages and settings on the computer.
+  from nothing would give, with the same programs, packages and settings on the computer. There
+  are two exceptions, and the answer names the first: a file that a time limit cut short
+  (section 5), and things on the computer that CIE does not see (section 6).
 - **One revision for each answer.** No answer mixes versions of the code.
 
 ### What is wrong or missing today
@@ -113,26 +115,37 @@ Today only the PostgreSQL store checks facts. Now `cie-sync` does it in each run
 | Chunk with its words | Syntax set of its file |
 | Symbol that rust-analyzer gives to an entity | Semantic set of the file where the entity is located |
 
-- The hash covers the stage, the file with its content, and all facts in a fixed order, but not
-  the revision. `EvidenceId` contains the revision, so it is computed when reading.
+- **Hash of a set.** It covers the version of this format, the stage, the path and content of the
+  file (or "no file"), and all facts and evidence in a fixed order, with the producers and their
+  versions. It does not cover the revision, so `EvidenceId`, which contains it, is computed when
+  reading. A set belongs to one path. The same content at two paths gives two sets, because its
+  facts depend on the path and the package.
+- **What must hold.** Each entity stands in exactly one syntax set of a revision. A relationship
+  that stands in several sets has the same attributes in each. Evidence stands in the set of the
+  file it names.
+- **Grades** stay as RFC 0001 defines them. The grade of a relationship is that of its best
+  static evidence. Runtime evidence is never stored in sets and never raises a grade.
+- **Dependencies** stay as ADR 0018 defines them. A package depends on its declaration, and the
+  declaration on the version in the lockfile. These are two relationships with different ends.
 - No kind of relationship comes from two stages (checked on CIE's facts).
-- The program that starts `cie-sync` gives it the trusted producers. The store accepts only the
-  type that this check returns.
+- **Trust.** The program that starts `cie-sync` gives it the trusted producers, with the highest
+  grade each may claim (ADR 0015). What a producer says about itself does not count. The store
+  accepts only the type that this check returns, so no producer can write facts itself.
 
 ### 3. Revisions and references
 
 - **Content.** A revision lists all its files with content, kind and labels ("generated",
   "vendored"), and all skipped files with the reason. The chains of differences, whose length the
   Phase 1 report left open, are gone.
-- **Identifier.** It is derived from the repository, the reference the revision was made for and
-  this whole list. Today kind, labels and skipped files are missing, so after a change of the
-  rules an old label can stay, or a newly skipped file is not recorded.
-- **Rules.** A revision also stores a hash of the ingestion rules (ADR 0007), outside its
-  identifier. If changed rules give the same list, the revision stays and gets the new hash.
-- **Moves.** A reference is a numbered series of moves. A move holds the revision, the time and
-  whether the state was saved. It is added only if the revision changes or an unsaved state is
-  saved. "Newest" always means the last in this series. Results belong to revisions, so two
-  workspaces on one commit use the same ones.
+- **Identifier.** It is derived from the repository and this whole list, and from nothing else.
+  The same state is therefore one revision, whichever workspace or commit it was found in, and
+  its results serve all of them. A revision never changes. This replaces the definition of ADR
+  0006, which contains the reference but neither kind, labels nor skipped files.
+- **Moves.** A reference is a numbered series of moves. A move holds the revision, the time,
+  whether the state was saved, whether it is the base of the workspace, and a hash of the
+  ingestion rules (ADR 0007) under which the files were read. It is added if the revision, the
+  base or the rules change, or if an unsaved state is saved. "Newest" always means the last in
+  this series.
 - **Undo.** The same files give the same identifier, so the reference moves back to the earlier
   revision, and its results answer again at once. If they were cleaned up, the stages run again.
   A run on the undone state is finished, but answers only as long as the earlier revision has no
@@ -148,7 +161,7 @@ Today only the PostgreSQL store checks facts. Now `cie-sync` does it in each run
 |---|---|---|---|
 | Gives | Entities, `CONTAINS`, `IMPORTS`, `DEPENDS_ON`, `DOCUMENTS`, chunks, words | `CALLS`, `REFERENCES`, `DEFINES`, `IMPLEMENTS`, `EXTENDS`, `OVERRIDES`, `TESTS`, guesses, symbols, coverage | One vector for each text |
 | Input: files | All, with kind and labels | All Rust and Cargo files, and other files whose name appears in one of them | Each text of the syntax result on its own |
-| Input: numbers in CIE's code | Parser, manifest reader, document reader, chunker, word splitter, graph's meaning | Parser, manifest reader, resolver, graph's meaning | Name of the model |
+| Input: numbers in CIE's code | Parser, manifest reader, document reader, chunker, word splitter, graph's meaning | Parser, manifest reader, resolver, graph's meaning | Identity of the model (ADR 0020: weights, tokenizer, pooling, cut-off, all that can change a vector) |
 | Input: limits | Size, nesting and time for reading a file | The same | None |
 | Input: from the computer | Nothing | Which packages of `Cargo.lock` are downloaded, Cargo's settings file of the user, versions of Rust and rust-analyzer, whether the sources of the standard library are there, platforms, number of forced runs | Nothing |
 
@@ -167,8 +180,10 @@ Today only the PostgreSQL store checks facts. Now `cie-sync` does it in each run
 - **Imports** are connected across files and to external packages, which the Phase 2 report left
   open. Two labelled ones must be found: `walkdir` to `pkg:cargo/same-file`, and `walkdir::dent`
   to `walkdir::error`.
-- **Signature** is the whole header of an item without the body. Spaces and comments do not
-  count. A document section gets a `content_hash` of its text.
+- **Signature** is the whole header of an item without the body, with generic parameters and
+  `where`. It is put together from the tokens of the syntax tree, with one space between them and
+  without comments, so a space inside a text or a missing token still counts. Attributes are not
+  part of it. A document section gets a `content_hash` of its text.
 - **Level.** It names the last stage up to which all are finished. `index_ready` means all three;
   without an active model the last has nothing to do. ADR 0020 asked for words only.
 
@@ -176,13 +191,24 @@ Today only the PostgreSQL store checks facts. Now `cie-sync` does it in each run
 
 **Skipping.** Before a stage runs, `cie-sync` determines its input. If any revision of the
 project has a finished result with the same input, its list of sets and its coverage are taken
-over, and nothing runs. Of the last 39 commits of CIE, 14 changed no Rust or Cargo file. In 7 of
-these rust-analyzer could be skipped; the other 7 change `README.md`, which CIE's code names.
+over, and nothing runs. For a semantic result, CIE first checks again that both ends of every
+relationship exist in the syntax result of this revision, and notes it as built on that one. Of
+the last 39 commits of CIE, 14 changed no Rust or Cargo file. In 7 of these rust-analyzer could
+be skipped; the other 7 change `README.md`, which CIE's code names.
 
 **Publishing.** Each new set is written in one transaction. Nobody can see it, because no list
 names it. Then one transaction writes the result with its input, list of sets, coverage and
 events, in place of an earlier result of the same revision and stage. A crash therefore never
 leaves a half-finished stage. Sets without a list are used by the next run or cleaned up.
+
+**Built on.** A semantic and a vector result note the syntax result they were built on. The
+transaction that publishes them checks that it is still the syntax result of the revision. If
+not, nothing is published and the stage is due again. A question uses a result only together with
+the syntax result it was built on. The syntax result as a whole is not part of the input of the
+semantic stage. Otherwise every changed document would start rust-analyzer.
+
+**Complete, partial, outdated.** For each stage it used, an answer says which of these the result
+is. Partial means that the coverage names files that could not be read to their end.
 
 **Old results**, whose input is no longer the present one:
 
@@ -235,9 +261,11 @@ from a full index. The other limits always cut at the same place.
   from ever becoming ready.
 - Workspaces come before Git revisions, then the one that has waited longest, counted from its
   first save or request that has no result yet. Taking over a result needs no turn.
-- Some things on the computer are not seen, such as environment variables. For them a run can be
-  forced. This raises one number of the project that is part of every semantic input, so no later
-  revision takes over a result from before.
+- **What CIE sees** of the computer is the list in section 4, and nothing else. Environment
+  variables, the linker and a changed file inside a downloaded package are examples of what it
+  does not see. For them a run can be forced. This raises one number of the project that is part
+  of every semantic input, so no later revision takes over a result from before. It holds for the
+  whole project on purpose, because all its revisions are analysed on the same computer.
 
 ### 7. Changes from an editor
 
@@ -250,9 +278,10 @@ same way. A folder without Git has no base, and its first state follows nothing.
 since, and whether the files were saved. `cie-sync` handles it in one transaction:
 
 1. If the workspace no longer stands at that revision, the change set is refused, and the current
-   revision is named. If it gives exactly the current state, it counts as accepted instead. This
-   helps when a reply got lost or two programs report the same save.
-2. If the ingestion rules have changed since that revision, it is refused, and the caller has the
+   revision is named. If it gives exactly the current state, it counts as accepted instead: with
+   the same saved mark nothing happens, and if it now says "saved", that is noted and all stages
+   are due. This helps when a reply got lost or two programs report the same save.
+2. If the ingestion rules are not those of the newest move, it is refused, and the caller has the
    project read again.
 3. The rules are applied to each file. A file that they skip leaves the revision and is listed as
    skipped. Its old content does not stay. All other files are those of the followed revision.
@@ -266,7 +295,8 @@ since, and whether the files were saved. `cie-sync` handles it in one transactio
   Its sender can ask what has changed and send again. Then its content counts. CIE never merges
   texts.
 - **Saved** concerns the state as a whole. If one file is saved while another is being edited,
-  the state counts as saved, with the texts that were sent. Saving starts all stages, also when
+  the state counts as saved, with the texts that were sent. It is what the editor sent, which can
+  differ from the disk. Saving starts all stages, also when
   the content had been sent before. Unsaved typing starts only the syntax stage.
 
 ### 8. Runs
@@ -275,9 +305,10 @@ since, and whether the files were saved. `cie-sync` handles it in one transactio
    for a newer unsaved one. For a Git revision all are due once someone asks for them.
 2. Stages start when no change has come for 300 ms, but at most 2 s after the first change that
    no run has taken yet. Both are settings, and measurements may change them.
-3. Each stage of a reference has at most one active run. When it ends, the next takes the newest
-   state of that moment. States in between get no results. If two references need the same stage
-   of one revision, it runs once.
+3. The unit of work is a revision, a stage and, for vectors, a model. It runs once, however many
+   references need it. For each stage, a reference has at most one run of its own under way. When
+   it ends, the next takes the newest state of that moment, and states in between get no results.
+   Different stages can run side by side, but rust-analyzer serves one revision at a time.
 4. The syntax stage takes the saved revision first, then the unsaved one. The other two stages
    take the saved one once its syntax stage is finished, without waiting for each other. While
    they work on a revision, its syntax stage is not run again.
@@ -306,9 +337,11 @@ then for the typed one, which now answers for names. rust-analyzer runs for the 
 4. If this revision lacks the entity that `ImpactOf`, `DependentsOf` or `Neighborhood` starts
    from, the question fails: with "not ready yet" if a newer revision has it or has no finished
    syntax stage, else with "unknown entity". Today the answer is empty, as if nobody called it.
-5. `ContextForTask` first asks the model for the vector of the question. If the model cannot
-   answer, or no revision has all its vectors, the vector stage is no longer needed. Words and
-   names answer as in ADR 0020, and the answer says so.
+5. `ContextForTask` first fixes the model by its identity and asks it for the vector of the
+   question. Only vectors of this same model are searched, even if another one becomes active
+   meanwhile. If the model cannot answer, or no revision has all its vectors, the vector stage is
+   no longer needed. Words and names answer as in ADR 0020, and the answer says so. The graph
+   takes part only on request, as decided after Phase 4.
 
 Example: a function was added and saved a second ago. Until the syntax stage is finished,
 `SymbolLookup` does not find it, but names the newer state. Then it does. Who calls the function?
@@ -345,11 +378,12 @@ Expected after a save in CIE itself. These are sums of measured steps, not measu
 - Git revisions wait for rust-analyzer as long as workspaces keep it busy.
 - If a rule changes but its number does not, wrong results stay in use. The test of section 4
   finds this only for what its projects contain.
-- In a simulation, the main rules of sections 5 to 9 kept both promises over 11,307 random series
-  of edits, saves, undos, crashes, failures, downloads and questions. Nine of them were taken out
-  one at a time, and each time an error showed. Some smaller rules were added afterwards and were
-  not part of it. It is a model and does not replace the tests of the
-  [Phase 5 plan](../phases/phase-5-plan.md).
+- In a simulation, the main rules of sections 5 to 9 kept both promises over 11,307 random
+  series of edits, saves, undos, crashes, failures, downloads and questions. Nine of them were
+  taken out one at a time, and each time an error showed. Some rules were added or changed
+  afterwards, among them one revision for the same state in several workspaces, and were not
+  part of it. It is a model and does not replace the tests of the [Phase 5
+  plan](../phases/phase-5-plan.md).
 
 ## Not decided here
 
