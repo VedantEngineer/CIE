@@ -107,6 +107,11 @@ If several fit, a later step may decide. Otherwise there is no rename.
    `f::unix`: it came along, perhaps edited. Then the same kind, body and header apart from the
    name: it was renamed. A module has no header, so there kind and name decide.
 
+- A **short body**, one with fewer than 20 tokens such as `{ *self }`, says little. In step 1 it
+  makes a pair only if the types and traits around the function have the same names on both
+  sides, as `BitSet::capacity` has. In step 2 it counts, but one item must have a pair for a
+  better reason. In step 3 it never pairs two different names. (Changed after the trial on real
+  packages, see the notes below.)
 - An item **stands directly in** a module or type if a `CONTAINS` relationship leads to it:
   functions, tests, types and modules, but not what lies deeper.
 - A pair says nothing about the contents. Each item in it needs a pair of its own, or it is
@@ -138,7 +143,8 @@ revisions (RFC 0003).
   rule as version, the newer revision, and the place of the newer entity. Attributes name the
   step, and for step 2 how many of how many items.
 
-**What the rule cannot find:** a function that moved to another module and was edited, unless
+**What the rule cannot find:** a renamed item with a short body, and a short function without a
+type around it that moved alone. A function that moved to another module and was edited, unless
 its module or type has a pair. An item that was renamed and edited, which includes a function
 that calls itself. A module divided into halves, or two joined into one, although their
 functions are still found.
@@ -296,6 +302,21 @@ functions. Between the state of CIE before Phase 5 and the end of step 4, 155 fi
 the rule reported 12 renames. All 12 have the same code and were judged right by their names. A
 comparison of these two states, with about 3,500 entities in the newer one, took 0.8 s on the
 owner's laptop.
+
+**Trial on real packages.** After it, the owner asked for a more careful rule. 21 pairs of
+versions of public packages gave 391 pairs of entities, 130 of them headings of change logs. All
+391 were reviewed by reading their names and, for the short ones, their code:
+
+- Three were wrong or probably wrong, and one led to the wrong one of two traits. All four had
+  bodies of 3 to 16 tokens, and another type, trait or function name on the other side. With
+  22 tokens or more, all pairs with such a difference were right.
+- With the present rule, all four are gone and one of them is paired correctly. Nine right ones
+  are lost too, for example `buckets` to `num_buckets`. A missed rename does less harm than a
+  wrong one.
+- The limit of 20 was chosen with these packages, so they do not prove it. Twelve stretches of
+  CIE's own history, which had no part in the choice, gave 39 pairs with the old and with the new
+  rule. All of them look right. They held no case in which the two rules differ.
+- How many renames the rule misses is still not known, and no share of right ones is claimed.
 
 ## Not decided here
 

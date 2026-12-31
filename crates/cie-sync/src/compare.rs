@@ -1,13 +1,13 @@
 //! `ChangesBetween`, and the comparison that events are made of (ADR 0023).
 
-use crate::renames::{Container, Side, producer, renames};
+use crate::renames::{Container, Side, is_short, producer, renames};
 use crate::store::{StoreError, StoreResult};
 use async_trait::async_trait;
 use cie_core::ids::{derive_id, derive_relationship_id};
 use cie_core::{
-    ChangeCursor, ChangeList, ChangedEntity, Changes, ComparedSide, Entity, EntityChange,
-    EntityKey, EntityKind, EntityName, Evidence, EvidenceGrade, EvidenceId, EvidenceMethod,
-    EvidenceRef, FileChange, Listed, Mark, Place, Relationship, RelationshipChange,
+    ArtifactId, ChangeCursor, ChangeList, ChangedEntity, Changes, ComparedSide, Entity,
+    EntityChange, EntityKey, EntityKind, EntityName, Evidence, EvidenceGrade, EvidenceId,
+    EvidenceMethod, EvidenceRef, FileChange, Listed, Mark, Place, Relationship, RelationshipChange,
     RelationshipKind, Rename, RevisionId, RevisionRef, RuntimeMode, Stage, StageState, TenantScope,
 };
 use std::collections::{BTreeMap, BTreeSet};
@@ -124,6 +124,13 @@ pub trait Comparison: Send {
     ) -> StoreResult<Option<Vec<RelationshipChange>>>;
 
     async fn containers(&mut self, end: Instant) -> StoreResult<Option<[Vec<Container>; 2]>>;
+
+    /// The texts of these files.
+    async fn texts(
+        &mut self,
+        files: &BTreeSet<ArtifactId>,
+        end: Instant,
+    ) -> StoreResult<Option<BTreeMap<ArtifactId, String>>>;
 }
 
 /// Why a side cannot be compared.
@@ -288,11 +295,45 @@ fn rename(
     }
 }
 
+/// Those that only the older side has and whose body is short. `None` if the time is up.
+async fn short_bodies(
+    comparison: &mut dyn Comparison,
+    older: &[FoundEntity],
+    changes: &[EntityChange],
+    end: Instant,
+) -> StoreResult<Option<BTreeSet<EntityKey>>> {
+    let gone = changes.iter().filter(|c| c.marks == [Mark::Removed]);
+    let gone: BTreeSet<&EntityKey> = gone.map(|change| &change.entity.key).collect();
+    let is_item = |kind: &EntityKind| {
+        matches!(
+            kind,
+            EntityKind::Function | EntityKind::Test | EntityKind::Type
+        )
+    };
+    let items = older.iter().map(|one| &one.entity);
+    let items = items.filter(|e| gone.contains(&e.key) && is_item(&e.kind));
+    let items: Vec<_> = items
+        .filter_map(|e| Some((e, e.location.as_ref()?)))
+        .collect();
+    let files = items.iter().map(|(_, place)| place.artifact_id.clone());
+    let Some(texts) = comparison.texts(&files.collect(), end).await? else {
+        return Ok(None);
+    };
+    let short = items.into_iter().filter(|(entity, place)| {
+        let text = texts.get(&place.artifact_id);
+        let range = place.start_byte as usize..place.end_byte as usize;
+        let code = text.and_then(|text| text.get(range));
+        code.is_none_or(|code| is_short(code, entity.signature.as_deref()))
+    });
+    Ok(Some(short.map(|(entity, _)| entity.key.clone()).collect()))
+}
+
 /// Sorted by the newer name.
 fn find_renames(
     found: &[Vec<FoundEntity>; 2],
     changes: &[EntityChange],
     containers: &[Vec<Container>; 2],
+    short: &BTreeSet<EntityKey>,
     revision: &RevisionId,
 ) -> Vec<Rename> {
     let with = |mark: Mark, side: &'_ [FoundEntity]| -> BTreeSet<EntityKey> {
@@ -316,7 +357,7 @@ fn find_renames(
         all.collect::<BTreeMap<_, _>>()
     });
     let mut out = Vec::new();
-    for pair in renames(&side(0), &side(1)) {
+    for pair in renames(&side(0), &side(1), short) {
         // An older module that still exists can stand in a set that both sides have.
         let older = known[0].get(&pair.older).map(|one| (*one).clone());
         let older = older.or_else(|| {
@@ -449,11 +490,12 @@ pub async fn changes_between(
         // Without the renames nobody could say which entities they explain.
         let found = match comparison.entities(end).await? {
             Some(found) if request.wants_guesses() => {
+                let mut entities = entity_changes(&found[0], &found[1]);
                 let containers = comparison.containers(end).await?;
-                containers.map(|containers| {
-                    let mut entities = entity_changes(&found[0], &found[1]);
+                let short = short_bodies(comparison, &found[0], &entities, end).await?;
+                containers.zip(short).map(|(containers, short)| {
                     let revision = &out.newer.revision;
-                    let renames = find_renames(&found, &entities, &containers, revision);
+                    let renames = find_renames(&found, &entities, &containers, &short, revision);
                     let pairs = renames.iter().flat_map(|r| [&r.newer.key, &r.older.key]);
                     let paired: BTreeSet<&EntityKey> = pairs.collect();
                     // An older one whose name is in use again can have changed besides.

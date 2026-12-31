@@ -6,7 +6,12 @@ use cie_core::{Attributes, Entity, EntityKey, EntityKind, ProducerRef};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// Raise it when the rule would find other pairs.
-const RULE_NUMBER: &str = "1";
+const RULE_NUMBER: &str = "2";
+
+/// A body with fewer tokens, braces included, says little: `{ *self }` and `{ self.len }` stand
+/// in many items that have nothing to do with each other. Among 391 pairs from 21 real packages,
+/// the wrong ones had 3 to 16 tokens (ADR 0023).
+const SHORT: usize = 20;
 
 pub fn producer() -> ProducerRef {
     ProducerRef::new("cie-renames", RULE_NUMBER)
@@ -28,6 +33,33 @@ pub struct Side<'a> {
     pub only: &'a [&'a Entity],
     /// All modules and types that hold something.
     pub containers: &'a [Container],
+}
+
+/// How many words, numbers and other characters stand in this code, without comments. Rough, but
+/// the same for the same code.
+fn tokens(code: &str) -> usize {
+    let mut count = 0;
+    let mut rest = code.trim_start();
+    while let Some(first) = rest.chars().next() {
+        let is_word = |c: char| c.is_alphanumeric() || c == '_';
+        let end = match first {
+            '/' if rest.starts_with("//") => rest.find('\n').unwrap_or(rest.len()),
+            '/' if rest.starts_with("/*") => rest.find("*/").map_or(rest.len(), |at| at + 2),
+            _ => {
+                count += 1;
+                let word = rest.find(|c| !is_word(c)).unwrap_or(rest.len());
+                word.max(first.len_utf8())
+            }
+        };
+        rest = rest[end..].trim_start();
+    }
+    count
+}
+
+/// Whether the body of an item is too short to recognise the item by it. `code` is all of the
+/// item.
+pub fn is_short(code: &str, signature: Option<&str>) -> bool {
+    tokens(code).saturating_sub(tokens(signature.unwrap_or_default())) < SHORT
 }
 
 /// What a pair has in common.
@@ -143,8 +175,24 @@ fn parents<'a>(containers: &'a [Container]) -> BTreeMap<&'a EntityKey, &'a Conta
     containers.iter().flat_map(of).collect()
 }
 
-/// Sorted by the older entity.
-pub fn renames(older: &Side, newer: &Side) -> Vec<Pair> {
+/// What stands around an item inside its module, and its own name: `Circle::<Clone>::clone`.
+/// `None` if nothing does.
+fn inside_module<'a>(entity: &'a Entity, side: &Side) -> Option<&'a str> {
+    let modules = side.containers.iter();
+    let modules = modules.filter(|container| container.kind == EntityKind::Module);
+    let inside = modules.filter_map(|module| {
+        let rest = entity.qualified_name.strip_prefix(&module.qualified_name)?;
+        rest.strip_prefix("::")
+    });
+    inside
+        .min_by_key(|rest| rest.len())
+        .filter(|rest| rest.contains("::"))
+}
+
+/// Sorted by the older entity. `short` names the older items with a short body. Such a body makes
+/// a pair only together with what is around it.
+pub fn renames(older: &Side, newer: &Side, short: &BTreeSet<EntityKey>) -> Vec<Pair> {
+    let (older_side, newer_side) = (older, newer);
     let left = |side: &Side<'_>| -> Vec<EntityKey> {
         side.only.iter().map(|entity| entity.key.clone()).collect()
     };
@@ -161,8 +209,22 @@ pub fn renames(older: &Side, newer: &Side) -> Vec<Pair> {
         takes_part.then(|| (entity.kind.clone(), entity.name.clone(), header, body))
     };
     let all = |side: usize| search.left[side].values().copied();
+    // Functions of unrelated types have the same names too, such as `clone`. So what is around
+    // them must have the same name.
+    let is_function =
+        |entity: &Entity| matches!(entity.kind, EntityKind::Function | EntityKind::Test);
+    let mut hints: BTreeMap<EntityKey, EntityKey> = BTreeMap::new();
     for (older, newer) in single(all(0), all(1), same_code) {
-        search.accept(older, newer, Step::Code);
+        let [old, new] = [search.left[0][&older], search.left[1][&newer]];
+        let around = short.contains(&older).then(|| {
+            let around = inside_module(old, older_side);
+            around.is_some() && around == inside_module(new, newer_side)
+        });
+        if is_function(old) && around == Some(false) {
+            hints.insert(older, newer);
+        } else {
+            search.accept(older, newer, Step::Code);
+        }
     }
 
     let (old_parents, new_parents) = (parents(older.containers), parents(newer.containers));
@@ -177,17 +239,21 @@ pub fn renames(older: &Side, newer: &Side) -> Vec<Pair> {
             if search.pairs.contains_key(&container.key) {
                 continue;
             }
-            let mut homes: BTreeMap<&EntityKey, usize> = BTreeMap::new();
+            // How many of its items are there, and whether one of them has a pair already.
+            let mut homes: BTreeMap<&EntityKey, (usize, bool)> = BTreeMap::new();
             for item in &container.items {
-                let to = search.pairs.get(item).map(|(newer, _)| newer);
+                let pair = search.pairs.get(item).map(|(newer, _)| newer);
+                let to = pair.or_else(|| hints.get(item));
                 let home = to.and_then(|newer| new_parents.get(newer));
                 if let Some(home) = home.filter(|home| home.kind == container.kind) {
-                    *homes.entry(&home.key).or_default() += 1;
+                    let (items, is_sure) = homes.entry(&home.key).or_default();
+                    *items += 1;
+                    *is_sure |= pair.is_some();
                 }
             }
             let of = container.items.len();
-            let most = homes.into_iter().find(|(_, items)| items * 2 > of);
-            if let Some((home, items)) = most
+            let most = homes.into_iter().find(|(_, (items, _))| items * 2 > of);
+            if let Some((home, (items, true))) = most
                 && search.left[1].contains_key(home)
             {
                 let step = Step::Contents { items, of };
@@ -229,7 +295,10 @@ pub fn renames(older: &Side, newer: &Side) -> Vec<Pair> {
             );
             is_known(&entity.kind).then_some(key)
         };
-        let same_body = |_, entity: &Entity| {
+        let same_body = |is_newer: bool, entity: &Entity| {
+            if !is_newer && short.contains(&entity.key) {
+                return None;
+            }
             let body = entity.content_hash.clone()?;
             is_known(&entity.kind).then_some((entity.kind.clone(), body, nameless(entity)?))
         };
@@ -249,4 +318,23 @@ pub fn renames(older: &Side, newer: &Side) -> Vec<Pair> {
     }
     let pair = |(older, (newer, step))| Pair { older, newer, step };
     search.pairs.into_iter().map(pair).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_the_body_counts_and_no_comment() {
+        assert_eq!(tokens("{ *self }"), 4);
+        assert_eq!(tokens("{ /* a b */ self.é_1 // c\n}"), 5);
+        assert_eq!(tokens("  \n"), 0);
+        let header = "pub fn clone ( & self ) -> Self";
+        assert!(is_short(
+            "pub fn clone(&self) -> Self { *self }",
+            Some(header)
+        ));
+        let long = "pub fn clone(&self) -> Self { let a = self.a.clone(); Self { a, b: 1, c: 2 } }";
+        assert!(!is_short(long, Some(header)));
+    }
 }

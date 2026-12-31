@@ -1,7 +1,7 @@
 //! Reads what differs between two revisions, or between two lists of sets.
 
 use crate::pack::unpack_span;
-use crate::project::hex;
+use crate::project::{bytes, hex};
 use crate::revisions::{entry, revision_no};
 use crate::runs::missing_state;
 use crate::snapshot::{Results, attributes, grade, list, resolve, results, stop_at};
@@ -16,7 +16,7 @@ use cie_graph::{parse_entity_kind, parse_relationship_kind};
 use cie_retrieval::Needed;
 use cie_sync::{Comparison, Comparisons, Container, FoundEntity, Named, StoreResult, Unfit};
 use sqlx::{Row, Sqlite, SqliteConnection, Transaction};
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::time::Instant;
 
 /// The numbers of some sets, sorted.
@@ -305,6 +305,14 @@ impl Comparison for Both {
         in_time!(self, end, relationships(&mut self.transaction, sides))
     }
 
+    async fn texts(
+        &mut self,
+        files: &BTreeSet<ArtifactId>,
+        end: Instant,
+    ) -> StoreResult<Option<BTreeMap<ArtifactId, String>>> {
+        in_time!(self, end, texts(&mut self.transaction, files))
+    }
+
     async fn containers(&mut self, end: Instant) -> StoreResult<Option<[Vec<Container>; 2]>> {
         if Instant::now() >= end {
             return Ok(None);
@@ -323,6 +331,23 @@ impl Comparison for Both {
             found => Ok(Some(found?)),
         }
     }
+}
+
+/// Files that are no text are left out.
+async fn texts(
+    connection: &mut SqliteConnection,
+    files: &BTreeSet<ArtifactId>,
+) -> Result<BTreeMap<ArtifactId, String>> {
+    let sql = "SELECT c.bytes FROM artifact a JOIN content c USING (content_no) WHERE a.id = ?";
+    let mut out = BTreeMap::new();
+    for file in files {
+        let query = sqlx::query_scalar(sql).bind(bytes(file.as_str())?);
+        let content: Option<Vec<u8>> = query.fetch_optional(&mut *connection).await?;
+        if let Some(Ok(text)) = content.map(String::from_utf8) {
+            out.insert(file.clone(), text);
+        }
+    }
+    Ok(out)
 }
 
 async fn run_of(connection: &mut SqliteConnection, result: i64) -> Result<i64> {

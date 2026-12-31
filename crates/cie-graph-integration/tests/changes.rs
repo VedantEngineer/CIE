@@ -277,7 +277,10 @@ pub struct Square { pub a: u8 }
 impl Square {
     pub fn new() -> Self { Self::default() }
 }
-pub fn round(a: u8) -> u8 { a + 100 }
+pub fn round(a: u8) -> u8 {
+    let rest = a % 10;
+    if rest < 5 { a - rest } else { a - rest + 10 }
+}
 ";
 
 #[tokio::test]
@@ -315,7 +318,7 @@ async fn the_example_of_the_design() -> Test {
     assert_eq!(kind.as_str(), "SUPERSEDES");
     assert_eq!(rename.relationship.source, rename.newer.key);
     assert_eq!(evidence.static_grade, Some(EvidenceGrade::Inferred));
-    assert_eq!(evidence.producer.to_string(), "cie-renames@1");
+    assert_eq!(evidence.producer.to_string(), "cie-renames@2");
     assert_eq!(evidence.revision, changes.newer.revision);
     assert_eq!(evidence.id, evidence.derived_id());
 
@@ -332,7 +335,7 @@ async fn the_example_of_the_design() -> Test {
 async fn pairs_that_are_and_are_not_renames() {
     let two = "pub mod a;\npub mod b;\n";
     let nothing: &[&str] = &[];
-    let long = "pub fn f() { let x = 1; x; }\n";
+    let long = "pub fn f() { 1; }\n";
     let cases: [(&str, Tree, Tree, &[&str]); 9] = [
         (
             "a renamed function",
@@ -448,6 +451,136 @@ async fn pairs_that_are_and_are_not_renames() {
             ],
             // One of two items is not more than half.
             &["demo::f > other::f (same_code)"],
+        ),
+    ];
+    for (name, older, newer, expected) in cases {
+        // Written short above, but long enough to be recognised.
+        let more = "; let a = 1; let b = a + 2; let c = b * a; drop((a, b, c)); }";
+        let long = [older, newer].map(|side| -> Vec<(&str, String)> {
+            let files = side.iter();
+            files
+                .map(|(path, text)| (*path, text.replace("; }", more)))
+                .collect()
+        });
+        let [older, newer] = long.each_ref().map(|side| -> Vec<(&str, &str)> {
+            side.iter()
+                .map(|(path, text)| (*path, text.as_str()))
+                .collect()
+        });
+        let changes = Setup::new().compare(&older, &newer).await;
+        assert_eq!(pairs(&changes), expected, "{name}");
+    }
+}
+
+/// Short bodies are the same in many places, so what is around them decides.
+#[tokio::test]
+async fn a_short_body_alone_is_no_rename() {
+    let two = "pub mod a;\npub mod b;\n";
+    let nothing: &[&str] = &[];
+    let long = "pub fn long(a: u8) -> u8 {\n    let b = a + 1;\n    let c = b * a;\n    \
+                if b < c { b } else { c - b }\n}\n";
+    let shorts = "pub fn x() -> u8 { 1 }\npub fn y() -> u8 { 2 }\n";
+    let with_long = format!("{long}{shorts}");
+    let cases: [(&str, Tree, Tree, &[&str]); 7] = [
+        (
+            // As in syn 3: two types that have nothing to do with each other.
+            "the same method of unrelated types",
+            &[
+                ("src/lib.rs", two),
+                (
+                    "src/a.rs",
+                    "pub enum Old { A }\nimpl Clone for Old {\n    fn clone(&self) -> Self { *self }\n}\n",
+                ),
+                ("src/b.rs", ""),
+            ],
+            &[
+                ("src/lib.rs", two),
+                ("src/a.rs", ""),
+                (
+                    "src/b.rs",
+                    "pub enum New { B, C }\nimpl Clone for New {\n    fn clone(&self) -> Self { *self }\n}\n",
+                ),
+            ],
+            nothing,
+        ),
+        (
+            // As in rand 0.10.
+            "another method in the same place",
+            &[(
+                "src/lib.rs",
+                "pub struct S { pub a: u8 }\nimpl S {\n    pub fn any(self) -> Self { self }\n}\n",
+            )],
+            &[(
+                "src/lib.rs",
+                "pub struct S { pub a: u8 }\nimpl S {\n    pub fn all(self) -> Self { self }\n}\n",
+            )],
+            nothing,
+        ),
+        (
+            "another trait",
+            &[
+                ("src/lib.rs", two),
+                (
+                    "src/a.rs",
+                    "pub struct S;\nimpl Debug for S {\n    fn fmt(&self) -> u8 { self.0 }\n}\n",
+                ),
+                ("src/b.rs", ""),
+            ],
+            &[
+                ("src/lib.rs", two),
+                ("src/a.rs", "pub struct S;\n"),
+                (
+                    "src/b.rs",
+                    "impl Display for S {\n    fn fmt(&self) -> u8 { self.0 }\n}\n",
+                ),
+            ],
+            nothing,
+        ),
+        (
+            "a type that was edited while it moved",
+            &[
+                ("src/lib.rs", two),
+                (
+                    "src/a.rs",
+                    "pub struct S { pub n: u8 }\nimpl S {\n    pub fn n(&self) -> u8 { self.n }\n}\n",
+                ),
+                ("src/b.rs", ""),
+            ],
+            &[
+                ("src/lib.rs", two),
+                ("src/a.rs", ""),
+                (
+                    "src/b.rs",
+                    "pub struct S { pub n: u8, pub m: u8 }\nimpl S {\n    pub fn n(&self) -> u8 { self.n }\n}\n",
+                ),
+            ],
+            &[
+                "demo::a::S > demo::b::S (same_contents 1/1)",
+                "demo::a::S::n > demo::b::S::n (same_code)",
+            ],
+        ),
+        (
+            "functions that moved alone",
+            &[("src/lib.rs", two), ("src/a.rs", shorts), ("src/b.rs", "")],
+            &[("src/lib.rs", two), ("src/a.rs", ""), ("src/b.rs", shorts)],
+            nothing,
+        ),
+        (
+            "a module that holds nothing else",
+            &[("src/lib.rs", "pub mod a;\n"), ("src/a.rs", shorts)],
+            &[("src/lib.rs", "pub mod c;\n"), ("src/c.rs", shorts)],
+            nothing,
+        ),
+        (
+            "a module that is recognised by something longer",
+            &[("src/lib.rs", "pub mod a;\n"), ("src/a.rs", &with_long)],
+            &[("src/lib.rs", "pub mod c;\n"), ("src/c.rs", &with_long)],
+            &[
+                "demo::a > demo::c (same_contents 3/3)",
+                "demo::a::long > demo::c::long (same_code)",
+                "demo::a::x > demo::c::x (same_surroundings)",
+                "demo::a::y > demo::c::y (same_surroundings)",
+            ],
         ),
     ];
     for (name, older, newer, expected) in cases {

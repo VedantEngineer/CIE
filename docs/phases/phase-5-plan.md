@@ -277,6 +277,18 @@ Where the tests of step 4 differ from section 2:
   of a file. The program is killed at random moments, not before and after each transaction.
 - **Test 7** does not measure times. How soon names are ready comes in step 8.
 
+**Trial of step 5 on real packages.** 404 packages from the owner's computer, all versions of
+`windows-*` left out:
+
+- At first 401 could be indexed. Two mistakes stopped the others: a type written with `::` in
+  front, as in `impl P for ::std::string::String`, and a heading without words. Both were mistakes
+  in the general rules, and both have tests of their own. Now all 404 can be indexed.
+- Only names and connections in the syntax were made by CIE as in real use. Calls were guessed by
+  name, so the trial says **nothing about how exact calls are** in these packages.
+- On `tokio` 1.55.0 (582 Rust files) the real rust-analyzer took part. The first index took 32 s.
+  After a function was added, names were right after 1.3 s and calls after 15 s. Whether the calls
+  are right was not checked there.
+
 These limits of step 3 must stand in the report beside its good numbers:
 
 - **Windows** is not covered by CI, which runs on Linux only. The 165 tests, the format, `clippy`
