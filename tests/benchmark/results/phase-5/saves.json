@@ -1,0 +1,553 @@
+{
+  "code": {
+    "changed_files": 0,
+    "commit": "01cbed8d853bba43288d81f1461c0b68cc139986",
+    "optimised": true
+  },
+  "hardware": {
+    "processor": "AMD Ryzen 7 7435HS",
+    "system": "windows x86_64",
+    "threads": 16
+  },
+  "results": {
+    "accept": {
+      "count": 40,
+      "median": 11.0,
+      "p95": 31.3,
+      "slowest": 34.4
+    },
+    "calls_taken_over": {
+      "count": 4,
+      "median": 785.8,
+      "p95": 786.8,
+      "slowest": 786.8
+    },
+    "calls_with_rust_analyzer": {
+      "count": 36,
+      "median": 37847.1,
+      "p95": 77697.1,
+      "slowest": 88101.2
+    },
+    "cleaning": {
+      "contents": 430,
+      "ms": 5371.1,
+      "revisions": 40,
+      "sets": 901,
+      "texts": 1346
+    },
+    "compact_ms": 308.6,
+    "first_index": {
+      "accept": 70.4,
+      "ready": [
+        3235.0,
+        278788.5,
+        74051.5
+      ]
+    },
+    "first_rows": {
+      "contents": 206,
+      "entities": 2598,
+      "fact_sets": 275,
+      "relationships": 11893,
+      "revisions": 1,
+      "texts": 2188
+    },
+    "first_size_kb": 13296,
+    "memory_mb": {
+      "at_end": 218,
+      "highest": 671
+    },
+    "model": "bge-small-en-v1.5-031922d720ab",
+    "names": {
+      "count": 40,
+      "median": 734.9,
+      "p95": 1501.0,
+      "slowest": 1572.8
+    },
+    "preview_ms": 122.0,
+    "rows": {
+      "contents": 676,
+      "entities": 4500,
+      "fact_sets": 1260,
+      "relationships": 90369,
+      "revisions": 41,
+      "texts": 4735
+    },
+    "rows_after_cleaning": {
+      "contents": 246,
+      "entities": 4127,
+      "fact_sets": 359,
+      "relationships": 21022,
+      "revisions": 1,
+      "texts": 3389
+    },
+    "runs_of_rust_analyzer_saved": 4,
+    "rust_analyzer_alone": {
+      "count": 36,
+      "median": 35857.7,
+      "p95": 75073.5,
+      "slowest": 84583.9
+    },
+    "saves": [
+      {
+        "accept": 12.5,
+        "calls": 59389.9,
+        "names": 1130.3,
+        "new_sets": 78,
+        "new_texts": 228,
+        "rust_analyzer": 56367.9,
+        "size_kb": 15512,
+        "state": "01-c389c15",
+        "vectors": 44401.1
+      },
+      {
+        "accept": 22.2,
+        "calls": 63273.4,
+        "names": 969.0,
+        "new_sets": 15,
+        "new_texts": 45,
+        "rust_analyzer": 60691.7,
+        "size_kb": 15972,
+        "state": "02-deec3f9",
+        "vectors": 17075.1
+      },
+      {
+        "accept": 27.9,
+        "calls": 59360.0,
+        "names": 823.0,
+        "new_sets": 7,
+        "new_texts": 15,
+        "rust_analyzer": 57274.4,
+        "size_kb": 16228,
+        "state": "03-61eb6e7",
+        "vectors": 10067.1
+      },
+      {
+        "accept": 10.7,
+        "calls": 34787.2,
+        "names": 598.7,
+        "new_sets": 10,
+        "new_texts": 8,
+        "rust_analyzer": 33088.6,
+        "size_kb": 16456,
+        "state": "04-a9c8bbb",
+        "vectors": 3405.2
+      },
+      {
+        "accept": 9.1,
+        "calls": 34174.5,
+        "names": 575.3,
+        "new_sets": 10,
+        "new_texts": 13,
+        "rust_analyzer": 32528.5,
+        "size_kb": 16720,
+        "state": "05-89b5ac2",
+        "vectors": 5940.4
+      },
+      {
+        "accept": 11.0,
+        "calls": 36490.6,
+        "names": 734.9,
+        "new_sets": 21,
+        "new_texts": 28,
+        "rust_analyzer": 34717.7,
+        "size_kb": 17348,
+        "state": "06-bc51082",
+        "vectors": 9327.9
+      },
+      {
+        "accept": 16.0,
+        "calls": 70743.0,
+        "names": 1572.8,
+        "new_sets": 109,
+        "new_texts": 316,
+        "rust_analyzer": 67900.7,
+        "size_kb": 20292,
+        "state": "07-0a70c22",
+        "vectors": 62840.6
+      },
+      {
+        "accept": 10.5,
+        "calls": 32406.8,
+        "names": 646.0,
+        "new_sets": 16,
+        "new_texts": 8,
+        "rust_analyzer": 30672.0,
+        "size_kb": 20676,
+        "state": "08-080ddf1",
+        "vectors": 3056.7
+      },
+      {
+        "accept": 8.9,
+        "calls": 32666.0,
+        "names": 540.3,
+        "new_sets": 2,
+        "new_texts": 4,
+        "rust_analyzer": 31073.2,
+        "size_kb": 20744,
+        "state": "09-6423a2d",
+        "vectors": 1883.4
+      },
+      {
+        "accept": 11.0,
+        "calls": 32790.6,
+        "names": 752.3,
+        "new_sets": 42,
+        "new_texts": 18,
+        "rust_analyzer": 30949.7,
+        "size_kb": 21388,
+        "state": "10-f6bc5e1",
+        "vectors": 5286.3
+      },
+      {
+        "accept": 10.8,
+        "calls": 35676.4,
+        "names": 906.9,
+        "new_sets": 53,
+        "new_texts": 53,
+        "rust_analyzer": 33662.2,
+        "size_kb": 22404,
+        "state": "11-9ef4968",
+        "vectors": 13186.0
+      },
+      {
+        "accept": 10.9,
+        "calls": 31552.5,
+        "names": 612.1,
+        "new_sets": 4,
+        "new_texts": 35,
+        "rust_analyzer": 29991.6,
+        "size_kb": 22788,
+        "state": "12-c2914d7",
+        "vectors": 8018.2
+      },
+      {
+        "accept": 9.9,
+        "calls": 715.5,
+        "names": 500.4,
+        "new_sets": 0,
+        "new_texts": 0,
+        "rust_analyzer": null,
+        "size_kb": 22792,
+        "state": "13-876fd7c",
+        "vectors": 647.3
+      },
+      {
+        "accept": 8.6,
+        "calls": 707.7,
+        "names": 498.1,
+        "new_sets": 1,
+        "new_texts": 1,
+        "rust_analyzer": null,
+        "size_kb": 22852,
+        "state": "14-e514db5",
+        "vectors": 976.6
+      },
+      {
+        "accept": 9.8,
+        "calls": 31171.3,
+        "names": 564.2,
+        "new_sets": 3,
+        "new_texts": 16,
+        "rust_analyzer": 29661.0,
+        "size_kb": 23020,
+        "state": "15-2af6d67",
+        "vectors": 6192.0
+      },
+      {
+        "accept": 9.2,
+        "calls": 786.8,
+        "names": 553.7,
+        "new_sets": 1,
+        "new_texts": 19,
+        "rust_analyzer": null,
+        "size_kb": 23168,
+        "state": "16-8385754",
+        "vectors": 5065.0
+      },
+      {
+        "accept": 10.0,
+        "calls": 785.8,
+        "names": 539.3,
+        "new_sets": 6,
+        "new_texts": 6,
+        "rust_analyzer": null,
+        "size_kb": 23392,
+        "state": "17-8b2cd08",
+        "vectors": 1879.5
+      },
+      {
+        "accept": 10.1,
+        "calls": 32747.5,
+        "names": 697.0,
+        "new_sets": 21,
+        "new_texts": 38,
+        "rust_analyzer": 31044.8,
+        "size_kb": 23860,
+        "state": "18-c8e480e",
+        "vectors": 9163.2
+      },
+      {
+        "accept": 9.8,
+        "calls": 32980.6,
+        "names": 644.7,
+        "new_sets": 12,
+        "new_texts": 27,
+        "rust_analyzer": 31312.9,
+        "size_kb": 24272,
+        "state": "19-28eb124",
+        "vectors": 9211.1
+      },
+      {
+        "accept": 11.2,
+        "calls": 41042.0,
+        "names": 957.1,
+        "new_sets": 49,
+        "new_texts": 135,
+        "rust_analyzer": 38986.1,
+        "size_kb": 25636,
+        "state": "20-d92a0ac",
+        "vectors": 25073.2
+      },
+      {
+        "accept": 11.4,
+        "calls": 37847.1,
+        "names": 867.5,
+        "new_sets": 34,
+        "new_texts": 71,
+        "rust_analyzer": 35857.7,
+        "size_kb": 26512,
+        "state": "21-ff1a1c9",
+        "vectors": 16589.6
+      },
+      {
+        "accept": 11.1,
+        "calls": 35523.6,
+        "names": 764.5,
+        "new_sets": 26,
+        "new_texts": 56,
+        "rust_analyzer": 33705.8,
+        "size_kb": 27204,
+        "state": "22-c6cb75c",
+        "vectors": 12637.1
+      },
+      {
+        "accept": 12.8,
+        "calls": 44406.8,
+        "names": 1033.5,
+        "new_sets": 47,
+        "new_texts": 89,
+        "rust_analyzer": 42075.6,
+        "size_kb": 28420,
+        "state": "23-30a0942",
+        "vectors": 24669.5
+      },
+      {
+        "accept": 16.4,
+        "calls": 50191.4,
+        "names": 570.4,
+        "new_sets": 3,
+        "new_texts": 2,
+        "rust_analyzer": 48188.0,
+        "size_kb": 28576,
+        "state": "24-b915241",
+        "vectors": 2369.5
+      },
+      {
+        "accept": 34.4,
+        "calls": 41888.3,
+        "names": 1524.6,
+        "new_sets": 42,
+        "new_texts": 60,
+        "rust_analyzer": 39047.3,
+        "size_kb": 29744,
+        "state": "25-609020a",
+        "vectors": 20157.6
+      },
+      {
+        "accept": 10.2,
+        "calls": 30578.1,
+        "names": 538.4,
+        "new_sets": 2,
+        "new_texts": 1,
+        "rust_analyzer": 28972.0,
+        "size_kb": 29800,
+        "state": "26-efa4ef0",
+        "vectors": 1471.3
+      },
+      {
+        "accept": 13.9,
+        "calls": 48803.5,
+        "names": 1235.0,
+        "new_sets": 63,
+        "new_texts": 143,
+        "rust_analyzer": 46325.0,
+        "size_kb": 31604,
+        "state": "27-f9e9f08",
+        "vectors": 35815.2
+      },
+      {
+        "accept": 10.6,
+        "calls": 31048.0,
+        "names": 549.7,
+        "new_sets": 2,
+        "new_texts": 6,
+        "rust_analyzer": 29411.5,
+        "size_kb": 31676,
+        "state": "28-4cb4086",
+        "vectors": 3616.7
+      },
+      {
+        "accept": 9.8,
+        "calls": 35165.3,
+        "names": 719.4,
+        "new_sets": 19,
+        "new_texts": 57,
+        "rust_analyzer": 33416.1,
+        "size_kb": 32244,
+        "state": "29-2820c2b",
+        "vectors": 10586.2
+      },
+      {
+        "accept": 12.2,
+        "calls": 55349.3,
+        "names": 1254.9,
+        "new_sets": 52,
+        "new_texts": 251,
+        "rust_analyzer": 52825.7,
+        "size_kb": 34476,
+        "state": "30-2122e1d",
+        "vectors": 41614.6
+      },
+      {
+        "accept": 10.4,
+        "calls": 36671.8,
+        "names": 727.5,
+        "new_sets": 18,
+        "new_texts": 33,
+        "rust_analyzer": 34736.6,
+        "size_kb": 34960,
+        "state": "31-e1e5c92",
+        "vectors": 8126.4
+      },
+      {
+        "accept": 11.2,
+        "calls": 39030.2,
+        "names": 735.2,
+        "new_sets": 14,
+        "new_texts": 44,
+        "rust_analyzer": 37162.2,
+        "size_kb": 35596,
+        "state": "32-b774bc9",
+        "vectors": 11044.7
+      },
+      {
+        "accept": 11.0,
+        "calls": 36295.3,
+        "names": 640.5,
+        "new_sets": 5,
+        "new_texts": 17,
+        "rust_analyzer": 34476.5,
+        "size_kb": 35844,
+        "state": "33-9d9074c",
+        "vectors": 7133.6
+      },
+      {
+        "accept": 9.7,
+        "calls": 33765.1,
+        "names": 554.5,
+        "new_sets": 2,
+        "new_texts": 1,
+        "rust_analyzer": 32113.0,
+        "size_kb": 35928,
+        "state": "34-6fa1df2",
+        "vectors": 918.8
+      },
+      {
+        "accept": 15.2,
+        "calls": 67969.6,
+        "names": 1493.2,
+        "new_sets": 70,
+        "new_texts": 320,
+        "rust_analyzer": 65008.6,
+        "size_kb": 38600,
+        "state": "35-9d45f41",
+        "vectors": 50453.5
+      },
+      {
+        "accept": 11.0,
+        "calls": 54786.8,
+        "names": 609.6,
+        "new_sets": 3,
+        "new_texts": 7,
+        "rust_analyzer": 52460.1,
+        "size_kb": 38736,
+        "state": "36-1f26fb5",
+        "vectors": 4090.1
+      },
+      {
+        "accept": 32.5,
+        "calls": 78313.3,
+        "names": 1057.9,
+        "new_sets": 12,
+        "new_texts": 13,
+        "rust_analyzer": 75159.6,
+        "size_kb": 39140,
+        "state": "37-50cfd72",
+        "vectors": 9506.4
+      },
+      {
+        "accept": 31.3,
+        "calls": 77697.1,
+        "names": 1166.1,
+        "new_sets": 11,
+        "new_texts": 30,
+        "rust_analyzer": 75073.5,
+        "size_kb": 39660,
+        "state": "38-a78158a",
+        "vectors": 16816.2
+      },
+      {
+        "accept": 14.7,
+        "calls": 67167.2,
+        "names": 1501.0,
+        "new_sets": 63,
+        "new_texts": 206,
+        "rust_analyzer": 64218.5,
+        "size_kb": 41780,
+        "state": "39-f490639",
+        "vectors": 43172.7
+      },
+      {
+        "accept": 25.0,
+        "calls": 88101.2,
+        "names": 1215.5,
+        "new_sets": 37,
+        "new_texts": 127,
+        "rust_analyzer": 84583.9,
+        "size_kb": 43376,
+        "state": "40-e6d3a48",
+        "vectors": 30031.5
+      }
+    ],
+    "shares": {
+      "contents": 8575,
+      "file_list_rows": 9162,
+      "free": 0,
+      "set_list_rows": 12872,
+      "vectors": 7102,
+      "word_rows": 251602
+    },
+    "size_after_cleaning_kb": 43376,
+    "size_after_compact_kb": 17904,
+    "size_kb": 43376,
+    "vectors": {
+      "count": 40,
+      "median": 9327.9,
+      "p95": 44401.1,
+      "slowest": 62840.6
+    }
+  },
+  "what": "saves states",
+  "rust_analyzer_memory_mb": 7138
+}

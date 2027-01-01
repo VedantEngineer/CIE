@@ -11,6 +11,7 @@
 //!   while it writes and cleans up.
 //! - `generated <data> <files>`: a project of so many files that this program makes up.
 //! - `project <data> <project>`: a first index, a change and a save, with rust-analyzer.
+//! - `several <data> <project> <project> ...`: memory with all of them open and asked at once.
 //!
 //! The data folder must be new. `CIE_EMBEDDING_MODEL=<folder>` uses that model and not the
 //! stand-in, and `CIE_BENCH_RECORD=<file>` writes the numbers down.
@@ -869,6 +870,34 @@ async fn project(bench: &mut Bench, root: &Path) -> AnyResult {
     sizes(bench).await
 }
 
+async fn several(bench: &mut Bench, projects: &[String]) -> AnyResult {
+    let mut askers = Vec::new();
+    for (number, root) in projects.iter().enumerate() {
+        bench.scope = scope(&format!("measure-{number}"));
+        bench.open(read(Path::new(root)).await?).await?;
+        let provider = Arc::new(Guesses::default());
+        let runner = bench.runner(&provider, RunnerOptions::default());
+        runner.settle().await?;
+        drop(runner);
+        askers.push(Asker::new(bench).await?);
+        let (now, highest) = common::memory::memory().unwrap_or_default();
+        let value = json!({ "after_indexing": now, "highest": highest });
+        bench.note(&format!("open_{}", number + 1), value);
+    }
+    let until = Instant::now() + Duration::from_secs(20);
+    let ask = |asker: Asker| tokio::spawn(async move { asker.ask(until).await });
+    let asked: Vec<_> = askers.into_iter().map(ask).collect();
+    for (number, times) in asked.into_iter().enumerate() {
+        let times = times.await??;
+        let found = times.iter().map(|(name, all)| (name.clone(), summary(all)));
+        bench.note(
+            &format!("asked_{}", number + 1),
+            Value::Object(found.collect()),
+        );
+    }
+    Ok(())
+}
+
 #[tokio::main]
 async fn main() -> AnyResult {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -887,6 +916,7 @@ async fn main() -> AnyResult {
         "questions" => questions(&mut bench, Path::new(third()?), number(3)?).await?,
         "generated" => generated(&mut bench, number(2)? as usize).await?,
         "project" => project(&mut bench, Path::new(third()?)).await?,
+        "several" => several(&mut bench, &args[2..]).await?,
         "ask" => {
             ask(&mut bench, number(2)?).await?;
             let (_, found) = bench.notes.last().expect("just noted");

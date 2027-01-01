@@ -1,0 +1,184 @@
+{
+  "code": {
+    "changed_files": 0,
+    "commit": "01cbed8d853bba43288d81f1461c0b68cc139986",
+    "optimised": true
+  },
+  "hardware": {
+    "processor": "AMD Ryzen 7 7435HS",
+    "system": "windows x86_64",
+    "threads": 16
+  },
+  "results": {
+    "accept": {
+      "count": 10,
+      "median": 18.9,
+      "p95": 28.1,
+      "slowest": 28.1
+    },
+    "asked": {
+      "callers, most called": {
+        "count": 30,
+        "median": 57.7,
+        "p95": 84.2,
+        "slowest": 106.4
+      },
+      "callers, seldom called": {
+        "count": 30,
+        "median": 1.7,
+        "p95": 2.5,
+        "slowest": 3.6
+      },
+      "name": {
+        "count": 30,
+        "median": 1.1,
+        "p95": 1.7,
+        "slowest": 2.0
+      },
+      "neighbours, most called": {
+        "count": 30,
+        "median": 303.1,
+        "p95": 354.5,
+        "slowest": 538.7
+      },
+      "neighbours, seldom called": {
+        "count": 30,
+        "median": 125.7,
+        "p95": 134.9,
+        "slowest": 225.1
+      },
+      "path": {
+        "count": 30,
+        "median": 5.1,
+        "p95": 6.8,
+        "slowest": 9.2
+      },
+      "search by vectors": {
+        "count": 30,
+        "median": 51.5,
+        "p95": 84.9,
+        "slowest": 136.7
+      },
+      "search by words": {
+        "count": 30,
+        "median": 33.1,
+        "p95": 39.6,
+        "slowest": 66.3
+      },
+      "similar name": {
+        "count": 30,
+        "median": 67.4,
+        "p95": 87.9,
+        "slowest": 135.5
+      }
+    },
+    "cleaning": {
+      "contents": 13,
+      "ms": 735.4,
+      "revisions": 9,
+      "sets": 25,
+      "texts": 0
+    },
+    "compact_ms": 539.8,
+    "compare_ms": {
+      "count": 5,
+      "median": 61.3,
+      "p95": 84.0,
+      "slowest": 84.0
+    },
+    "compare_with_renames_ms": {
+      "count": 5,
+      "median": 241.2,
+      "p95": 368.9,
+      "slowest": 368.9
+    },
+    "first_index": {
+      "accept": 131.5,
+      "names_vectors_calls": [
+        15714.0,
+        17983.9,
+        33210.9
+      ],
+      "rust_analyzer": 8478.7
+    },
+    "first_rows": {
+      "contents": 591,
+      "entities": 10516,
+      "fact_sets": 1112,
+      "relationships": 79039,
+      "revisions": 1,
+      "texts": 9642
+    },
+    "first_size_kb": 47012,
+    "memory_mb": {
+      "at_end": 108,
+      "highest": 839
+    },
+    "model": "test-hashing-1",
+    "names_after_typing": {
+      "count": 10,
+      "median": 1060.8,
+      "p95": 1103.8,
+      "slowest": 1103.8
+    },
+    "preview_ms": 24.8,
+    "project": {
+      "files": 591,
+      "lines": 156224,
+      "rust_files": 582
+    },
+    "rows": {
+      "contents": 604,
+      "entities": 10542,
+      "fact_sets": 1137,
+      "relationships": 79608,
+      "revisions": 10,
+      "texts": 9655
+    },
+    "rows_after_cleaning": {
+      "contents": 591,
+      "entities": 10542,
+      "fact_sets": 1112,
+      "relationships": 79067,
+      "revisions": 1,
+      "texts": 9655
+    },
+    "save_1": {
+      "names_vectors_calls": [
+        1044.1,
+        2562.5,
+        19815.2
+      ],
+      "rust_analyzer": 9996.4
+    },
+    "save_2": {
+      "names_vectors_calls": [
+        1619.6,
+        3982.1,
+        27130.3
+      ],
+      "rust_analyzer": 15757.0
+    },
+    "save_3": {
+      "names_vectors_calls": [
+        1614.7,
+        3544.7,
+        25713.8
+      ],
+      "rust_analyzer": 14778.1
+    },
+    "shares": {
+      "contents": 5260,
+      "file_list_rows": 5910,
+      "free": 0,
+      "set_list_rows": 7946,
+      "vectors": 9655,
+      "word_rows": 384947
+    },
+    "size_after_cleaning_kb": 47432,
+    "size_after_compact_kb": 43000,
+    "size_kb": 47432
+  },
+  "what": "project tokio-1.55.0",
+  "rust_analyzer_memory_mb": 1898
+}

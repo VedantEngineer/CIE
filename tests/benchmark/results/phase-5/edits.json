@@ -1,0 +1,119 @@
+{
+  "code": {
+    "changed_files": 0,
+    "commit": "01cbed8d853bba43288d81f1461c0b68cc139986",
+    "optimised": true
+  },
+  "hardware": {
+    "processor": "AMD Ryzen 7 7435HS",
+    "system": "windows x86_64",
+    "threads": 16
+  },
+  "results": {
+    "first_accept_ms": 79.8,
+    "memory_mb": {
+      "at_end": 64,
+      "highest": 209
+    },
+    "model": "test-hashing-1",
+    "other program, pause 300 ms, looks every 1000 ms": {
+      "accept": {
+        "count": 15,
+        "median": 11.9,
+        "p95": 14.6,
+        "slowest": 15.4
+      },
+      "names": {
+        "count": 15,
+        "median": 1473.4,
+        "p95": 1561.6,
+        "slowest": 1573.3
+      }
+    },
+    "other program, pause 300 ms, looks every 250 ms": {
+      "accept": {
+        "count": 15,
+        "median": 11.9,
+        "p95": 14.5,
+        "slowest": 14.9
+      },
+      "names": {
+        "count": 15,
+        "median": 703.8,
+        "p95": 1016.6,
+        "slowest": 1322.1
+      }
+    },
+    "other program, pause 300 ms, looks every 50 ms": {
+      "accept": {
+        "count": 15,
+        "median": 12.0,
+        "p95": 14.6,
+        "slowest": 19.9
+      },
+      "names": {
+        "count": 15,
+        "median": 619.2,
+        "p95": 642.9,
+        "slowest": 1299.3
+      }
+    },
+    "same program, pause 0 ms, looks every 250 ms": {
+      "accept": {
+        "count": 15,
+        "median": 11.7,
+        "p95": 15.9,
+        "slowest": 18.0
+      },
+      "names": {
+        "count": 15,
+        "median": 294.5,
+        "p95": 310.0,
+        "slowest": 986.4
+      }
+    },
+    "same program, pause 100 ms, looks every 250 ms": {
+      "accept": {
+        "count": 15,
+        "median": 11.9,
+        "p95": 15.3,
+        "slowest": 15.4
+      },
+      "names": {
+        "count": 15,
+        "median": 378.2,
+        "p95": 407.4,
+        "slowest": 1043.4
+      }
+    },
+    "same program, pause 1000 ms, looks every 250 ms": {
+      "accept": {
+        "count": 15,
+        "median": 11.7,
+        "p95": 14.2,
+        "slowest": 14.6
+      },
+      "names": {
+        "count": 15,
+        "median": 1270.8,
+        "p95": 1290.2,
+        "slowest": 1949.3
+      }
+    },
+    "same program, pause 300 ms, looks every 250 ms": {
+      "accept": {
+        "count": 15,
+        "median": 11.9,
+        "p95": 14.4,
+        "slowest": 14.5
+      },
+      "names": {
+        "count": 15,
+        "median": 590.5,
+        "p95": 610.2,
+        "slowest": 1260.9
+      }
+    }
+  },
+  "what": "edits 40-e6d3a48"
+}

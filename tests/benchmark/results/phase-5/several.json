@@ -1,0 +1,320 @@
+{
+  "code": {
+    "changed_files": 1,
+    "commit": "01cbed8d853bba43288d81f1461c0b68cc139986",
+    "optimised": true
+  },
+  "hardware": {
+    "processor": "AMD Ryzen 7 7435HS",
+    "system": "windows x86_64",
+    "threads": 16
+  },
+  "results": {
+    "asked_1": {
+      "callers, most called": {
+        "count": 31,
+        "median": 55.1,
+        "p95": 74.2,
+        "slowest": 86.9
+      },
+      "callers, seldom called": {
+        "count": 31,
+        "median": 7.4,
+        "p95": 12.1,
+        "slowest": 13.4
+      },
+      "name": {
+        "count": 31,
+        "median": 1.8,
+        "p95": 3.9,
+        "slowest": 38.3
+      },
+      "neighbours, most called": {
+        "count": 31,
+        "median": 266.9,
+        "p95": 321.0,
+        "slowest": 328.1
+      },
+      "neighbours, seldom called": {
+        "count": 31,
+        "median": 231.9,
+        "p95": 325.8,
+        "slowest": 337.1
+      },
+      "path": {
+        "count": 31,
+        "median": 4.3,
+        "p95": 7.0,
+        "slowest": 8.8
+      },
+      "search by vectors": {
+        "count": 31,
+        "median": 37.1,
+        "p95": 51.5,
+        "slowest": 70.9
+      },
+      "search by words": {
+        "count": 31,
+        "median": 50.6,
+        "p95": 65.5,
+        "slowest": 68.0
+      },
+      "similar name": {
+        "count": 31,
+        "median": 78.2,
+        "p95": 103.3,
+        "slowest": 134.4
+      }
+    },
+    "asked_2": {
+      "callers, most called": {
+        "count": 10,
+        "median": 232.3,
+        "p95": 257.1,
+        "slowest": 257.1
+      },
+      "callers, seldom called": {
+        "count": 10,
+        "median": 3.8,
+        "p95": 4.8,
+        "slowest": 4.8
+      },
+      "name": {
+        "count": 10,
+        "median": 2.7,
+        "p95": 64.5,
+        "slowest": 64.5
+      },
+      "neighbours, most called": {
+        "count": 10,
+        "median": 1130.9,
+        "p95": 1182.5,
+        "slowest": 1182.5
+      },
+      "neighbours, seldom called": {
+        "count": 10,
+        "median": 729.2,
+        "p95": 775.8,
+        "slowest": 775.8
+      },
+      "path": {
+        "count": 10,
+        "median": 14.9,
+        "p95": 21.6,
+        "slowest": 21.6
+      },
+      "search by vectors": {
+        "count": 10,
+        "median": 169.6,
+        "p95": 171.4,
+        "slowest": 171.4
+      },
+      "search by words": {
+        "count": 10,
+        "median": 112.6,
+        "p95": 148.0,
+        "slowest": 148.0
+      },
+      "similar name": {
+        "count": 10,
+        "median": 216.0,
+        "p95": 287.6,
+        "slowest": 287.6
+      }
+    },
+    "asked_3": {
+      "callers, most called": {
+        "count": 39,
+        "median": 29.7,
+        "p95": 36.6,
+        "slowest": 51.6
+      },
+      "callers, seldom called": {
+        "count": 39,
+        "median": 3.9,
+        "p95": 5.8,
+        "slowest": 6.3
+      },
+      "name": {
+        "count": 39,
+        "median": 5.8,
+        "p95": 11.2,
+        "slowest": 72.3
+      },
+      "neighbours, most called": {
+        "count": 39,
+        "median": 283.0,
+        "p95": 330.2,
+        "slowest": 343.2
+      },
+      "neighbours, seldom called": {
+        "count": 39,
+        "median": 77.7,
+        "p95": 116.3,
+        "slowest": 122.3
+      },
+      "path": {
+        "count": 39,
+        "median": 2.3,
+        "p95": 4.1,
+        "slowest": 4.6
+      },
+      "search by vectors": {
+        "count": 39,
+        "median": 82.7,
+        "p95": 105.3,
+        "slowest": 117.5
+      },
+      "search by words": {
+        "count": 39,
+        "median": 29.2,
+        "p95": 45.0,
+        "slowest": 57.5
+      },
+      "similar name": {
+        "count": 39,
+        "median": 73.1,
+        "p95": 101.9,
+        "slowest": 140.4
+      }
+    },
+    "asked_4": {
+      "callers, most called": {
+        "count": 17,
+        "median": 186.0,
+        "p95": 205.8,
+        "slowest": 236.8
+      },
+      "callers, seldom called": {
+        "count": 17,
+        "median": 8.2,
+        "p95": 12.1,
+        "slowest": 12.8
+      },
+      "name": {
+        "count": 17,
+        "median": 2.1,
+        "p95": 3.9,
+        "slowest": 45.8
+      },
+      "neighbours, most called": {
+        "count": 17,
+        "median": 560.2,
+        "p95": 628.8,
+        "slowest": 629.0
+      },
+      "neighbours, seldom called": {
+        "count": 17,
+        "median": 290.7,
+        "p95": 566.5,
+        "slowest": 580.7
+      },
+      "path": {
+        "count": 17,
+        "median": 2.8,
+        "p95": 3.3,
+        "slowest": 3.9
+      },
+      "search by vectors": {
+        "count": 17,
+        "median": 42.6,
+        "p95": 65.0,
+        "slowest": 73.4
+      },
+      "search by words": {
+        "count": 17,
+        "median": 54.0,
+        "p95": 82.1,
+        "slowest": 86.0
+      },
+      "similar name": {
+        "count": 17,
+        "median": 85.3,
+        "p95": 114.1,
+        "slowest": 155.0
+      }
+    },
+    "asked_5": {
+      "callers, most called": {
+        "count": 35,
+        "median": 59.5,
+        "p95": 73.0,
+        "slowest": 82.0
+      },
+      "callers, seldom called": {
+        "count": 35,
+        "median": 5.0,
+        "p95": 7.5,
+        "slowest": 7.8
+      },
+      "name": {
+        "count": 35,
+        "median": 1.9,
+        "p95": 4.2,
+        "slowest": 45.7
+      },
+      "neighbours, most called": {
+        "count": 35,
+        "median": 294.4,
+        "p95": 347.7,
+        "slowest": 386.9
+      },
+      "neighbours, seldom called": {
+        "count": 35,
+        "median": 200.0,
+        "p95": 281.4,
+        "slowest": 307.1
+      },
+      "path": {
+        "count": 35,
+        "median": 1.6,
+        "p95": 2.7,
+        "slowest": 3.3
+      },
+      "search by vectors": {
+        "count": 35,
+        "median": 20.2,
+        "p95": 30.2,
+        "slowest": 36.4
+      },
+      "search by words": {
+        "count": 35,
+        "median": 23.7,
+        "p95": 39.5,
+        "slowest": 43.4
+      },
+      "similar name": {
+        "count": 35,
+        "median": 37.3,
+        "p95": 53.2,
+        "slowest": 73.0
+      }
+    },
+    "memory_mb": {
+      "at_end": 192,
+      "highest": 688
+    },
+    "model": "test-hashing-1",
+    "open_1": {
+      "after_indexing": 48,
+      "highest": 181
+    },
+    "open_2": {
+      "after_indexing": 112,
+      "highest": 688
+    },
+    "open_3": {
+      "after_indexing": 143,
+      "highest": 688
+    },
+    "open_4": {
+      "after_indexing": 163,
+      "highest": 688
+    },
+    "open_5": {
+      "after_indexing": 156,
+      "highest": 688
+    }
+  },
+  "what": "several 40-e6d3a48 tokio-1.55.0 syn-3.0.10 regex-automata-0.4.19 hashbrown-0.17.2"
+}

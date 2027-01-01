@@ -649,7 +649,7 @@ Successful indexing is not the success criterion; measured correctness is. A sma
 | Retrieval Recall@K | Did retrieval return the relevant code and documents? | Labelled queries with relevant entities | No regression against baseline |
 | Retrieval precision | How much returned material is relevant? | Same labelled queries | No regression against baseline |
 | Revision consistency | Does every result come from the requested revision? | Multi-revision fixtures | 100% |
-| Incremental indexing latency | How quickly are edits reflected, per readiness level? | Timed edit scenarios | Budgets set after baseline |
+| Incremental indexing latency | How quickly are edits reflected, per readiness level? | Timed edit scenarios | Budgets set after the baseline in the [Phase 5 report](phases/phase-5-report.md) |
 | Tenant isolation | Can one tenant ever retrieve another's data? | Adversarial cross-tenant tests | 100% |
 
 Numeric targets are set from the first measured baseline rather than guessed now.
@@ -726,7 +726,7 @@ Seven decisions are frozen now because every later module depends on them; the b
 | Entity identity breaks across renames and moves | History and impact analysis lose continuity | `SUPERSEDES` lineage at inferred grade, benchmark cases for renames, explicit open decision below |
 | Semantic coverage varies by language | Graph precision differs per language | Per-language capability matrix and grades that make gaps visible |
 | Recursive graph queries too slow at depth | Retrieval latency | Early traversal benchmark, adjacency caching, a dedicated graph engine only on evidence |
-| Comparing a question with every vector is costly | Slow search in large projects | Measured in Phase 5; a vector index needs its own decision |
+| Comparing a question with every vector is costly | Slow search in large projects | 0.37 s for 50,000 texts ([Phase 5 report](phases/phase-5-report.md)); a vector index needs its own decision |
 | Embedding cost and model churn | Spend and re-index time | Chunk-hash reuse, versioned embedding spaces, background migration |
 | Edit storms from the online IDE | Index lag and wasted compute | Debouncing, one run per workspace lineage, staged readiness |
 | Runtime links over-claim | Wrong incident or impact conclusions | Separate relationship kinds, grade ceilings, revision matching rules |

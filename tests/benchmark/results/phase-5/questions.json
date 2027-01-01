@@ -1,0 +1,139 @@
+{
+  "code": {
+    "changed_files": 0,
+    "commit": "01cbed8d853bba43288d81f1461c0b68cc139986",
+    "optimised": true
+  },
+  "hardware": {
+    "processor": "AMD Ryzen 7 7435HS",
+    "system": "windows x86_64",
+    "threads": 16
+  },
+  "results": {
+    "asked_alone": {
+      "callers, most called": {
+        "count": 168,
+        "median": 22.0,
+        "p95": 25.0,
+        "slowest": 39.4
+      },
+      "callers, seldom called": {
+        "count": 168,
+        "median": 1.1,
+        "p95": 1.6,
+        "slowest": 1.8
+      },
+      "name": {
+        "count": 168,
+        "median": 0.6,
+        "p95": 1.0,
+        "slowest": 4.8
+      },
+      "neighbours, most called": {
+        "count": 168,
+        "median": 81.2,
+        "p95": 88.9,
+        "slowest": 121.5
+      },
+      "neighbours, seldom called": {
+        "count": 168,
+        "median": 74.2,
+        "p95": 80.5,
+        "slowest": 105.9
+      },
+      "path": {
+        "count": 168,
+        "median": 2.0,
+        "p95": 2.6,
+        "slowest": 3.9
+      },
+      "search by vectors": {
+        "count": 168,
+        "median": 12.2,
+        "p95": 15.3,
+        "slowest": 21.2
+      },
+      "search by words": {
+        "count": 168,
+        "median": 15.5,
+        "p95": 17.8,
+        "slowest": 20.9
+      },
+      "similar name": {
+        "count": 168,
+        "median": 26.5,
+        "p95": 29.1,
+        "slowest": 33.3
+      }
+    },
+    "asked_beside_writing": {
+      "callers, most called": {
+        "count": 147,
+        "median": 26.3,
+        "p95": 32.2,
+        "slowest": 35.8
+      },
+      "callers, seldom called": {
+        "count": 147,
+        "median": 1.9,
+        "p95": 3.5,
+        "slowest": 4.5
+      },
+      "name": {
+        "count": 147,
+        "median": 0.9,
+        "p95": 1.9,
+        "slowest": 19.0
+      },
+      "neighbours, most called": {
+        "count": 147,
+        "median": 89.6,
+        "p95": 108.2,
+        "slowest": 125.6
+      },
+      "neighbours, seldom called": {
+        "count": 147,
+        "median": 81.8,
+        "p95": 98.7,
+        "slowest": 111.3
+      },
+      "path": {
+        "count": 147,
+        "median": 2.9,
+        "p95": 4.6,
+        "slowest": 6.1
+      },
+      "search by vectors": {
+        "count": 147,
+        "median": 17.1,
+        "p95": 25.7,
+        "slowest": 33.4
+      },
+      "search by words": {
+        "count": 147,
+        "median": 17.5,
+        "p95": 22.2,
+        "slowest": 25.9
+      },
+      "similar name": {
+        "count": 147,
+        "median": 30.3,
+        "p95": 38.5,
+        "slowest": 51.7
+      }
+    },
+    "memory_mb": {
+      "at_end": 92,
+      "highest": 329
+    },
+    "model": "test-hashing-1",
+    "revisions_left": 20,
+    "writer_beside_questions": {
+      "count": 139,
+      "median": 10.7,
+      "p95": 59.8,
+      "slowest": 1104.9
+    }
+  },
+  "what": "questions 40-e6d3a48 40"
+}

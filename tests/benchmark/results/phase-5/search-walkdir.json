@@ -1,0 +1,244 @@
+{
+  "chunking": {
+    "max_chunk_bytes": 2000,
+    "version": "1"
+  },
+  "code": {
+    "changed_files": 0,
+    "commit": "01cbed8d853bba43288d81f1461c0b68cc139986",
+    "optimised": true
+  },
+  "dataset": {
+    "content_hash": "30ffabd5347062a795d2e8639bea9b309c452f214775431b70741f49ee018f64",
+    "project": "walkdir"
+  },
+  "hardware": {
+    "processor": "AMD Ryzen 7 7435HS",
+    "system": "windows x86_64",
+    "threads": 16
+  },
+  "indexer": "rust-analyzer@rust-analyzer 1.101.0 (4fe83d837 2026-12-22)",
+  "memory_mb": {
+    "at_end": 185,
+    "highest": 457
+  },
+  "model": {
+    "about": {
+      "batch": 4,
+      "identity": {
+        "adapter_version": "1",
+        "config_blake3": "a2dadabd189ddc5bffa8db91d3ee1b0872c35b09db2488efab23ae5c1d93cd60",
+        "document_prefix": "",
+        "max_text_bytes": "16384",
+        "max_tokens": "512",
+        "normalisation": "none, left to the caller",
+        "pooling": "first token",
+        "precision": "f32",
+        "query_prefix": "Represent this sentence for searching relevant passages: ",
+        "tokenizer_blake3": "6e933bf59db40b8b2a0de480fe5006662770757e1e1671eb7e48ff6a5f00b0b4",
+        "weights_blake3": "6588b38fa23ad13648a2678bc8cd8733bf4be79ba12ac6dfa1368d33d80e8fc7"
+      }
+    },
+    "dimension": 384,
+    "space": "bge-small-en-v1.5-031922d720ab:384"
+  },
+  "results": [
+    {
+      "chunks": 220,
+      "count": 27,
+      "indexing_seconds": 28.4287692,
+      "questions": "labelled tasks",
+      "questions_and_answers_hash": "ef0d9c368ac762b1e1574904599943e7ed6d4b40eadc1d100c7350069f1abd5e",
+      "scores": [
+        {
+          "better": 0,
+          "median_ms": 3.3909000000000002,
+          "mrr": 0.3636937461498865,
+          "p95_ms": 4.2423,
+          "precision_5": 0.15555555555555556,
+          "recall_10": 0.3512345679012346,
+          "recall_5": 0.2308641975308642,
+          "sources": "words",
+          "worse": 1
+        },
+        {
+          "better": 0,
+          "median_ms": 3.2015,
+          "mrr": 0.38838510417457783,
+          "p95_ms": 4.011500000000001,
+          "precision_5": 0.16296296296296298,
+          "recall_10": 0.3604938271604939,
+          "recall_5": 0.24012345679012345,
+          "sources": "words, names",
+          "worse": 0
+        },
+        {
+          "better": 16,
+          "median_ms": 22.7811,
+          "mrr": 0.7155202821869489,
+          "p95_ms": 25.8159,
+          "precision_5": 0.32592592592592595,
+          "recall_10": 0.637037037037037,
+          "recall_5": 0.46882716049382717,
+          "sources": "vectors",
+          "worse": 3
+        },
+        {
+          "better": 14,
+          "median_ms": 25.4114,
+          "mrr": 0.6044679600235154,
+          "p95_ms": 28.622999999999998,
+          "precision_5": 0.2592592592592593,
+          "recall_10": 0.5709876543209875,
+          "recall_5": 0.40956790123456793,
+          "sources": "words, names, vectors",
+          "worse": 2
+        },
+        {
+          "better": 1,
+          "median_ms": 15.7447,
+          "mrr": 0.23695231178891307,
+          "p95_ms": 16.9095,
+          "precision_5": 0.1037037037037037,
+          "recall_10": 0.2111111111111111,
+          "recall_5": 0.14320987654320985,
+          "sources": "words, graph",
+          "worse": 10
+        },
+        {
+          "better": 1,
+          "median_ms": 16.0447,
+          "mrr": 0.2554708303074316,
+          "p95_ms": 17.556800000000003,
+          "precision_5": 0.11111111111111109,
+          "recall_10": 0.22037037037037038,
+          "recall_5": 0.15246913580246915,
+          "sources": "words, names, graph",
+          "worse": 9
+        },
+        {
+          "better": 11,
+          "median_ms": 37.0741,
+          "mrr": 0.4413299663299663,
+          "p95_ms": 42.418499999999995,
+          "precision_5": 0.22222222222222227,
+          "recall_10": 0.478395061728395,
+          "recall_5": 0.3311728395061728,
+          "sources": "all",
+          "worse": 6
+        },
+        {
+          "better": 7,
+          "median_ms": 35.4908,
+          "mrr": 0.3420184753518086,
+          "p95_ms": 38.7758,
+          "precision_5": 0.16296296296296295,
+          "recall_10": 0.32592592592592595,
+          "recall_5": 0.19506172839506172,
+          "sources": "all without words",
+          "worse": 6
+        }
+      ],
+      "truncated_chunks": 15
+    },
+    {
+      "chunks": 202,
+      "count": 51,
+      "indexing_seconds": 19.098956,
+      "questions": "documentation",
+      "questions_and_answers_hash": "8a13df9f0741ad706c043823aa20ea79f03eece83446d162bdbe52445d18446e",
+      "scores": [
+        {
+          "better": 0,
+          "median_ms": 3.1622,
+          "mrr": 0.10953816304162324,
+          "p95_ms": 4.169499999999999,
+          "precision_5": 0.03137254901960784,
+          "recall_10": 0.2549019607843137,
+          "recall_5": 0.1568627450980392,
+          "sources": "words",
+          "worse": 0
+        },
+        {
+          "better": 0,
+          "median_ms": 3.0728,
+          "mrr": 0.10953816304162324,
+          "p95_ms": 4.6692,
+          "precision_5": 0.03137254901960784,
+          "recall_10": 0.2549019607843137,
+          "recall_5": 0.1568627450980392,
+          "sources": "words, names",
+          "worse": 0
+        },
+        {
+          "better": 31,
+          "median_ms": 24.256300000000003,
+          "mrr": 0.6008417508417508,
+          "p95_ms": 30.3865,
+          "precision_5": 0.16078431372549026,
+          "recall_10": 0.8431372549019608,
+          "recall_5": 0.803921568627451,
+          "sources": "vectors",
+          "worse": 1
+        },
+        {
+          "better": 21,
+          "median_ms": 26.5385,
+          "mrr": 0.37077956241132354,
+          "p95_ms": 34.457,
+          "precision_5": 0.10980392156862749,
+          "recall_10": 0.6666666666666666,
+          "recall_5": 0.5490196078431373,
+          "sources": "words, names, vectors",
+          "worse": 0
+        },
+        {
+          "better": 6,
+          "median_ms": 13.1898,
+          "mrr": 0.09840585650547405,
+          "p95_ms": 15.678999999999998,
+          "precision_5": 0.039215686274509796,
+          "recall_10": 0.23529411764705882,
+          "recall_5": 0.19607843137254902,
+          "sources": "words, graph",
+          "worse": 7
+        },
+        {
+          "better": 6,
+          "median_ms": 12.7972,
+          "mrr": 0.09840585650547405,
+          "p95_ms": 15.6215,
+          "precision_5": 0.039215686274509796,
+          "recall_10": 0.23529411764705882,
+          "recall_5": 0.19607843137254902,
+          "sources": "words, names, graph",
+          "worse": 7
+        },
+        {
+          "better": 21,
+          "median_ms": 37.0409,
+          "mrr": 0.31823045232487956,
+          "p95_ms": 43.3303,
+          "precision_5": 0.08235294117647061,
+          "recall_10": 0.6470588235294118,
+          "recall_5": 0.4117647058823529,
+          "sources": "all",
+          "worse": 1
+        },
+        {
+          "better": 18,
+          "median_ms": 35.0698,
+          "mrr": 0.3180360921277876,
+          "p95_ms": 40.5229,
+          "precision_5": 0.07450980392156865,
+          "recall_10": 0.5294117647058824,
+          "recall_5": 0.37254901960784315,
+          "sources": "all without words",
+          "worse": 4
+        }
+      ],
+      "truncated_chunks": 6
+    }
+  ],
+  "rust_analyzer_memory_mb": 1480
+}

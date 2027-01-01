@@ -110,3 +110,9 @@ edges come from reading the source only.
 - `runtime = Exclude` (default) | `Include` | `Only` selects runtime
   relationships (`OBSERVED_IN`, `EXECUTED_AS`, `DEPLOYED_IN`); they never raise
   a fact's effective static grade.
+
+### Results
+
+`results` holds the measurements with the embedding model of Phase 4, and `results/phase-5` those of
+the [Phase 5 report](../../docs/phases/phase-5-report.md). The example `measure` of
+`cie-graph-integration` makes the latter; its first lines say how.

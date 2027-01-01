@@ -1,0 +1,94 @@
+{
+  "code": {
+    "changed_files": 0,
+    "commit": "01cbed8d853bba43288d81f1461c0b68cc139986",
+    "optimised": true
+  },
+  "hardware": {
+    "processor": "AMD Ryzen 7 7435HS",
+    "system": "windows x86_64",
+    "threads": 16
+  },
+  "results": {
+    "accept_first_quarter": {
+      "count": 250,
+      "median": 10.0,
+      "p95": 11.3,
+      "slowest": 32.2
+    },
+    "accept_last_quarter": {
+      "count": 250,
+      "median": 10.3,
+      "p95": 12.0,
+      "slowest": 247.1
+    },
+    "all_stages_first_quarter": {
+      "count": 250,
+      "median": 296.5,
+      "p95": 1127.8,
+      "slowest": 1427.1
+    },
+    "all_stages_last_quarter": {
+      "count": 250,
+      "median": 376.6,
+      "p95": 1358.8,
+      "slowest": 1579.4
+    },
+    "cleaning": {
+      "contents": 998,
+      "ms": 5684.0,
+      "revisions": 1000,
+      "sets": 1739,
+      "texts": 0
+    },
+    "compact_ms": 240.3,
+    "compare_ms": {
+      "count": 5,
+      "median": 368.9,
+      "p95": 376.0,
+      "slowest": 376.0
+    },
+    "compare_with_renames_ms": {
+      "count": 5,
+      "median": 416.1,
+      "p95": 419.6,
+      "slowest": 419.6
+    },
+    "first_size_kb": 17616,
+    "memory_mb": {
+      "at_end": 135,
+      "highest": 323
+    },
+    "model": "test-hashing-1",
+    "preview_ms": 127.7,
+    "rows": {
+      "contents": 1246,
+      "entities": 6127,
+      "fact_sets": 2074,
+      "relationships": 109403,
+      "revisions": 1001,
+      "texts": 4389
+    },
+    "rows_after_cleaning": {
+      "contents": 248,
+      "entities": 6127,
+      "fact_sets": 335,
+      "relationships": 17680,
+      "revisions": 1,
+      "texts": 4389
+    },
+    "runs_of_the_stand_in": 101,
+    "shares": {
+      "contents": 11946,
+      "file_list_rows": 248248,
+      "free": 0,
+      "set_list_rows": 225535,
+      "vectors": 4389,
+      "word_rows": 169126
+    },
+    "size_after_cleaning_kb": 57892,
+    "size_after_compact_kb": 18020,
+    "size_kb": 57892
+  },
+  "what": "typing 40-e6d3a48 1000"
+}

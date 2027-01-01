@@ -1,0 +1,161 @@
+{
+  "code": {
+    "changed_files": 0,
+    "commit": "01cbed8d853bba43288d81f1461c0b68cc139986",
+    "optimised": true
+  },
+  "hardware": {
+    "processor": "AMD Ryzen 7 7435HS",
+    "system": "windows x86_64",
+    "threads": 16
+  },
+  "results": {
+    "accept_with_300_states": {
+      "count": 10,
+      "median": 164.4,
+      "p95": 171.9,
+      "slowest": 171.9
+    },
+    "accept_with_few_states": {
+      "count": 10,
+      "median": 155.1,
+      "p95": 843.6,
+      "slowest": 843.6
+    },
+    "all_stages": {
+      "count": 5,
+      "median": 59855.9,
+      "p95": 75875.9,
+      "slowest": 75875.9
+    },
+    "all_stages_with_300_states_ms": 71145.6,
+    "asked": {
+      "callers, most called": {
+        "count": 16,
+        "median": 6.0,
+        "p95": 6.5,
+        "slowest": 7.3
+      },
+      "callers, seldom called": {
+        "count": 16,
+        "median": 6.0,
+        "p95": 7.4,
+        "slowest": 7.8
+      },
+      "name": {
+        "count": 16,
+        "median": 3.4,
+        "p95": 4.4,
+        "slowest": 4.7
+      },
+      "neighbours, most called": {
+        "count": 16,
+        "median": 21.7,
+        "p95": 23.8,
+        "slowest": 26.3
+      },
+      "neighbours, seldom called": {
+        "count": 16,
+        "median": 19.7,
+        "p95": 20.8,
+        "slowest": 21.3
+      },
+      "path": {
+        "count": 16,
+        "median": 67.0,
+        "p95": 73.9,
+        "slowest": 75.3
+      },
+      "search by vectors": {
+        "count": 16,
+        "median": 368.8,
+        "p95": 386.2,
+        "slowest": 390.8
+      },
+      "search by words": {
+        "count": 16,
+        "median": 100.7,
+        "p95": 103.8,
+        "slowest": 105.7
+      },
+      "similar name": {
+        "count": 16,
+        "median": 375.2,
+        "p95": 378.9,
+        "slowest": 379.0
+      }
+    },
+    "cleaning": {
+      "contents": 310,
+      "ms": 8415.6,
+      "revisions": 310,
+      "sets": 617,
+      "texts": 0
+    },
+    "compact_ms": 1717.9,
+    "compare_ms": {
+      "count": 5,
+      "median": 5534.5,
+      "p95": 10459.2,
+      "slowest": 10459.2
+    },
+    "compare_with_renames_ms": {
+      "count": 5,
+      "median": 6553.7,
+      "p95": 6681.9,
+      "slowest": 6681.9
+    },
+    "first_accept_ms": 435.9,
+    "first_rows": {
+      "contents": 10102,
+      "entities": 70103,
+      "fact_sets": 20102,
+      "relationships": 110100,
+      "revisions": 1,
+      "texts": 50101
+    },
+    "first_size_kb": 131292,
+    "first_stages_ms": 202446.7,
+    "memory_mb": {
+      "at_end": 161,
+      "highest": 1745
+    },
+    "model": "test-hashing-1",
+    "names": {
+      "count": 5,
+      "median": 5150.4,
+      "p95": 10306.3,
+      "slowest": 10306.3
+    },
+    "preview_ms": 512.3,
+    "rows": {
+      "contents": 10412,
+      "entities": 70723,
+      "fact_sets": 20719,
+      "relationships": 114090,
+      "revisions": 311,
+      "texts": 50411
+    },
+    "rows_after_cleaning": {
+      "contents": 10102,
+      "entities": 70723,
+      "fact_sets": 20102,
+      "relationships": 110720,
+      "revisions": 1,
+      "texts": 50411
+    },
+    "shares": {
+      "contents": 4012,
+      "file_list_rows": 3141722,
+      "free": 0,
+      "set_list_rows": 191224,
+      "vectors": 50411,
+      "word_rows": 432162
+    },
+    "size_after_10_changes_kb": 136408,
+    "size_after_cleaning_kb": 174916,
+    "size_after_compact_kb": 126832,
+    "size_kb": 174916
+  },
+  "what": "generated 10000"
+}

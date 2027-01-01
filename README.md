@@ -49,7 +49,7 @@ its ID. A separate content hash shows that the body changed. See
 | 2 | Parsing Rust, storing the graph | Done |
 | 3 | Calls, references, dependencies, test links, graph traversal | Done |
 | 4 | Documents and search | Done |
-| 5 | Incremental indexing, one SQLite file for each project | In progress, step 7 of 8 finished ([plan](docs/phases/phase-5-plan.md)) |
+| 5 | Incremental indexing, one SQLite file for each project | Built and measured, waiting for approval ([report](docs/phases/phase-5-report.md)) |
 | 6 | HTTP API, worker and Rust SDK | Not started |
 | 7–8 | Monitoring and coding-agent integrations | Not started |
 
@@ -59,7 +59,7 @@ its ID. A separate content hash shows that the body changed. See
   are skipped, with the reason recorded.
 - Extracts Rust modules, types, functions, trait methods and tests, including
   platform-specific (`#[cfg]`) variants.
-- Extracts "contains" relationships, and imports between modules in the same file.
+- Extracts "contains" relationships, and imports between modules, also across files.
 - Resolves calls, references, trait implementations and overrides with `rust-analyzer`,
   graded `Verified`. Calls it cannot resolve are kept as marked guesses.
 - Reads dependencies from `Cargo.toml` and `Cargo.lock`, keeping the package, its resolved
@@ -115,9 +115,11 @@ its ID. A separate content hash shows that the body changed. See
   entities and all 62 labelled calls for Linux, Windows and macOS were found, with no
   false ones, and the result was the same on a Windows and a Linux computer.
   This sample is too small to promise the same accuracy on other code.
-  Guessed calls were right in about 4 of 10 cases, so queries leave them out by default. CIE has also indexed its own 19,000
-  lines in under a minute; larger projects are untested. See the
+  Guessed calls were right in about 4 of 10 cases, so queries leave them out by default. See the
   [Phase 3 report](docs/phases/phase-3-report.md).
+- After a save in CIE's own code, names are right after about 0.7 seconds and calls after about
+  40. `rust-analyzer` needs most of that, and up to 7 GB of memory. The largest real project
+  tried is `tokio` with 156,000 lines. See the [Phase 5 report](docs/phases/phase-5-report.md).
 - Search still misses a lot: for 27 labelled questions about walkdir, the first 10 results
   hold 64% of what is relevant with the embedding model, and about a third without it.
   The first index with the model is slow, 0.1 to 0.2 seconds for each piece of code. Adding related entities from the graph made results worse, so it is off by default. See the [Phase 4 report](docs/phases/phase-4-report.md).
