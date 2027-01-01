@@ -1,0 +1,173 @@
+# The long runs of Gate B on Linux (docs/phases/phase-5-plan.md, section 2). Each runs once, and
+# nothing is repeated. This file is on the branch gate-b-linux only.
+name: gate-b
+
+on:
+  push:
+    branches: [gate-b-linux]
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: never
+  CIE_REQUIRE_RUST_ANALYZER: "1"
+
+jobs:
+  # Test 1: seeds 1 to 2,000 with 50 changes each. Ten seeds run side by side, one in each test, so
+  # a failure stops no other seed.
+  series:
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    strategy:
+      fail-fast: false
+      matrix:
+        first: [1, 251, 501, 751, 1001, 1251, 1501, 1751]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rust-analyzer, rust-src
+      - &environment
+        name: Environment
+        run: |
+          {
+            echo "commit $(git rev-parse HEAD)"
+            . /etc/os-release; echo "$PRETTY_NAME, kernel $(uname -r), image ${ImageOS:-?} ${ImageVersion:-?}"
+            echo "$(nproc) x $(grep -m1 'model name' /proc/cpuinfo | cut -d: -f2 | xargs), $(free -m | awk '/Mem/{print $2}') MB memory, $(df -T . | awk 'END{print $1, $2}')"
+            rustc -V; cargo -V; rust-analyzer --version
+          } | tee environment.txt
+          echo "::notice title=Environment::$(awk '{printf "%s%%0A", $0}' environment.txt)"
+      - name: Build
+        run: |
+          cargo test --release --locked -p cie-graph-integration --test editor --no-run --message-format=json > build.json
+          echo "PROGRAM=$(jq -r 'select(.executable != null and .target.name == "editor") | .executable' build.json)" >> "$GITHUB_ENV"
+      - name: Random series
+        env:
+          FIRST: ${{ matrix.first }}
+        run: |
+          set +e
+          mkdir -p logs; logs=$PWD/logs; cd crates/cie-graph-integration
+          started=$SECONDS; passed=0; missing=""
+          for from in $(seq "$FIRST" 10 $((FIRST + 240))); do
+            to=$((from + 10)); log=$logs/seeds-$from.txt; s=$SECONDS
+            CIE_SEEDS=$from..$to timeout 3000 "$PROGRAM" --nocapture --test-threads 10 random_changes > "$log" 2>&1
+            code=$?; n=0
+            for seed in $(seq "$from" $((to - 1))); do
+              if grep -q "seed $seed passed" "$log"; then n=$((n + 1)); else missing="$missing $seed"; fi
+            done
+            passed=$((passed + n))
+            [ $code = 0 ] || missing="$missing (exit $code from $from)"
+            echo "$from..$to exit=$code passed=$n seconds=$((SECONDS - s))" | tee -a "$logs/summary.txt"
+            [ $code = 0 ] || { echo "::group::failure"; grep -v "^seed .* passed$" "$log" | tail -n 200; echo "::endgroup::"; }
+          done
+          echo "::notice title=Seeds $FIRST to $((FIRST + 249))::$passed of 250 passed in $((SECONDS - started)) s"
+          if [ -n "$missing" ] || [ $passed != 250 ]; then
+            # The test lets some runs crash on purpose; the full logs hold those messages too.
+            detail=$(cat "$logs"/seeds-*.txt | awk '/panicked at/ {at = $0; getline; if ($0 !~ /^on purpose/) printf "%s%%0A%s%%0A", at, substr($0, 1, 600)}' | head -c 6000)
+            echo "::error title=Seeds that did not pass::$missing%0A$detail"
+            exit 1
+          fi
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: series-${{ matrix.first }}
+          path: |
+            environment.txt
+            logs
+
+  # Test 2 on its own small packages, all with three platforms.
+  packages:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rust-analyzer, rust-src
+      - *environment
+      - &analyzer
+        name: Build
+        run: |
+          cargo test --release --locked -p cie-graph-integration --test analyzer --no-run --message-format=json > build.json
+          echo "PROGRAM=$(jq -r 'select(.executable != null and .target.name == "analyzer") | .executable' build.json)" >> "$GITHUB_ENV"
+      - name: Small packages
+        run: |
+          set +e
+          mkdir -p logs; log=$PWD/logs/packages.txt; cd crates/cie-graph-integration; s=$SECONDS
+          CIE_LONG=1 timeout 6000 "$PROGRAM" --nocapture --test-threads 1 > "$log" 2>&1
+          code=$?; cat "$log"
+          echo "::notice title=Small packages::exit $code, $(grep -c 'new .*followed' "$log") comparisons started, $((SECONDS - s)) s%0A$(grep 'test result' "$log")"
+          [ $code = 0 ] || echo "::error title=Small packages::$(grep -a -A3 'panicked at' "$log" | cut -c1-900 | head -n 20 | awk '{printf "%s%%0A", $0}')"
+          exit $code
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: packages
+          path: |
+            environment.txt
+            logs
+
+  # Test 2 on the last 40 commits of CIE at the time of step 8, and the one before them: a new
+  # index of each, which reads the commit from Git, against one that follows them forwards and
+  # one that follows them backwards.
+  states:
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rust-analyzer, rust-src
+      - *environment
+      - *analyzer
+      - name: States
+        shell: bash -eo pipefail {0}
+        run: |
+          echo "STATES=$RUNNER_TEMP/states" >> "$GITHUB_ENV"; STATES=$RUNNER_TEMP/states
+          at=0
+          for commit in $(git rev-list --reverse daab577^..e6d3a48); do
+            folder=$STATES/$(printf %02d $at)-${commit:0:7}; mkdir -p "$folder"
+            git archive "$commit" | tar -x -C "$folder"
+            # CIE starts rust-analyzer without network, so the packages must be here before.
+            (cd "$folder" && cargo fetch --locked --quiet)
+            at=$((at + 1))
+          done
+          ls "$STATES" | tee states.txt; [ "$(wc -l < states.txt)" = 41 ]
+      - name: Commits read from Git are the same as the folders
+        shell: bash -eo pipefail {0}
+        run: |
+          cd crates/cie-graph-integration
+          CIE_REPOSITORY=$GITHUB_WORKSPACE CIE_STATES=$STATES "$PROGRAM" --nocapture --exact commits_on_request | tee commits.txt
+          grep "^41 commits read from Git" commits.txt
+          echo "::notice title=Commits::41 commits read from Git are the same as the folders"
+      - name: Compare
+        run: |
+          set +e
+          mkdir -p logs "$RUNNER_TEMP/data"; log=$PWD/logs/states.txt; cd crates/cie-graph-integration; s=$SECONDS
+          CIE_REPOSITORY=$GITHUB_WORKSPACE CIE_STATES=$STATES CIE_STATES_DATA=$RUNNER_TEMP/data \
+            "$PROGRAM" --nocapture --exact other_states_on_request 2>&1 | tee "$log"
+          code=${PIPESTATUS[0]}
+          count() { grep -c "states, $1, .*new .*followed" "$log"; }
+          echo "::notice title=States of CIE::exit $code, forwards $(count forwards), backwards $(count backwards) started, $((SECONDS - s)) s%0A$(grep 'states compared\|test result' "$log" | awk '{printf "%s%%0A", $0}')"
+          [ $code = 0 ] || echo "::error title=States of CIE::$(grep -a -A3 'panicked at' "$log" | cut -c1-900 | head -n 20 | awk '{printf "%s%%0A", $0}')"
+          exit $code
+      - name: What the new indexes hold
+        if: always()
+        run: |
+          # Shows that rust-analyzer really took part. Grade 3 is Verified.
+          for at in 0 10 20 30 40; do
+            file=$(find "$RUNNER_TEMP/data/new-$at" -name '*.db' | head -n 1); [ -n "$file" ] || continue
+            echo "state $at: $(sqlite3 "$file" "SELECT group_concat(name || ' ' || grade || ': ' || n, ', ') FROM (SELECT k.name, r.grade, count(*) n FROM set_relationship r JOIN kind k USING (kind_no) WHERE k.name = 'CALLS' GROUP BY 1, 2)")"
+          done | tee logs/calls.txt
+          echo "::notice title=Calls in new indexes by grade::$(awk '{printf "%s%%0A", $0}' logs/calls.txt)"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: states
+          path: |
+            environment.txt
+            states.txt
+            logs
