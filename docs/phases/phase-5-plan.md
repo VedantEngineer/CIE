@@ -254,6 +254,17 @@ this is true:
 
 ### For the Phase 5 report
 
+What step 8 found out about the tests:
+
+- **Tests 2 and 4** were missing until step 8, although the plan puts them into step 2.
+- **Test 1, first long run:** series failed because of two mistakes in the test. After a crash it
+  asked for the same workspace twice and not for both, and a commit made in the first change got a
+  name that was taken already. Both were corrected, and all 2,000 series were played again from
+  the first one. CIE itself was not changed.
+- **Test 2** looks at one platform in a normal run, except for the package `revisions`. The long
+  run looks at all three. For the commits of CIE, the new indexes read each commit with CIE's own
+  reader for Git, and the index that follows the changes reads folders.
+
 Where the tests of step 7 differ from section 2:
 
 - **Test 9** also compares every preview with what the cleaning then did, and the number of rows

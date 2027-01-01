@@ -649,6 +649,8 @@ async fn random_changes(seed: u64, changes: usize) {
     let mut reader = Reader::default();
     let mut compared: Option<RevisionId> = None;
     let mut commits = vec!["c0".to_owned()];
+    let others = [0, 1].map(|who: usize| editors[who].workspace.clone());
+    assert_ne!(others[0], others[1]);
     for step in 0..changes {
         // Mostly the first one, and the other in between.
         let who = usize::from(dice.below(4) != 0);
@@ -707,17 +709,15 @@ async fn random_changes(seed: u64, changes: usize) {
                 let request = editor.store.request(&editor.scope, &editor.workspace);
                 request.await.unwrap();
                 // It may have hit the other one.
-                let other = RevisionRef::Workspace {
-                    id: ["project", "second"][1 - who].into(),
-                };
-                let request = editor.store.request(&editor.scope, &other);
+                let other = &others[1 - who];
+                let request = editor.store.request(&editor.scope, other);
                 request.await.unwrap();
                 assert!(runner.settle().await.unwrap());
                 compare(editor, true, &about).await;
             }
             6 => {
                 // Everything so far is committed, and work goes on from there.
-                let commit = format!("c{step}");
+                let commit = format!("c{}", step + 1);
                 let tree = tempfile::tempdir().unwrap();
                 write(tree.path(), &editor.list()).unwrap();
                 let (store, s) = (&editor.store, &editor.scope);
@@ -805,10 +805,25 @@ async fn random_changes(seed: u64, changes: usize) {
 
 const SEEDS: std::ops::Range<u64> = 1..51;
 
+/// The long run before Gate B: `CIE_SEEDS=1..2001` plays these seeds with 50 changes each. It
+/// says which seeds passed, so that it can be stopped and go on later.
+fn long_run() -> Option<std::ops::Range<u64>> {
+    let text = std::env::var("CIE_SEEDS").ok()?;
+    let (from, to) = text.split_once("..").expect("CIE_SEEDS=1..2001");
+    Some(from.parse().unwrap()..to.parse().unwrap())
+}
+
 /// The seeds are shared out, so that they run side by side.
 async fn lane(number: u64) {
-    for seed in SEEDS.filter(|seed| seed % 10 == number) {
-        random_changes(seed, 30).await;
+    let is_long = long_run().is_some();
+    let changes = if is_long { 50 } else { 30 };
+    for seed in long_run().unwrap_or(SEEDS) {
+        if seed % 10 == number {
+            random_changes(seed, changes).await;
+            if is_long {
+                println!("seed {seed} passed");
+            }
+        }
     }
 }
 

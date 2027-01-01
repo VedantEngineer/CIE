@@ -107,8 +107,8 @@ struct Bench {
     indexed: (usize, usize, f64),
 }
 
-/// What the numbers depend on. Written to the file `CIE_BENCH_RECORD`.
-fn record(model: &Value, dataset: Value, provider: &str, sets: Vec<Value>) -> AnyResult<()> {
+/// The code and the computer that a measurement was made with.
+pub fn surroundings() -> Value {
     let run = |program: &str, args: &[&str]| {
         let output = std::process::Command::new(program).args(args).output();
         let text = output
@@ -126,10 +126,7 @@ fn record(model: &Value, dataset: Value, provider: &str, sets: Vec<Value>) -> An
         )
     };
     let changed = run("git", &["status", "--porcelain", "--untracked-files=no"]);
-    let (now, highest) = memory().unwrap_or_default();
-    let record = json!({
-        "model": model,
-        "chunking": { "version": CHUNKER_VERSION, "max_chunk_bytes": MAX_CHUNK_BYTES },
+    json!({
         "code": {
             "commit": run("git", &["rev-parse", "HEAD"]),
             "changed_files": changed.lines().count(),
@@ -140,11 +137,26 @@ fn record(model: &Value, dataset: Value, provider: &str, sets: Vec<Value>) -> An
             "threads": std::thread::available_parallelism().map_or(0, |n| n.get()),
             "system": format!("{} {}", std::env::consts::OS, std::env::consts::ARCH),
         },
-        "indexer": provider,
-        "dataset": dataset,
-        "memory_mb": { "at_end": now, "highest": highest },
-        "results": sets,
-    });
+    })
+}
+
+/// What the numbers depend on. Written to the file `CIE_BENCH_RECORD`.
+fn record(model: &Value, dataset: Value, provider: &str, sets: Vec<Value>) -> AnyResult<()> {
+    let (now, highest) = memory().unwrap_or_default();
+    let mut record = surroundings();
+    for (name, value) in [
+        ("model", model.clone()),
+        (
+            "chunking",
+            json!({ "version": CHUNKER_VERSION, "max_chunk_bytes": MAX_CHUNK_BYTES }),
+        ),
+        ("indexer", json!(provider)),
+        ("dataset", dataset),
+        ("memory_mb", json!({ "at_end": now, "highest": highest })),
+        ("results", json!(sets)),
+    ] {
+        record[name] = value;
+    }
     println!("memory: {now} MB now, {highest} MB at most");
     if let Some(path) = std::env::var_os("CIE_BENCH_RECORD") {
         std::fs::write(path, serde_json::to_string_pretty(&record)? + "\n")?;

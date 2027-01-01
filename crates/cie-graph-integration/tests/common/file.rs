@@ -294,10 +294,10 @@ pub async fn publish_vectors(
 #[derive(Debug, PartialEq)]
 pub struct Everything {
     pub facts: ExtractionBatch,
-    chunks: Vec<RevisionChunk>,
-    words: BTreeMap<String, Words>,
-    vectors: BTreeMap<String, Vec<f32>>,
-    coverage: Vec<StageCoverage>,
+    pub chunks: Vec<RevisionChunk>,
+    pub words: BTreeMap<String, Words>,
+    pub vectors: BTreeMap<String, Vec<f32>>,
+    pub coverage: Vec<StageCoverage>,
 }
 
 impl Everything {

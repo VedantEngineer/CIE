@@ -16,6 +16,20 @@ labeled; everywhere else the labels are a sample, not a complete index.
 Kept deliberately so the pipeline has a tiny, fully understood fixture alongside
 the real benchmark.
 
+## `revisions/` (one package in six states)
+
+Written for this repository, to compare an index that follows the changes with a new one. Each
+folder holds the whole package `shapes`.
+
+| State | What is new |
+|---|---|
+| 1 | Two methods `area` with the same name, links from a document |
+| 2 | The type of a parameter on the third line of a header |
+| 3 | A second function `half`, so a name in the document has two meanings |
+| 4 | A module and a function have new names |
+| 5 | Code for one platform only |
+| 6 | A file is gone, a trait brings another `area`, the document has fewer links |
+
 ## `walkdir/` (real benchmark)
 
 - Source: https://github.com/BurntSushi/walkdir

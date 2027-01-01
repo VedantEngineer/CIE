@@ -22,7 +22,11 @@ members = [
   "crates/cie-graph-integration",
 ]
 # Benchmark fixtures carry their own Cargo manifests and are never workspace members.
-exclude = ["tests/benchmark/repo", "tests/benchmark/walkdir"]
+exclude = [
+    "tests/benchmark/repo",
+    "tests/benchmark/revisions",
+    "tests/benchmark/walkdir",
+]
 
 [workspace.package]
 version = "0.1.0"
