@@ -1,6 +1,7 @@
 # Phase 5 report: incremental indexing and SQLite
 
-- Status: **Waiting for the decision of the project owner**
+- Status: **Approved** by the project owner on 2027-01-01, within the tested scope. See
+  [Decisions of the owner](#decisions-of-the-owner).
 - Date: 2027-01-01
 - Plan: [Phase 5 plan](phase-5-plan.md)
 - Decision records: [RFC 0003](../rfc/0003-sqlite-and-revisions.md), ADR
@@ -26,20 +27,80 @@ after this first measurement.
 Gate B asks that every answer comes from one revision, and that an index built from changes
 equals an index built from nothing. Tests 1 to 6, 8, 9 and 14 must pass on Windows and Linux.
 
+**Every test that exists passed on both systems. The tests do not cover everything that the plan
+asks for:** see [What the tests do not cover](#what-the-tests-do-not-cover).
+
 | Test | Windows, the laptop | Linux, GitHub |
 |---|---|---|
-| All tests in their normal size | 284 passed, 0 failed | Passed (run 36, commit `01cbed8`) |
-| 1, long: random series with a stand-in for rust-analyzer | Seeds 1 to 2,000 with 50 changes each: all passed | Not run, the plan asks for it once |
-| 2, long: four small packages, real rust-analyzer, three platforms | 38 of 38 comparisons equal | Not run |
-| 2, long: 41 states of CIE (40 commits and the one before), forwards and backwards | 82 of 82 comparisons equal | Not run |
+| All tests in their normal size | 284 passed, 0 failed | Passed (`ci` runs 36 to 38) |
+| 1, long: random series with a stand-in for rust-analyzer, seeds 1 to 2,000 with 50 changes each | 2,000 of 2,000 passed | 2,000 of 2,000 passed |
+| 2, long: four small packages, real rust-analyzer, three platforms | 38 of 38 comparisons equal | 38 of 38 comparisons equal |
+| 2, long: 41 states of CIE (40 commits and the one before), forwards and backwards | 82 of 82 comparisons equal | 82 of 82 comparisons equal |
+
+- On Linux the long runs ran once ([run 53136267482](https://github.com/VedantEngineer/CIE/actions/runs/53136267482)),
+  in ten jobs side by side, and nothing was repeated. The longest job took 84 minutes for the 41
+  states.
+- rust-analyzer really took part: of the calls in the newest of the 41 states it proved 3,658, and
+  2,618 were guessed by name. Its limits on Linux, 4 GB of address space and 120 s of processor
+  time, were not changed.
+- On Windows the run of the 41 states was stopped and continued. Finished indexes were kept and
+  compared again.
+
+**Environment.** Both systems had Rust and rust-analyzer 1.101.0 and an optimised build. Windows: the
+laptop named below. Linux: Ubuntu 26.04.1 on GitHub's computers with 4 processors (AMD EPYC 7763 and
+9V74, Intel Xeon 6975P-C) and 16 GB.
+
+**Commands,** in `crates/cie-graph-integration`. `editor` and `analyzer` are the test programs that
+`cargo test --release -p cie-graph-integration --no-run` builds, on Linux also with `--locked`:
+
+```bash
+# Set on Linux: without rust-analyzer the tests fail and are not skipped
+export CIE_REQUIRE_RUST_ANALYZER=1
+# Test 1, for example for the seeds 1 to 10
+CIE_SEEDS=1..11 editor --nocapture --test-threads 10 random_changes
+# Test 2, the small packages on three platforms
+CIE_LONG=1 analyzer --nocapture --test-threads 1
+# Test 2, the states of CIE: one unpacked folder for each commit of `git rev-list daab577^..e6d3a48`,
+# named <number>-<commit>, after `cargo fetch --locked` in each
+CIE_REPOSITORY=<repository> CIE_STATES=<folders> CIE_STATES_DATA=<folder for the indexes> \
+  analyzer --nocapture --exact other_states_on_request
+```
 
 **Mistakes found on the way:**
 
 - Tests 2 and 4 were missing until step 8, although the plan puts them into step 2.
-- The first long run of test 1 failed in some series. The cause was two mistakes in the test: after
-  a crash it asked for one workspace twice, and it gave one commit a name that was taken. After
-  the correction all 2,000 series were played again from the first. CIE was not changed for this.
-- In a normal run, test 2 looks at one platform for three of its four packages.
+- The first long run of test 1 on Windows failed in some series. The cause was two mistakes in the
+  test: after a crash it asked for one workspace twice, and it gave one commit a name that was taken.
+  After the correction all 2,000 series were played again from the first. CIE was not changed for
+  this.
+- The first version of this report said that the plan asks for the long run of test 1 only once.
+  That was wrong, and the long runs on Linux were missing. They were made afterwards.
+
+## What the tests do not cover
+
+"Passed" means that what the tests check is right. A comparison with the
+[plan](phase-5-plan.md#2-tests) showed these points in which they check less than it asks for. The
+owner approved Gate B with these gaps. No mistake in CIE is known behind them.
+
+| Test | The plan asks for | What is there | What stays open |
+|---|---|---|---|
+| 1 | A raised number of a producer, changed ingestion rules, two senders and a second program in the random series | Each has a test of its own | They were never mixed with undo, crashes, cleaning and new bases |
+| 1 | Everything compared after every step | Saved states: everything that is stored. Unsaved states: entities only. About a third of the changes are compared only together with the next ones. | A mistake in relationships or words of an unsaved state would not show |
+| 1 | Answers to a fixed list of questions, with their order and where a limit cuts them | Only stored data and the comparison of two versions | Whether both indexes also answer alike was not checked in the series |
+| 1 | `Cargo.lock` changes | It never changes in the series | Changed versions of packages between two states |
+| 1 | `proptest` looks for a shorter series after a failure | A failure names the seed and the change | Finding a cause takes more work. No failure is hidden. |
+| 1 | A run that was skipped wrongly shows | The stand-in finds nothing itself, so every call is a guess | Only the tests of the input show such a run |
+| 3 | No result is published for a syntax result that was replaced meanwhile | CIE's code refuses it | No test makes it happen |
+| 5 | All types of question, while changes are written and undone | Three of seven types: names, search for a task, callers. Nothing is undone. | The other four types while changes are written, and all types during an undo |
+| 6 | Another model becomes active during a question | A change between two questions is tested | The change during a question |
+| 6 | An answer says that the missing stage is running | Older calls answer meanwhile | That the answer names the state "running" |
+| 8 | The program is killed before and after each transaction | It is killed at random moments, at least 6 times in each of three tests | A certain moment may never have been hit |
+| 8 | The program is killed while the tables are updated | No test aims at it | How a file looks after such a kill |
+| 8 | A full disk, by SQLite's limit on the size of a file | An error from inside SQLite | What SQLite does when a file cannot grow |
+| 14 | How SQLite runs the statement for one level of a traversal | Its time was measured | That it never reads a whole table |
+
+In a normal run, and so in `ci`, test 2 looks at one platform for three of its four packages. The
+long runs looked at all three platforms. Tests 1 and 2 use a stand-in for the embedding model.
 
 ## How it was measured
 
@@ -208,8 +269,9 @@ Renames are marked as experimental and are no part of Gate B.
 
 ## Limits of these numbers
 
-- **Windows** is tested by hand on one laptop, Linux by GitHub for each push. The long runs were on
-  Windows only, and no times were measured on Linux.
+- **Windows** is tested by hand on one laptop, Linux by GitHub for each push. The long runs of Gate B
+  ran on both, but the times of CIE in the sections above were measured on Windows only. macOS is
+  not tested.
 - **Equal is not the same as right.** Test 2 shows that following changes gives what a new index
   gives. Whether calls are right was measured on walkdir only, not on `tokio` or CIE.
 - **Ten thousand files** were measured with very small files and without rust-analyzer. A real
@@ -219,12 +281,30 @@ Renames are marked as experimental and are no part of Gate B.
   than in PostgreSQL. "Search quality is the same" holds for the benchmarks, not for every name.
 - **Indexes from earlier builds of this branch:** the check can call sets from step 2 or 3 damaged
   although they are not. Deleting the data folder helps. `main` never had such files.
-- Tests that differ from the plan are listed in the [plan](phase-5-plan.md#for-the-phase-5-report).
+- Where the tests of Gate B check less than planned stands under
+  [What the tests do not cover](#what-the-tests-do-not-cover). How the other tests differ stands in
+  the [plan](phase-5-plan.md#for-the-phase-5-report).
 
-## For the owner to decide
+## Decisions of the owner
 
-1. Does Gate B pass?
-2. Do renames lose the mark "experimental"?
-3. Which limits should times, sizes and memory have from now on?
-4. Should the slow place be corrected before or after the merge?
-5. May `phase-5-sqlite` be merged into `main`?
+| Question | Decision, 2027-01-01 |
+|---|---|
+| Does Gate B pass? | **Yes.** The results on Windows and Linux are enough evidence, within the tested scope, that an index built from changes equals one built from nothing. Phase 5 is not extended to close every gap. |
+| Do renames lose the mark "experimental"? | **No.** How many renames CIE misses was not measured. |
+| Which limits for times, sizes and memory? | **None yet.** Realistic ones are proposed before production use, from the intended hardware and project sizes. |
+| The slow place in `resolve.rs` | A change of its own after Phase 5, with regression tests, a comparison of the results, and measurements before and after. |
+| Merge into `main` | Not decided here. |
+
+## Follow-up work
+
+None of it is part of Phase 5. Phase 5 gets no more changes of the code, unless a mistake is shown.
+
+| Subject | What is to be done |
+|---|---|
+| **Crash recovery** (test 8) | Kill the program before and after each transaction and during an update of the tables. Let a file reach SQLite's size limit. |
+| **Consistent answers** (tests 1, 3, 5, 6) | Ask the fixed list of questions in the random series. Ask all seven types while changes are written and undone. Change the model during a question. Ask while a stage is running. Replace a syntax result while a later stage runs. |
+| **Speed of SQLite** (test 14) | Check how SQLite runs the statements of a traversal, so that none reads a whole table. |
+| **More in the random series** (test 1) | `Cargo.lock`, a raised number, other ingestion rules, two senders and a second program. Compare unsaved states completely. |
+| **Slow place for guessed calls** | `candidates` in `crates/cie-semantic/src/resolve.rs`, as decided above |
+| **Limits** | Proposed once the intended hardware and project sizes are known |
+| **Renames** | Count how many CIE misses, before the mark "experimental" can go |

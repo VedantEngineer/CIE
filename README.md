@@ -49,7 +49,7 @@ its ID. A separate content hash shows that the body changed. See
 | 2 | Parsing Rust, storing the graph | Done |
 | 3 | Calls, references, dependencies, test links, graph traversal | Done |
 | 4 | Documents and search | Done |
-| 5 | Incremental indexing, one SQLite file for each project | Built and measured, waiting for approval ([report](docs/phases/phase-5-report.md)) |
+| 5 | Incremental indexing, one SQLite file for each project | Done ([report](docs/phases/phase-5-report.md)) |
 | 6 | HTTP API, worker and Rust SDK | Not started |
 | 7–8 | Monitoring and coding-agent integrations | Not started |
 
