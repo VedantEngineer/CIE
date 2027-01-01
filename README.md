@@ -49,7 +49,7 @@ its ID. A separate content hash shows that the body changed. See
 | 2 | Parsing Rust, storing the graph | Done |
 | 3 | Calls, references, dependencies, test links, graph traversal | Done |
 | 4 | Documents and search | Done |
-| 5 | Incremental indexing, one SQLite file for each project | In progress, step 6 of 8 finished ([plan](docs/phases/phase-5-plan.md)) |
+| 5 | Incremental indexing, one SQLite file for each project | In progress, step 7 of 8 finished ([plan](docs/phases/phase-5-plan.md)) |
 | 6 | HTTP API, worker and Rust SDK | Not started |
 | 7–8 | Monitoring and coding-agent integrations | Not started |
 
@@ -90,6 +90,9 @@ its ID. A separate content hash shows that the body changed. See
   about the code that runs in production, and the last two deployments can be compared.
 - Copies a project while it is in use, and restores a copy. A crash meanwhile leaves the old or
   the restored state, never half of one.
+- Cleans up by itself, at the start and once a day. States that were only typed go, saved ones
+  after 7 days, and commits only on request. A preview shows what would go. Whatever a question
+  can need stays.
 - Goes on after a crash. A stage that failed keeps its reason and is not repeated without need.
   Several programs can share a project; one runs the stages, and another takes over when it ends.
 - Accepts a fact only from a component that the project permits to state it. `Verified` facts
@@ -153,7 +156,8 @@ cargo run --release -p cie-graph-integration --example compare_folders -- path/t
 
 The index stays in `target/cie-data`, or in the folder that `CIE_DATA`
 names, so a second start answers at once. `CIE_COPY=<file>` writes a copy of it, and
-`CIE_RESTORE=<file>` puts a copy back.
+`CIE_RESTORE=<file>` puts a copy back. `CIE_CLEAN=preview` says what cleaning up would remove, and
+`CIE_CLEAN=1` removes it.
 
 To measure search with the embedding model, download `config.json`, `tokenizer.json` and
 `model.safetensors` of

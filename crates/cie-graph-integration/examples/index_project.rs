@@ -9,6 +9,8 @@
 //! calls are up to date.
 //! `CIE_COPY=<file>` writes a copy of the finished index, and `CIE_RESTORE=<file>` first puts
 //! one back, for the same folder.
+//! `CIE_CLEAN=preview` says what cleaning up would remove, and `CIE_CLEAN=1` removes it. With
+//! `CIE_WATCH=1`, CIE does so by itself, at the start and once a day.
 //! `CIE_DUMP=1` lists every relationship.
 //! `CIE_SAMPLE=30` also prints that many verified and guessed calls to check by hand.
 
@@ -28,7 +30,7 @@ use cie_retrieval::{Needed, Snapshots};
 use cie_semantic::RustAnalyzerProvider;
 use cie_semantic::process::ProcessLimits;
 use cie_sqlite_store::SqliteStore;
-use cie_sync::{Events, Runner, RunnerOptions, SyncStore};
+use cie_sync::{Cleaner, Events, Keep, Runner, RunnerOptions, SyncStore};
 use common::{edges, file::scope};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -90,6 +92,36 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
     }
     step("index", format!("{} files parsed", runner.parsed_files()));
+    if let Ok(clean) = std::env::var("CIE_CLEAN") {
+        let started = Instant::now();
+        let found = match clean == "preview" {
+            true => {
+                let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?;
+                let keep = Keep {
+                    now: now.as_millis() as i64,
+                    saved: Keep::WEEK,
+                    events: Keep::WEEK,
+                };
+                store.preview_cleaning(&s, &keep).await?
+            }
+            false => {
+                let done = runner.clean().await?;
+                done.ok_or("another program indexes this project")?
+            }
+        };
+        println!(
+            "clean {clean} in {:.1?}: {} old states, {} events, {} fact sets, {} entities, \
+             {} texts, {} contents ({} kB)",
+            started.elapsed(),
+            found.revisions.len(),
+            found.events,
+            found.sets,
+            found.entities,
+            found.texts,
+            found.contents,
+            found.content_bytes / 1024
+        );
+    }
     if let Some(copy) = std::env::var_os("CIE_COPY") {
         store.copy(&s, Path::new(&copy)).await?;
         step("copy", copy.display().to_string());

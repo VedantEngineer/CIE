@@ -20,7 +20,7 @@ pub async fn space_no(connection: &mut SqliteConnection, space: &SpaceId) -> Res
     Ok(query.fetch_optional(connection).await?)
 }
 
-async fn known_space(connection: &mut SqliteConnection, space: &SpaceId) -> Result<i64> {
+pub async fn known_space(connection: &mut SqliteConnection, space: &SpaceId) -> Result<i64> {
     let number = space_no(connection, space).await?;
     number.ok_or_else(|| {
         StoreError::Refused(format!("model {} is not enabled for this project", space.0))

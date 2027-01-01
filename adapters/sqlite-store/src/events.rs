@@ -37,7 +37,7 @@ fn own_numbers() -> Result<String> {
 
 /// Those of the CIE that runs the stages. Another program may have others in its code, but
 /// events must not depend on who writes them.
-async fn stored_numbers(connection: &mut SqliteConnection) -> Result<[String; 3]> {
+pub async fn stored_numbers(connection: &mut SqliteConnection) -> Result<[String; 3]> {
     let query = sqlx::query_scalar("SELECT numbers FROM project");
     let text: String = query.fetch_one(connection).await?;
     serde_json::from_str(&text)

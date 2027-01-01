@@ -162,7 +162,7 @@ index, and `?` a value that can be missing.
 | `revision` | revision_no; **id**, repository_no | A state of all files. It never changes. |
 | `manifest` | revision_no, artifact_no; label | The complete file list. The label is one number for kind, generated and vendored. It stands here, because changed rules can label the same file differently. |
 | `skipped` | revision_no, path; reason | Files that were left out |
-| `reference_move` | reference, number; revision_no*, saved, base, rules, time | What a reference stood for, in order, and the hash of the ingestion rules under which it was read |
+| `reference_move` | reference, number; revision_no*, saved, base, rules, time, left_at? | What a reference stood for, in order, and the hash of the ingestion rules under which it was read |
 | `result` | result_no; **revision_no, stage, space_no**, numbers, input*, code?, texts?, reusable, outdated, coverage?, time | A finished stage. `space_no` names the model of a vector stage. For the other stages it is always 0, never empty, and a rule of the table checks this. `code` is the hash of the entities from Rust and Cargo files in the syntax result. The syntax result names its own, a semantic result the one it was built on, and both are used together only if they are equal (ADR 0021). `texts` is the same for the chunks: the hash of all their texts, which a vector stage was built on (added in step 3). |
 | `result_set` | result_no, set_no* | The sets of a result |
 | `attempt` | revision_no, stage, space_no (as in `result`); state, input?, starts, reason?, time | The last attempt: requested (a Git revision, or another try), running or failed. A due stage of a workspace waits without a row. |
@@ -316,6 +316,28 @@ more goes at the next cleaning, in this order:
   for a new copy, and changes from other programs can fail meanwhile.
 - **`remove_space`** deletes the vectors of a model that is not active, only on request: first
   its results, then the vectors in short transactions, last the model.
+
+Added when this was built (step 7 of Phase 5):
+
+- **Moves are kept, not revisions.** CIE decides for each move of a workspace whether it is
+  still needed. A revision goes when no move names it. So a state that also belongs to a commit
+  stays, while the workspace forgets that it was there.
+- **"The answering ones"** are those for every question: with and without calls, and with the
+  vectors of each model of the project, also of one that is not active.
+- **The 7 days** need the time at which a workspace left a state, because the state that came
+  next can be gone long before. Each move now holds it (`left_at`).
+- **The age of an answer** counts from the first of several moves to the same state. Only moves
+  that followed each other directly count, or an undo would seem older after a cleaning.
+- **Every kind is searched anew** when its turn comes, so what others left meanwhile goes too. The
+  preview makes the same searches in one read transaction and passes on what would be gone.
+- **A stage that becomes due** waits for the present transaction only. Cleaning starts again at
+  the earliest 5 s later.
+- **A commit that was ever deployed stays,** also after the deployment ended. A workspace knows
+  only the files of its base. If two commits have the same files, neither can be removed.
+- **Rows of runs** that no result names go too. Kinds, origins, repositories and models are
+  few and stay.
+- **Only the program with the lock** may clean, so it must be handed the proof of having it.
+  Removing a commit or a model needs no lock.
 
 ### 10. Copies, restoring, deleting a project
 

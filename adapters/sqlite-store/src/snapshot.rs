@@ -186,7 +186,7 @@ async fn resolve_read(
     reference: &RevisionRef,
     needed: &Needed,
 ) -> Result<std::result::Result<Resolved, Missing>> {
-    let sql = "SELECT r.revision_no, r.id, m.saved, m.time FROM reference_move m \
+    let sql = "SELECT r.revision_no, r.id, m.saved, m.time, m.number FROM reference_move m \
                JOIN revision r USING (revision_no) WHERE m.reference = ? \
                ORDER BY m.number DESC";
     let moves = sqlx::query(sql)
@@ -201,11 +201,14 @@ async fn resolve_read(
         let missing = match results(transaction, number, needed).await? {
             Err(stage) => stage,
             Ok(found) => {
-                // Saving a state that was typed before moves nothing.
-                let same = moves[at..]
-                    .iter()
-                    .take_while(|row| row.try_get(0).ok() == Some(number));
-                let since: i64 = same.last().unwrap_or(row).try_get(3)?;
+                // Saving a state that was typed before moves nothing. Cleaning up can bring two
+                // moves together between which there was another state.
+                let newest: i64 = row.try_get(4)?;
+                let same = moves[at..].iter().zip(0..).take_while(|(row, before)| {
+                    row.try_get(0).ok() == Some(number)
+                        && row.try_get(4).ok() == Some(newest - before)
+                });
+                let since: i64 = same.last().map_or(row, |(row, _)| row).try_get(3)?;
                 let newer_syntax = match newer_no {
                     Some(newer) => results(transaction, newer, &Needed::default())
                         .await?

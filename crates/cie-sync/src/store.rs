@@ -12,6 +12,7 @@ use cie_indexing::{EmbeddingProvider, SpaceId, SpaceStatus, VectorStore};
 use serde::{Deserialize, Serialize};
 use std::any::Any;
 use std::collections::BTreeSet;
+use std::sync::atomic::AtomicBool;
 use std::time::Duration;
 use thiserror::Error;
 
@@ -173,6 +174,73 @@ pub trait Deployments: Send + Sync {
         environment: &str,
         service: &str,
     ) -> StoreResult<Vec<Deployment>>;
+}
+
+/// What cleaning up keeps besides everything that a question or a stage can need (ADR 0022,
+/// section 9).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Keep {
+    /// Milliseconds since 1970.
+    pub now: i64,
+    /// Saved states of a workspace, for this long after the workspace left them.
+    pub saved: Duration,
+    pub events: Duration,
+}
+
+impl Keep {
+    pub const WEEK: Duration = Duration::from_secs(7 * 24 * 60 * 60);
+}
+
+/// What has gone, or what would go. All but events and revisions is what these leave unused.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Cleaned {
+    /// Else it was stopped, and there is more.
+    pub is_finished: bool,
+    pub events: u64,
+    pub revisions: Vec<RevisionId>,
+    pub runs: u64,
+    pub sets: u64,
+    pub texts: u64,
+    pub words: u64,
+    pub entities: u64,
+    pub files: u64,
+    pub contents: u64,
+    pub content_bytes: u64,
+}
+
+impl Cleaned {
+    pub fn is_nothing(&self) -> bool {
+        *self
+            == Self {
+                is_finished: self.is_finished,
+                ..Self::default()
+            }
+    }
+}
+
+/// Takes away what is not needed any more. Deployment records always stay.
+#[async_trait]
+pub trait Cleaner: Send + Sync {
+    /// What `clean` would do now. Changes nothing.
+    async fn preview_cleaning(&self, scope: &TenantScope, keep: &Keep) -> StoreResult<Cleaned>;
+
+    /// Works in short steps, so that others can write in between. No stage may run meanwhile,
+    /// because it stores facts before anything names them. Ends soon after `stop` is set.
+    async fn clean(
+        &self,
+        scope: &TenantScope,
+        keep: &Keep,
+        lead: &Lead,
+        stop: &AtomicBool,
+    ) -> StoreResult<Cleaned>;
+
+    /// Forgets a commit; the next cleaning takes its files and facts. Refused if it was ever
+    /// deployed or a workspace is based on it. False if it was not known.
+    async fn remove_commit(&self, scope: &TenantScope, commit: &RevisionRef) -> StoreResult<bool>;
+
+    /// Deletes a model with its vectors. Refused for the one that answers questions. If it is
+    /// interrupted, calling it again goes on.
+    async fn remove_model(&self, scope: &TenantScope, space: &SpaceId) -> StoreResult<()>;
 }
 
 /// What the last attempt of a stage without an up-to-date result came to.

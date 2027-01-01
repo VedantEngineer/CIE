@@ -254,14 +254,24 @@ this is true:
 
 ### For the Phase 5 report
 
+Where the tests of step 7 differ from section 2:
+
+- **Test 9** also compares every preview with what the cleaning then did, and the number of rows
+  with those of a new file that holds only the states that stayed.
+- **Test 1** now has cleanings in its series, with the 7 days and without them. At the end all
+  workspaces are closed and all commits removed, and the tables must be empty.
+- **Tests 8 and 5:** the program that is killed and the one that is asked all the time now also
+  clean up again and again.
+- **Test 10** has its last case, "Git revision removed", among the tests of cleaning.
+
 Where the tests of step 6 differ from section 2:
 
 - **Test 16** stops a restore before each change it makes to a file, and also kills a real
   program 25 times at different moments. The kills found a mistake: a file of SQLite
   (`-journal`) stayed behind. It is corrected.
-- **Test 10** now has the case "the same copy restored twice". "Git revision removed" follows
-  with step 7.
-- **Test 11** cannot show yet that cleaning keeps the records, because step 7 builds the cleaning.
+- **Test 10** now has the case "the same copy restored twice". "Git revision removed" was
+  left to step 7.
+- **Test 11** left it to step 7 to show that cleaning keeps the records.
 
 Where the tests of step 5 differ from section 2:
 

@@ -201,6 +201,13 @@ pub(crate) async fn move_reference(
             return Ok(false);
         }
     }
+    let time = now();
+    if let Some(last) = &last {
+        let sql = "UPDATE reference_move SET left_at = ? WHERE reference = ? AND number = ?";
+        let query = sqlx::query(sql).bind(time).bind(reference.to_string());
+        let query = query.bind(last.number as i64);
+        query.execute(&mut *connection).await?;
+    }
     let sql = "INSERT INTO reference_move (reference, number, revision_no, saved, base, rules, time) \
                SELECT ?, ?, revision_no, ?, ?, ?, ? FROM revision WHERE id = ?";
     sqlx::query(sql)
@@ -209,7 +216,7 @@ pub(crate) async fn move_reference(
         .bind(next.saved)
         .bind(next.is_base)
         .bind(bytes(&next.rules)?)
-        .bind(now())
+        .bind(time)
         .bind(bytes(next.revision_id.as_str())?)
         .execute(&mut *connection)
         .await?;

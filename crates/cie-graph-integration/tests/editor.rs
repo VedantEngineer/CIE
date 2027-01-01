@@ -16,7 +16,7 @@ use cie_ingestion::{
 };
 use cie_retrieval::{ContextRequest, Lookup, Needed, RetrievalError, Retriever, SubjectRequest};
 use cie_sqlite_store::SqliteStore;
-use cie_sync::{Indexer, ProjectSettings, Runner, RunnerOptions, SyncStore};
+use cie_sync::{Cleaner, Events, Indexer, Keep, ProjectSettings, Runner, RunnerOptions, SyncStore};
 use common::changes::{Reader, check_changes};
 use common::file::{Everything, Guesses, accept, scope, workspace, write};
 use sqlx::{ConnectOptions, Connection};
@@ -601,6 +601,37 @@ async fn compare(editor: &Editor, saved: bool, about: &str) {
     }
 }
 
+/// Nothing that anybody can ask for is gone, whatever happened before.
+async fn clean(editors: &[Editor; 2], keep_saved: Duration, about: &str) {
+    let (store, s) = (&editors[0].store, &editors[0].scope);
+    let answers = async || {
+        let mut out = Vec::new();
+        for editor in editors {
+            out.extend([editor.answering(false).await, editor.answering(true).await]);
+        }
+        let mut held = Vec::new();
+        for revision in out.iter().skip(1).step_by(2).flatten() {
+            held.push(Everything::of(store, s, revision).await);
+        }
+        (out, held, store.event_position(s).await.unwrap())
+    };
+    let before = answers().await;
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
+    let keep = Keep {
+        now: now.unwrap().as_millis() as i64,
+        saved: keep_saved,
+        events: Keep::WEEK,
+    };
+    let expected = store.preview_cleaning(s, &keep).await.unwrap();
+    let lead = store.lead(s).await.unwrap().expect("nobody else runs");
+    let never = AtomicBool::new(false);
+    let done = store.clean(s, &keep, &lead, &never).await.unwrap();
+    assert_eq!(done, expected, "{about}");
+    let left = store.preview_cleaning(s, &keep).await.unwrap();
+    assert!(left.is_nothing(), "{about}: {left:?}");
+    assert!(answers().await == before, "{about}");
+}
+
 /// Test 1 of the plan: whatever the changes were, the file holds what a full index finds.
 async fn random_changes(seed: u64, changes: usize) {
     let mut dice = Dice(seed);
@@ -617,6 +648,7 @@ async fn random_changes(seed: u64, changes: usize) {
     let mut runner = editors[1].runner();
     let mut reader = Reader::default();
     let mut compared: Option<RevisionId> = None;
+    let mut commits = vec!["c0".to_owned()];
     for step in 0..changes {
         // Mostly the first one, and the other in between.
         let who = usize::from(dice.below(4) != 0);
@@ -692,9 +724,18 @@ async fn random_changes(seed: u64, changes: usize) {
                 let accepted = common::file::accept_commit(store, s, tree.path(), &commit);
                 assert_eq!(accepted.await.unwrap(), editor.at);
                 editor.open_at(&commit).await;
+                commits.push(commit);
+            }
+            7 | 8 => {
+                let week = [Duration::ZERO, Keep::WEEK][dice.below(2)];
+                about += ", cleaned";
+                assert!(runner.settle().await.unwrap());
+                clean(&editors, week, &about).await;
+                compared = None;
             }
             _ => {}
         }
+        let editor = &editors[who];
         if dice.below(3) == 0 {
             // Several changes before a run.
             continue;
@@ -737,6 +778,29 @@ async fn random_changes(seed: u64, changes: usize) {
             assert_eq!(workspace.answers_calls, newest, "seed {seed}");
         }
     }
+    // Without workspaces and commits nothing is needed any more, and nothing is left.
+    for editor in &editors {
+        let closed = store.close_workspace(s, &editor.workspace).await;
+        assert!(closed.unwrap());
+    }
+    for commit in commits {
+        let commit = RevisionRef::Git { sha: commit };
+        assert!(store.remove_commit(s, &commit).await.unwrap());
+    }
+    reader.follow(store, s, "closed").await;
+    clean(&editors, Duration::ZERO, "closed").await;
+    let mut direct = direct(&editors[0]).await;
+    for table in [
+        "revision", "fact_set", "run", "text", "term", "entity", "artifact", "content",
+    ] {
+        let sql = sqlx::AssertSqlSafe(format!("SELECT count(*) FROM {table}"));
+        let rows: i64 = sqlx::query_scalar(sql)
+            .fetch_one(&mut direct)
+            .await
+            .unwrap();
+        assert_eq!(rows, 0, "seed {seed}: {table}");
+    }
+    editors[0].check().await;
 }
 
 const SEEDS: std::ops::Range<u64> = 1..51;
@@ -805,6 +869,15 @@ fn quick() -> RunnerOptions {
         poll: Duration::from_millis(50),
         retry: Duration::from_millis(50),
         ..RunnerOptions::default()
+    }
+}
+
+/// Cleans up all the time and keeps no saved state for later.
+fn quick_and_clean() -> RunnerOptions {
+    RunnerOptions {
+        keep_saved: Duration::ZERO,
+        clean_every: Duration::from_millis(20),
+        ..quick()
     }
 }
 
@@ -1213,7 +1286,7 @@ async fn a_result_is_not_lost_because_it_had_to_wait() -> Test {
 #[tokio::test(flavor = "multi_thread")]
 async fn every_answer_comes_from_one_revision() -> Test {
     let mut editor = Editor::open(&[("src/lib.rs", "pub fn same() {}\n")]).await;
-    let runner = editor.runner_on(&editor.store, quick());
+    let runner = editor.runner_on(&editor.store, quick_and_clean());
     let running = tokio::spawn({
         let runner = runner.clone();
         async move { runner.run().await }
@@ -1329,7 +1402,7 @@ async fn child_that_edits_until_it_is_killed() {
     write(tree.path(), &[("Cargo.toml", MANIFEST)]).unwrap();
     let opened = accept(&editor.store, &editor.scope, tree.path()).await;
     editor.at = opened.unwrap().0;
-    let runner = editor.runner_on(&editor.store, quick());
+    let runner = editor.runner_on(&editor.store, quick_and_clean());
     tokio::spawn(async move { runner.run().await });
     for change in std::process::id()..u32::MAX {
         let code = "pub fn a() { b(); }\nfn b() {}\n".repeat(20);

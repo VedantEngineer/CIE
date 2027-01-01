@@ -3,7 +3,7 @@
 use crate::desk::{Desk, Ended, Step};
 use crate::index::{EmbeddingOutcome, Indexer, Prepared, SyncError, is_settled, syntax_input};
 use crate::memory::Memory;
-use crate::store::{Lead, Settings, StageInput, SyncStore, Watch};
+use crate::store::{Cleaned, Cleaner, Keep, Lead, Settings, StageInput, SyncStore, Watch};
 use cie_core::{RevisionId, Stage, StageState, TenantScope};
 use cie_indexing::EmbeddingProvider;
 use cie_ingestion::{RevisionStore, content_hash};
@@ -19,6 +19,8 @@ const WAIT_FOR_LOG: Duration = Duration::from_secs(1);
 /// Longer than any question may take.
 const WAIT_FOR_FULL_LOG: Duration = Duration::from_secs(35);
 const LONGEST_RETRY: Duration = Duration::from_secs(60);
+/// After a stage came in between, cleaning up goes on when nothing is due after this time.
+const CLEAN_AGAIN: Duration = Duration::from_secs(5);
 /// Revisions whose files stay parsed in memory for their later stages.
 const PREPARED: usize = 3;
 
@@ -36,6 +38,10 @@ pub struct RunnerOptions {
     pub retry: Duration,
     /// rust-analyzer needs much memory, so all runners of a program share this one turn.
     pub turn: Arc<Semaphore>,
+    /// How long saved states stay after a workspace has left them.
+    pub keep_saved: Duration,
+    /// `run` cleans up at its start and then this often, whenever no stage is due.
+    pub clean_every: Duration,
     /// Told what went wrong outside the stages. What goes wrong in one is in its state.
     pub report: Report,
 }
@@ -48,6 +54,8 @@ impl Default for RunnerOptions {
             poll: Duration::from_millis(250),
             retry: Duration::from_secs(3),
             turn: Arc::new(Semaphore::new(1)),
+            keep_saved: Keep::WEEK,
+            clean_every: Duration::from_secs(24 * 60 * 60),
             report: Arc::new(|_| {}),
         }
     }
@@ -84,7 +92,39 @@ struct LogTimer {
     since: Option<Instant>,
 }
 
-impl<S: SyncStore + RevisionStore + 'static> Runner<S> {
+/// Cleans up beside the loop, but never beside a stage.
+struct Cleaning {
+    next: Instant,
+    task: Option<tokio::task::JoinHandle<Result<Cleaned, SyncError>>>,
+    stop: Arc<AtomicBool>,
+}
+
+impl Cleaning {
+    /// Waits for the end of its present step.
+    async fn stop(&mut self, report: &Report) {
+        self.stop.store(true, Ordering::SeqCst);
+        if self.task.is_some() {
+            let is_finished = self.join(report).await;
+            if !is_finished {
+                self.next = Instant::now() + CLEAN_AGAIN;
+            }
+        }
+    }
+
+    async fn join(&mut self, report: &Report) -> bool {
+        let Some(task) = self.task.take() else {
+            return true;
+        };
+        match task.await {
+            Ok(Ok(done)) => return done.is_finished,
+            Ok(Err(error)) => report(&format!("cleaning up failed: {error}")),
+            Err(error) => report(&format!("cleaning up failed: {error}")),
+        }
+        true
+    }
+}
+
+impl<S: SyncStore + RevisionStore + Cleaner + 'static> Runner<S> {
     pub fn new(
         store: Arc<S>,
         provider: Arc<dyn SemanticProvider>,
@@ -156,6 +196,38 @@ impl<S: SyncStore + RevisionStore + 'static> Runner<S> {
         Ok(true)
     }
 
+    fn keep(&self) -> Keep {
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
+        Keep {
+            now: now.map_or(0, |now| now.as_millis() as i64),
+            saved: self.options.keep_saved,
+            events: Keep::WEEK,
+        }
+    }
+
+    /// Cleans up at once. `None` if another program runs the stages; that one also cleans up.
+    pub async fn clean(&self) -> Result<Option<Cleaned>, SyncError> {
+        let (store, scope) = (&self.work.store, &self.work.scope);
+        let Some(lead) = store.lead(scope).await? else {
+            return Ok(None);
+        };
+        store.recover(scope).await?;
+        let keep = self.keep();
+        let done = store.clean(scope, &keep, &lead, &self.work.stopped);
+        Ok(Some(done.await?))
+    }
+
+    fn start_cleaning(&self, cleaning: &mut Cleaning, lead: Arc<Lead>) {
+        let (work, keep) = (self.work.clone(), self.keep());
+        let stop = Arc::new(AtomicBool::new(false));
+        cleaning.stop = stop.clone();
+        cleaning.next = Instant::now() + self.options.clean_every;
+        cleaning.task = Some(tokio::spawn(async move {
+            let done = work.store.clean(&work.scope, &keep, &lead, &stop);
+            Ok(done.await?)
+        }));
+    }
+
     async fn lead(&self, lead: Arc<Lead>, only_once: bool) -> Result<(), SyncError> {
         let (work, options) = (&self.work, &self.options);
         work.store.recover(&work.scope).await?;
@@ -165,8 +237,14 @@ impl<S: SyncStore + RevisionStore + 'static> Runner<S> {
             false => Desk::new(options.quiet, options.longest),
         };
         let (sender, mut ended) = mpsc::unbounded_channel();
+        let mut cleaning = Cleaning {
+            next: Instant::now(),
+            task: None,
+            stop: Arc::default(),
+        };
         let done = self
             .loop_until_stopped(
+                &mut cleaning,
                 &mut desk,
                 &mut *watch,
                 &lead,
@@ -174,6 +252,7 @@ impl<S: SyncStore + RevisionStore + 'static> Runner<S> {
                 only_once,
             )
             .await;
+        cleaning.stop(&options.report).await;
         // Not before the threads are told, so that none of them begins another stage.
         if done.is_err() || self.is_stopped() {
             work.store.release(&work.scope).await?;
@@ -184,6 +263,7 @@ impl<S: SyncStore + RevisionStore + 'static> Runner<S> {
 
     async fn loop_until_stopped(
         &self,
+        cleaning: &mut Cleaning,
         desk: &mut Desk,
         watch: &mut dyn Watch,
         lead: &Arc<Lead>,
@@ -208,6 +288,7 @@ impl<S: SyncStore + RevisionStore + 'static> Runner<S> {
             }
             if self.empty_log(desk, &mut log).await? {
                 while let Some((step, revision)) = desk.next(Instant::now()) {
+                    cleaning.stop(&options.report).await;
                     self.start(step, revision, lead.clone(), sender.clone());
                 }
             }
@@ -220,6 +301,17 @@ impl<S: SyncStore + RevisionStore + 'static> Runner<S> {
                 return Ok(());
             }
             let now = Instant::now();
+            if cleaning
+                .task
+                .as_ref()
+                .is_some_and(|task| task.is_finished())
+            {
+                cleaning.join(&options.report).await;
+            }
+            let is_idle = !desk.is_busy() && desk.wakes_at(now).is_none();
+            if is_idle && !only_once && cleaning.task.is_none() && now >= cleaning.next {
+                self.start_cleaning(cleaning, lead.clone());
+            }
             let pause = desk.wakes_at(now).map_or(options.poll, |end| end - now);
             tokio::select! {
                 message = ended.recv() => {

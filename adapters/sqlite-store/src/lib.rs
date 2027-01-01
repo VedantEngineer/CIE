@@ -3,6 +3,7 @@
 //! Stores each project in one SQLite file (ADR 0022). All SQL for SQLite lives here.
 
 mod check;
+mod clean;
 mod compare;
 mod copies;
 mod deployments;
@@ -169,6 +170,12 @@ impl SqliteStore {
     pub async fn restore(&self, scope: &TenantScope, copy: &Path) -> Result<()> {
         self.leave(scope).await?;
         copies::restore(&self.options, scope, copy).await
+    }
+
+    /// Makes the file smaller. Cleaning up alone only lets it use its space again. It needs free
+    /// disk space for a second file, and changes by others can fail meanwhile.
+    pub async fn compact(&self, scope: &TenantScope) -> Result<()> {
+        clean::compact(&*self.project(scope, false).await?).await
     }
 
     /// Closes the project here, and waits a little for questions that still use it.

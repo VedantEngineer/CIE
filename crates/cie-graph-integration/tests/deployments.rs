@@ -579,7 +579,8 @@ async fn an_older_file_and_an_older_copy_get_the_new_tables() -> Test {
     let sql = format!(
         "{table} INSERT INTO older SELECT {columns} FROM event; DROP TABLE event; \
          ALTER TABLE older RENAME TO event; DROP TABLE deployment; \
-         DELETE FROM _sqlx_migrations WHERE version = 7; UPDATE project SET version = 6;"
+         ALTER TABLE reference_move DROP COLUMN left_at; \
+         DELETE FROM _sqlx_migrations WHERE version >= 7; UPDATE project SET version = 6;"
     );
     let options = sqlx::sqlite::SqliteConnectOptions::new().filename(&file);
     let mut connection = sqlx::SqliteConnection::connect_with(&options).await?;

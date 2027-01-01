@@ -337,7 +337,7 @@ The corrections were built on 2026-12-31. They differ from the text above in the
 - **Found by a new test:** code nested very deeply ended the program, because the parser and the
   search for functions inside functions called themselves once for each level. Such a file is now
   read, or its gap is named.
-- A run whose result was replaced stays in the table of runs. Cleaning it up belongs to step 7.
+- A run whose result was replaced stays in the table of runs. Since step 7, cleaning up removes it.
 - Updating Rust during a run was still not tried with a real update.
 
 ## Not decided here
